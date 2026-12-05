@@ -117,6 +117,24 @@ test("on a local board an agent approval is advice: the card waits in Review for
     assert.match(readFileSync(join(item.repo, "README.md"), "utf8"), new RegExp(current.card.id));
   } finally { item.close(); }
 });
+test("a reviewer that opens 30 MB of screenshots still reaches its verdict, agent and spend", async () => {
+  const item = fixture();
+  try {
+    // Six 5 MB tool results, as Pi reports an image the reviewer reads, before the verdict.
+    const image = `printf '%s' '{"type":"message_end","message":{"role":"toolResult","content":[{"type":"image","data":"'; head -c 5000000 /dev/zero | tr '\\0' A; printf '"}]}}\\n'`;
+    writeFileSync(join(item.dir, "fake-pi"), `#!/bin/sh\nfor i in 1 2 3 4 5 6; do ${image}; done\ncat <<'EVENTS'\n${settle('{"verdict":"approve","reason":"Screens match"}')}EVENTS\n`);
+    item.board.setAutoReview(item.repoBoard.id, true);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const current = item.reviewedCard();
+    await item.auto.tick();
+    const job = item.board.getAutoReviewJob(current.run.id)!;
+    assert.equal(job.state, "approved");
+    assert.equal(job.details, "Screens match");
+    assert.equal(job.agent, "openai-codex/gpt-5.5");
+    assert.equal(job.cost, 0.03);
+  } finally { item.close(); }
+});
+
 test("a failed card can be set back to Ready", () => {
   const item = fixture();
   try {
@@ -855,7 +873,7 @@ test("the reviewer prompt names the changed files and tells it to run git diff a
   assert.doesNotMatch(many, /f200/);
 });
 
-test("auto-review is not stopped by the diff viewer's 200-file cap, but still refuses binary files and symlinks", async () => {
+test("auto-review reviews a diff of more than 200 files, but still refuses binary files and symlinks", async () => {
   const item = fixture('{"verdict":"needs_human","reason":"Stop here"}');
   try {
     item.board.setAutoReview(item.repoBoard.id, true);

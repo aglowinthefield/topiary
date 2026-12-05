@@ -342,6 +342,14 @@ export class ReviewProgress {
   }
 }
 
+/** The events `settledReply`, `agentsInStream` and `usageInStream` read: the assistant's messages and the settlement. */
+function verdictEvent(line: string): boolean {
+  try {
+    const event = JSON.parse(line) as { type?: string; message?: { role?: string } };
+    return event.type === "agent_settled" || ((event.type === "message_start" || event.type === "message_end") && event.message?.role === "assistant");
+  } catch { return false; }
+}
+
 /** An error whose message was written for people to read and is safe to publish on a pull request. */
 class PublicReviewError extends Error {}
 
@@ -799,18 +807,21 @@ export class AutoReview {
     try { return await new Promise<string>((resolve, reject) => {
       // `stopped` says which limit ended the review. The time limit is the board's run time limit: the reviewer runs the
       // same checks a work run does, so it needs about as long.
+      // `stdout` keeps only the events the verdict, agent and usage readers use. Tool output, such as screenshots the
+      // reviewer opens, can run to tens of MB and is never read after its progress line.
       let stdout = "", stderr = "", stopped = "", pending = "";
+      const keep = (line: string) => {
+        progress.feed(line);
+        if (verdictEvent(line)) stdout += `${line}\n`;
+      };
       const progress = new ReviewProgress(Date.now());
       let reportedAt = 0;
       const minutes = this.board.runLimitsFor(repo).timeoutMinutes;
       const timer = setTimeout(() => { stopped = `Agent review timed out after ${minutes} min, the board's run time limit`; killTree(child); }, minutes * 60_000);
       child.stdout?.on("data", (chunk: Buffer) => {
-        const text = chunk.toString();
-        stdout += text;
-        if (stdout.length > 20_000_000 && !stopped) { stopped = "Agent review printed more than 20 MB of output"; killTree(child); }
-        pending += text;
+        pending += chunk.toString();
         const lines = pending.split("\n"); pending = lines.pop() ?? "";
-        for (const line of lines) progress.feed(line);
+        for (const line of lines) keep(line);
         const active = this.activeReviews.get(runId);
         if (active) active.tool = progress.tool;
         // A status line every few seconds is enough for the card to show the reviewer is alive and what it is doing.
@@ -820,6 +831,7 @@ export class AutoReview {
       child.once("error", error => { clearTimeout(timer); reject(error); });
       child.once("close", code => {
         clearTimeout(timer);
+        if (pending) keep(pending);
         // Record which agent reviewed and what it cost, even when its verdict is unusable.
         for (const label of agentsInStream(stdout).split(", ").filter(Boolean)) this.board.recordAutoReviewAgent(runId, label);
         this.board.recordAutoReviewUsage(runId, usageInStream(stdout));

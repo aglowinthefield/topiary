@@ -2220,15 +2220,17 @@ export class Board {
     const report = redact(text.trim());
     if (report) this.db.prepare("UPDATE runs SET report=? WHERE id=? AND status='running'").run(report.slice(0, 60000), id);
   }
-  /** Closes a reviewed run that changed no files. The report is the card's result; nothing is merged. */
-  acceptFindings(cardId: string, runId: string): Card {
+  /** Closes a reviewed card as Done without merging. `changedFiles` is how many files its run changed; they stay unmerged. */
+  acceptFindings(cardId: string, runId: string, changedFiles: number): Card {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
       if (card?.status !== "review" || run?.id !== runId || run.status !== "review") throw new Error("Card changed since review; refresh and try again");
       if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry or withdraw it first");
       this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, "Findings accepted; the run changed no files, so nothing was merged");
+      this.explain(cardId, changedFiles
+        ? `Findings accepted without merging; the run's ${changedFiles === 1 ? "changed file stays" : `${changedFiles} changed files stay`} unmerged on the card's branch and worktree`
+        : "Findings accepted; the run changed no files, so nothing was merged");
       this.db.exec("COMMIT");
       return this.getCard(cardId)!;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }

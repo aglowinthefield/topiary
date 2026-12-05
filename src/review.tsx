@@ -11,6 +11,7 @@ import { ChevronDown, ChevronRight, RefreshCw, XCircle } from "lucide-react";
 import { parsePatchFiles, type FileDiffOptions } from "@pierre/diffs";
 import { FileDiff, type DiffLineAnnotation } from "@pierre/diffs/react";
 import { Button } from "./components/ui/button";
+import { Card as HouseCard } from "./components/ui/card";
 import { Select } from "./components/ui/input";
 import { parseDiff, type DiffLine } from "./diff-lines.js";
 import {
@@ -25,6 +26,7 @@ import {
   rowForTarget,
   targetForRow,
   withFileHeader,
+  patchSections,
 } from "./review-patch.js";
 
 type DiffStyle = "unified" | "split";
@@ -88,6 +90,7 @@ export function ReviewPanel({
   error,
   comments,
   runId,
+  worktree,
   busy,
   stale,
   onRefresh,
@@ -98,6 +101,7 @@ export function ReviewPanel({
   error: string;
   comments: ReviewComment[];
   runId?: string;
+  worktree?: string | null;
   busy: boolean;
   stale: boolean;
   onRefresh: () => void;
@@ -109,6 +113,7 @@ export function ReviewPanel({
     index: number;
     id: number;
   } | null>(null);
+  const omitted = review?.files.filter((file) => file.patch === null).length;
   const [diffStyle, setDiffStyle] = useState<DiffStyle>(initialDiffStyle);
   const chooseDiffStyle = (next: DiffStyle) => {
     setDiffStyle(next);
@@ -205,58 +210,86 @@ export function ReviewPanel({
           </p>
         ) : (
           <>
+            {omitted ? (
+              <HouseCard tone="warning" role="status" className="mt-4 text-xs">
+                <p>
+                  {omitted} of {review.files.length} files have no patch here:
+                  the diff is too large to show whole. You can still approve,
+                  request changes, accept the findings or leave a general
+                  comment. Inspect those files in the card&apos;s worktree
+                  {worktree ? ":" : "."}
+                </p>
+                {worktree && (
+                  <code className="mt-1 block select-all break-all font-mono">
+                    {worktree}
+                  </code>
+                )}
+              </HouseCard>
+            ) : null}
             <p className="mt-4 text-xs font-medium">
               Changed files ({review.files.length})
             </p>
             <ul className="mt-2 space-y-1 font-mono text-xs">
               {review.files.map((file, index) => (
                 <li key={file.path} className="break-all">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setJump((previous) => ({
-                        review,
-                        index,
-                        id: (previous?.id ?? 0) + 1,
-                      }))
-                    }
-                    className="rounded text-left text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {file.path}
-                  </button>
+                  {file.patch === null ? (
+                    <span>
+                      {file.path}{" "}
+                      <span className="font-sans text-muted-foreground">
+                        · no patch
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setJump((previous) => ({
+                          review,
+                          index,
+                          id: (previous?.id ?? 0) + 1,
+                        }))
+                      }
+                      className="rounded text-left text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {file.path}
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
             <div className="mt-4 space-y-3">
-              {review.files.map((file, index) => (
-                <ReviewFile
-                  key={`${review.fingerprint}:${file.path}`}
-                  file={file}
-                  index={index}
-                  jump={
-                    jump?.review === review && jump.index === index
-                      ? jump.id
-                      : undefined
-                  }
-                  comments={comments.filter(
-                    (comment) =>
-                      comment.path === file.path &&
-                      comment.runId === runId &&
-                      comment.fingerprint === review.fingerprint,
-                  )}
-                  busy={busy}
-                  diffStyle={diffStyle}
-                  diffTheme={diffTheme}
-                  canComment={
-                    !comments.some(
-                      (comment) =>
-                        comment.runId === runId &&
-                        comment.state === "requested",
-                    )
-                  }
-                  onAdd={onAdd}
-                />
-              ))}
+              {review.files.map(
+                (file, index) =>
+                  file.patch !== null && (
+                    <ReviewFile
+                      key={`${review.fingerprint}:${file.path}`}
+                      file={{ path: file.path, patch: file.patch }}
+                      index={index}
+                      jump={
+                        jump?.review === review && jump.index === index
+                          ? jump.id
+                          : undefined
+                      }
+                      comments={comments.filter(
+                        (comment) =>
+                          comment.path === file.path &&
+                          comment.runId === runId &&
+                          comment.fingerprint === review.fingerprint,
+                      )}
+                      busy={busy}
+                      diffStyle={diffStyle}
+                      diffTheme={diffTheme}
+                      canComment={
+                        !comments.some(
+                          (comment) =>
+                            comment.runId === runId &&
+                            comment.state === "requested",
+                        )
+                      }
+                      onAdd={onAdd}
+                    />
+                  ),
+              )}
             </div>
           </>
         ))}
@@ -332,7 +365,7 @@ function ReviewFile({
   diffTheme,
   onAdd,
 }: {
-  file: ReviewDiff["files"][number];
+  file: { path: string; patch: string };
   index: number;
   jump?: number;
   comments: ReviewComment[];
@@ -459,17 +492,24 @@ function ReviewFile({
       </h4>
       {open && (
         <div id={panelId} className="border-t border-border">
-          <DiffPatch
-            path={file.path}
-            patch={file.patch}
-            rows={rows}
-            comments={comments}
-            diffStyle={diffStyle}
-            diffTheme={diffTheme}
-            selectedLine={commenting ? selectedLine : null}
-            form={form}
-            onSelect={canComment ? setSelectedLine : undefined}
-          />
+          {patchSections(file.patch).map((section) => (
+            <DiffPatch
+              key={section.offset}
+              path={file.path}
+              patch={section.patch}
+              rows={rows.slice(
+                section.offset,
+                section.offset + section.patch.split("\n").length,
+              )}
+              offset={section.offset}
+              comments={comments}
+              diffStyle={diffStyle}
+              diffTheme={diffTheme}
+              selectedLine={commenting ? selectedLine : null}
+              form={form}
+              onSelect={canComment ? setSelectedLine : undefined}
+            />
+          ))}
         </div>
       )}
     </div>
@@ -522,6 +562,7 @@ function DiffPatch({
   path,
   patch,
   rows,
+  offset,
   comments,
   diffStyle,
   diffTheme,
@@ -530,8 +571,10 @@ function DiffPatch({
   onSelect,
 }: {
   path: string;
+  /** One section of the file's patch (see `patchSections`), with its rows; comments and selection are by file row. */
   patch: string;
   rows: DiffLine[];
+  offset: number;
   comments: ReviewComment[];
   diffStyle: DiffStyle;
   diffTheme: DiffTheme;
@@ -568,12 +611,22 @@ function DiffPatch({
       lineHoverHighlight: commentable ? "both" : "disabled",
       onGutterUtilityClick: (range) => {
         const row = rowForTarget(rows, range.endSide ?? range.side, range.end);
-        if (row) select.current?.(row);
+        if (row) select.current?.(row + offset);
       },
     }),
-    [themeType, diffTheme, topiarySurface, diffStyle, commentable, rows],
+    [
+      themeType,
+      diffTheme,
+      topiarySurface,
+      diffStyle,
+      commentable,
+      rows,
+      offset,
+    ],
   );
-  const target = selectedLine ? targetForRow(rows, selectedLine) : null;
+  const target = selectedLine
+    ? targetForRow(rows, selectedLine - offset)
+    : null;
   const selectedLines = useMemo(
     () =>
       target
@@ -588,12 +641,12 @@ function DiffPatch({
   const annotations = useMemo(() => {
     const notes: DiffLineAnnotation<Note>[] = [];
     for (const comment of comments) {
-      const at = targetForRow(rows, comment.line);
+      const at = targetForRow(rows, comment.line - offset);
       if (at) notes.push({ ...at, metadata: { kind: "comment", comment } });
     }
     if (target) notes.push({ ...target, metadata: { kind: "form" } });
     return notes;
-  }, [comments, rows, target?.side, target?.lineNumber]);
+  }, [comments, rows, offset, target?.side, target?.lineNumber]);
   if (!fileDiff || !rows.some((line) => line.kind !== "meta")) {
     return (
       <p className="bg-muted px-3 py-2 font-mono text-[11px] text-muted-foreground">
