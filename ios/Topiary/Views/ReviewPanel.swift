@@ -63,7 +63,15 @@ struct ReviewPanel: View {
                     Text("No file changes — the agent reported findings only.").font(.ui(14)).foregroundStyle(T.mutedFg)
                 } else {
                     Text("\(diff.files.count) file\(diff.files.count == 1 ? "" : "s") changed").font(.ui(13)).foregroundStyle(T.mutedFg)
-                    ForEach(diff.files, id: \.path) { file in fileView(file, diff.fingerprint) }
+                    let omitted = diff.files.filter { $0.patch == nil }.count
+                    if omitted > 0 {
+                        Text("\(omitted) of \(diff.files.count) files have no patch here: the diff is too large to show whole. You can still approve, request changes or comment on the card. Inspect those files in the card's worktree.")
+                            .font(.ui(13)).padding(12).background(T.amber.opacity(0.1), in: RoundedRectangle(cornerRadius: 7.5))
+                            .overlay(RoundedRectangle(cornerRadius: 7.5).stroke(T.amber.opacity(0.4)))
+                    }
+                    ForEach(diff.files, id: \.path) { file in
+                        if let patch = file.patch { fileView(file.path, patch, diff.fingerprint) } else { omittedRow(file.path) }
+                    }
                 }
                 let drafts = model.comments.filter { $0.state == "draft" }
                 if !drafts.isEmpty {
@@ -80,14 +88,26 @@ struct ReviewPanel: View {
         model.comments.filter { $0.path == path && $0.line == line && $0.state != "resolved" }
     }
 
-    private func fileView(_ file: ReviewFile, _ fingerprint: String) -> some View {
-        let lines = DiffParser.parse(file.patch)
-        let open = !collapsed.contains(file.path)
+    /// A file whose patch the server left out: its path only, with nothing to open or comment on.
+    private func omittedRow(_ path: String) -> some View {
+        HStack {
+            Text(path).font(.mono(12, .medium)).lineLimit(1).truncationMode(.head)
+            Spacer()
+            Text("no patch").font(.ui(11)).foregroundStyle(T.mutedFg)
+        }
+        .padding(10).background(T.card)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(T.border.opacity(0.8)))
+    }
+
+    private func fileView(_ path: String, _ patch: String, _ fingerprint: String) -> some View {
+        let lines = DiffParser.parse(patch)
+        let open = !collapsed.contains(path)
         return VStack(alignment: .leading, spacing: 0) {
-            Button { if open { collapsed.insert(file.path) } else { collapsed.remove(file.path) } } label: {
+            Button { if open { collapsed.insert(path) } else { collapsed.remove(path) } } label: {
                 HStack {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10))
-                    Text(file.path).font(.mono(12, .medium)).lineLimit(1).truncationMode(.head)
+                    Text(path).font(.mono(12, .medium)).lineLimit(1).truncationMode(.head)
                     Spacer()
                     Text("+\(lines.filter { $0.kind == .add }.count)").foregroundStyle(T.diffAddFg)
                     Text("−\(lines.filter { $0.kind == .remove }.count)").foregroundStyle(T.diffRemoveFg)
@@ -99,10 +119,10 @@ struct ReviewPanel: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(lines.filter(\.visible)) { l in
-                            lineView(l, file.path)
+                            lineView(l, path)
                             if l.commentable {
-                                ForEach(comments(file.path, l.id)) { commentView($0).padding(8) }
-                                if let c = composeFor, c.path == file.path, c.line == l.id { composer(file.path, l.id, l.number ?? l.id, fingerprint) }
+                                ForEach(comments(path, l.id)) { commentView($0).padding(8) }
+                                if let c = composeFor, c.path == path, c.line == l.id { composer(path, l.id, l.number ?? l.id, fingerprint) }
                             }
                         }
                     }

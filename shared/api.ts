@@ -529,10 +529,15 @@ const readyFlag = z.strictObject({
 export type ReadyFlag = z.infer<typeof readyFlag>;
 export const readyCheck = z.strictObject({ flags: z.array(readyFlag) });
 
-/** A run's changes against main, one patch per file. `fingerprint` is what Approve and comments must send back. */
+/**
+ * A run's changes against main: every changed file, with its patch. `fingerprint` is what Approve and comments must
+ * send back. Past a 2 MB display budget, the remaining files have a null `patch`; line comments can't go on them.
+ */
 export const reviewDiff = z.strictObject({
   fingerprint: z.string(),
-  files: z.array(z.strictObject({ path: z.string(), patch: z.string() })),
+  files: z.array(
+    z.strictObject({ path: z.string(), patch: z.string().nullable() }),
+  ),
 });
 export type ReviewDiff = z.infer<typeof reviewDiff>;
 /**

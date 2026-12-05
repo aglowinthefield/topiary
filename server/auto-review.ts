@@ -305,6 +305,14 @@ export class ReviewProgress {
   }
 }
 
+/** The events `settledReply`, `agentsInStream` and `usageInStream` read: the assistant's messages and the settlement. */
+function verdictEvent(line: string): boolean {
+  try {
+    const event = JSON.parse(line) as { type?: string; message?: { role?: string } };
+    return event.type === "agent_settled" || ((event.type === "message_start" || event.type === "message_end") && event.message?.role === "assistant");
+  } catch { return false; }
+}
+
 /** An error whose message was written for people to read and is safe to publish on a pull request. */
 class PublicReviewError extends Error {}
 
@@ -770,15 +778,16 @@ export class AutoReview {
     child.stdin?.on("error", () => {});
     child.stdin?.end(prompt);
     const progress = new ReviewProgress(Date.now());
-    let reportedAt = 0, pending = "";
-    const { code, stdout, stderr, stopped } = await this.watch(child, runId, repo, "Agent review", text => {
-      pending += text;
-      const lines = pending.split("\n"); pending = lines.pop() ?? "";
-      for (const line of lines) progress.feed(line);
+    let reportedAt = 0;
+    // `stdout` keeps only the events the verdict, agent and usage readers use. Tool output, such as screenshots the
+    // reviewer opens, can run to tens of MB and is never read after its progress line.
+    const { code, stdout, stderr, stopped } = await this.watch(child, runId, repo, "Agent review", line => {
+      progress.feed(line);
       const active = this.activeReviews.get(runId);
       if (active) active.tool = progress.tool;
       // A status line every few seconds is enough for the card to show the reviewer is alive and what it is doing.
       if (Date.now() - reportedAt >= 3000) { reportedAt = Date.now(); this.board.setAutoReviewProgress(runId, progress.text(Date.now())); }
+      return verdictEvent(line);
     });
     // Record which agent reviewed and what it cost, even when its verdict is unusable.
     for (const label of agentsInStream(stdout).split(", ").filter(Boolean)) this.board.recordAutoReviewAgent(runId, label);
@@ -808,39 +817,42 @@ export class AutoReview {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
   /** `reviewerOutput` under the board's run time limit, holding the reviewer so shutdown can stop it. */
-  private async watch(child: ChildProcess, runId: string, repo: string, name: string, onData?: (text: string) => void): Promise<ReviewerOutput> {
+  private async watch(child: ChildProcess, runId: string, repo: string, name: string, line?: (line: string) => boolean): Promise<ReviewerOutput> {
     this.reviewers.set(runId, child);
-    try { return await reviewerOutput(child, name, this.board.runLimitsFor(repo).timeoutMinutes, onData); }
+    try { return await reviewerOutput(child, name, this.board.runLimitsFor(repo).timeoutMinutes, line); }
     finally { this.reviewers.delete(runId); }
   }
 }
 
-/** What a reviewer process left: its exit code, its raw stdout, the last 4,000 characters of its stderr redacted, and which limit `stopped` it. */
+/** What a reviewer process left: its exit code, its stdout, the last 4,000 characters of its stderr redacted, and which limit `stopped` it. */
 type ReviewerOutput = { code: number | null; stdout: string; stderr: string; stopped?: string };
 
 /**
  * Collects a reviewer's output until it exits. Each stream is decoded as one UTF-8 stream, so a character split
  * between two chunks arrives whole. The time limit is the board's run time limit: the reviewer runs the same checks a
- * work run does, so it needs about as long. Past that, or past 20 MB of output, it is stopped with everything it
- * started, and `stopped` says why, starting with `name`.
+ * work run does, so it needs about as long, and it is what bounds the output. Past it, the reviewer is stopped with
+ * everything it started, and `stopped` says why, starting with `name`. Given `line`, each stdout line goes to it as it
+ * arrives, and `stdout` holds only the lines it returns true for; without it, `stdout` is the whole stream.
  */
-export function reviewerOutput(child: ChildProcess, name: string, minutes: number, onData?: (text: string) => void): Promise<ReviewerOutput> {
+export function reviewerOutput(child: ChildProcess, name: string, minutes: number, line?: (line: string) => boolean): Promise<ReviewerOutput> {
   return new Promise((resolve, reject) => {
-    let stdout = "", stderr = "", stopped = "";
+    let stdout = "", stderr = "", stopped = "", pending = "";
     // stderr is redacted as one stream before its cap, so a secret split between chunks, or escaped, never survives it.
     const out = new StringDecoder("utf8"), err = new StringDecoder("utf8"), safeErr = redactingOutput();
     const timer = setTimeout(() => { stopped = `${name} timed out after ${minutes} min, the board's run time limit`; killTree(child); }, minutes * 60_000);
-    const read = (text: string) => {
-      stdout += text;
-      if (stdout.length > 20_000_000 && !stopped) { stopped = `${name} printed more than 20 MB of output`; killTree(child); }
-      if (text) onData?.(text);
+    const read = (text: string, last = false) => {
+      if (!line) { stdout += text; return; }
+      pending += text;
+      const lines = pending.split("\n"); pending = lines.pop() ?? "";
+      if (last && pending) { lines.push(pending); pending = ""; }
+      for (const each of lines) if (line(each)) stdout += `${each}\n`;
     };
     child.stdout?.on("data", (chunk: Buffer) => read(out.write(chunk)));
     child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + safeErr.write(err.write(chunk))).slice(-4000); });
     child.once("error", error => { clearTimeout(timer); reject(error); });
     child.once("close", code => {
       clearTimeout(timer);
-      read(out.end());
+      read(out.end(), true);
       stderr = (stderr + safeErr.write(err.end()) + safeErr.end()).slice(-4000);
       resolve({ code, stdout, stderr, ...(stopped ? { stopped } : {}) });
     });

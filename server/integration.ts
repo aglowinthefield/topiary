@@ -18,17 +18,38 @@ import { redact, gitOutputStream, safeGitOutput } from "./secrets.js";
 import { FilesRefused, moveRootMain, pendingRootMove, rootBranch } from "./root-main.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, planCatchUp } from "./catch-up.js";
 
-/** Git printed more than the call's buffer holds. Node then reports no stderr, so the output must not become the message. */
-class GitOutputTooLarge extends Error {}
+/**
+ * Git printed more than the call's buffer holds, and was stopped. Node then reports no stderr, so the output must not
+ * become the message; `partial` is what Git printed before it stopped, possibly cut mid-line.
+ */
+class GitOutputTooLarge extends Error { constructor(message: string, readonly partial: string) { super(message); } }
 const overflowed = (error: unknown) => ["ENOBUFS", "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"].includes((error as { code?: string }).code ?? "");
-const tooLarge = (args: string[], maxBuffer: number) => new GitOutputTooLarge(`git ${args[0]} printed more than ${Math.round(maxBuffer / 1024 / 1024)} MB`);
-const reviewTooLarge = "Review diff exceeds 2 MB; inspect the worktree outside Topiary";
-function gitCommand(site: string, repo: string, args: string[], index?: string, raw = false, maxBuffer = 8 * 1024 * 1024): string {
+const tooLarge = (args: string[], maxBuffer: number, partial = "") => new GitOutputTooLarge(`git ${args[0]} printed more than ${Math.round(maxBuffer / 1024 / 1024)} MB`, partial);
+/** The most patch text, in bytes, the review diff carries. Past it, files are listed without their patch. */
+const reviewPatchBudget = 2_000_000;
+/**
+ * The output limit for `diff --check`, which prints offending lines and so grows with file contents. Other Git output has
+ * no limit: path lists, statuses and refs grow with the change, and their callers hold them whole anyway.
+ */
+const checkOutputLimit = 8 * 1024 * 1024;
+const cEscapes: Record<string, string> = { "\x07": "a", "\b": "b", "\t": "t", "\n": "n", "\v": "v", "\f": "f", "\r": "r", '"': '"', "\\": "\\" };
+/** A name as Git prints it in a patch header with `core.quotePath` off: quoted only for `"`, `\` and control characters. */
+function quotedName(name: string): string {
+  let escaped = "";
+  for (const char of name) {
+    const code = char.charCodeAt(0);
+    escaped += char in cEscapes ? `\\${cEscapes[char]}` : code < 0x20 || code === 0x7f ? `\\${code.toString(8).padStart(3, "0")}` : char;
+  }
+  return escaped === name ? name : `"${escaped}"`;
+}
+/** The first line of `path`'s patch from `diff-tree -p` with `a/` and `b/` prefixes. */
+const patchHeader = (path: string) => `diff --git ${quotedName(`a/${path}`)} ${quotedName(`b/${path}`)}`;
+function gitCommand(site: string, repo: string, args: string[], index?: string, raw = false, maxBuffer = Number.POSITIVE_INFINITY): string {
   try {
     const output = execFileSync(site, "git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env, maxBuffer });
     return raw ? output : output.trim();
   } catch (error) {
-    if (overflowed(error)) throw tooLarge(args, maxBuffer);
+    if (overflowed(error)) throw tooLarge(args, maxBuffer, String((error as { stdout?: unknown }).stdout ?? ""));
     const result = error as { stderr?: Buffer; stdout?: Buffer };
     const detail = (result.stderr?.toString() || result.stdout?.toString() || "Git command failed").trim();
     const operation = args[0] === "-c" ? args.find(arg => arg === "merge" || arg === "commit") ?? "git" : args[0];
@@ -40,11 +61,11 @@ function git(site: string, repo: string, ...args: string[]): string { return git
  * `gitCommand` without blocking the event loop, for work that runs on a timer. Under load one git call can take
  * seconds, and a synchronous one stalls every request the server is handling meanwhile.
  */
-function gitCommandAsync(repo: string, args: string[], raw = false, index?: string): Promise<string> {
+function gitCommandAsync(repo: string, args: string[], raw = false, index?: string, maxBuffer = Number.POSITIVE_INFINITY): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env }, (error, stdout, stderr) => {
+    execFile("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env }, (error, stdout, stderr) => {
       if (!error) return resolve(raw ? stdout : stdout.trim());
-      if (overflowed(error)) return reject(tooLarge(args, 8 * 1024 * 1024));
+      if (overflowed(error)) return reject(tooLarge(args, maxBuffer));
       const detail = (stderr || stdout || "Git command failed").trim();
       reject(Object.assign(new Error(`${args[0]} failed: ${safeGitOutput(detail).slice(0, 4000)}`), { status: typeof error.code === "number" ? error.code : undefined }));
     });
@@ -68,6 +89,11 @@ function gitHeadAsync(repo: string, args: string[], chars: number): Promise<{ te
     child.once("close", code => truncated || code === 0 ? resolve({ text, truncated }) : reject(new Error(`${args[0]} failed: ${(stderr + errors.end()).trim() || "Git command failed"}`)));
   });
 }
+/** Whether the index differs from HEAD, from Git's exit status, so no path list is read however many files changed. */
+async function hasStagedChanges(worktree: string): Promise<boolean> {
+  try { await readGit(worktree, "diff", "--cached", "--quiet"); return false; }
+  catch (error) { if ((error as { status?: number }).status === 1) return true; throw error; }
+}
 async function isAncestorAsync(repo: string, ancestor: string, descendant: string): Promise<boolean> {
   try { await readGit(repo, "merge-base", "--is-ancestor", ancestor, descendant); return true; }
   catch (error) { if ((error as { status?: number }).status === 1) return false; throw error; }
@@ -79,9 +105,8 @@ async function isAncestorAsync(repo: string, ancestor: string, descendant: strin
  */
 function mergeTreeAsync(repo: string, sides: string[]): Promise<{ tree: string; conflicts: string[] }> {
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", repo, "merge-tree", "--write-tree", "--name-only", "-z", ...sides], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }, (error, stdout, stderr) => {
+    execFile("git", ["-C", repo, "merge-tree", "--write-tree", "--name-only", "-z", ...sides], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }, (error, stdout, stderr) => {
       // Exit 1 is a merge with conflicts; anything else is Git failing.
-      if (error && overflowed(error)) return reject(tooLarge(["merge-tree"], 64 * 1024 * 1024));
       if (error && error.code !== 1) return reject(new Error(`merge-tree failed: ${safeGitOutput(stderr || stdout || error.message).trim().slice(0, 4000)}`));
       const [tree, ...rest] = stdout.split("\0");
       const end = rest.indexOf("");
@@ -505,7 +530,8 @@ export class Integration {
       // The run, the tree and the base the diff is taken from. Main moving on keeps the base; a branch moved onto another
       // base does not, since the same tree on a new base is a different diff (it can delete what the new base added).
       if (!includeFiles && !summary) return { fingerprint, work, base, tree, main, files: [] as ReviewDiff["files"], paths: [] as string[], patchChars: null as number | null, unsupported: false };
-      const paths = gitCommand("integration.snapshot.diff-names", worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, tree], undefined, true).split("\0").filter(Boolean);
+      // Plumbing, like the patches below, so `diff.orderFile` cannot order the two lists differently.
+      const paths = gitCommand("integration.snapshot.diff-names", worktree, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", base, tree], undefined, true).split("\0").filter(Boolean);
       if (summary) {
         let patchChars: number | null = null;
         // A diff too big for the buffer counts as infinitely large, so a board's size limit still catches it.
@@ -514,20 +540,43 @@ export class Integration {
           catch { patchChars = Number.POSITIVE_INFINITY; }
         }
         // Binary files, symlinks and submodules need a person; modes and numstat show them without reading patches.
-        const raw = paths.length ? gitCommand("integration.snapshot.diff-stat", worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "--numstat", "--no-color", base, tree], undefined, true, 64 * 1024 * 1024) : "";
+        const raw = paths.length ? gitCommand("integration.snapshot.diff-stat", worktree, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "--numstat", "--no-color", base, tree], undefined, true) : "";
         const unsupported = /^:(120000|160000) |^:\d+ (120000|160000) |^-\t-\t/m.test(raw);
         return { fingerprint, work, base, tree, main, files: [] as ReviewDiff["files"], paths, patchChars, unsupported };
       }
-      if (paths.length > 200) throw new Error("Review has more than 200 changed files; inspect the worktree outside Topiary");
-      // One diff for every file, split at each header, instead of one git process per file. Git lists files
-      // and emits patches in the same path order; if the counts ever disagree, fall back to per-file diffs.
-      const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", base, tree];
-      // Past the viewer's 2 MB there is nothing to show, so a 4 MB buffer is enough to tell.
-      let patches: string[];
-      try { patches = gitCommand("integration.snapshot.diff-patches", worktree, diffArgs, undefined, true, 4 * 1024 * 1024).split(/^(?=diff --git )/m).filter(Boolean); }
-      catch (error) { throw error instanceof GitOutputTooLarge ? new Error(reviewTooLarge) : error; }
-      const files = paths.map((path, i) => ({ path, patch: patches.length === paths.length ? patches[i].trim() : gitCommand("integration.snapshot.diff-file", worktree, [...diffArgs, "--", path]) }));
-      if (files.reduce((size, file) => size + file.patch.length, 0) > 2_000_000) throw new Error(reviewTooLarge);
+      // One diff for every file, split at each header. Git is stopped once it prints past the budget, so patches beyond it
+      // are never read; the files they belong to are listed with no patch. Plumbing `diff-tree` ignores `diff.submodule`,
+      // `diff.noprefix` and the like, so every section starts with the `diff --git` line for its path. A file whose type
+      // changed (a symlink replaced by a file, say) has two sections in a row, a deletion and an addition, under one path.
+      let output = "", cut = false;
+      if (paths.length) {
+        const args = ["-c", "core.quotePath=false", "diff-tree", "-p", "-r", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, tree];
+        try { output = gitCommand("integration.snapshot.diff-patches", worktree, args, undefined, true, reviewPatchBudget); }
+        catch (error) { if (!(error instanceof GitOutputTooLarge)) throw error; output = error.partial; cut = true; }
+      }
+      // Only a header at the start of an LF-delimited line starts a section; content lines all carry a prefix, and other
+      // line breaks such as U+2028 are content.
+      const sections = output ? output.replace(/\n$/, "").split(/\n(?=diff --git )/) : [];
+      const partial = cut ? sections.pop() : undefined; // Cut short where Git stopped.
+      // A file's patch is every section in a row whose header names it, in path order. It is shown only whole and when it
+      // fits what is left of the budget in bytes (Git can print a little past the buffer before Node stops it). The rest
+      // of the files get no patch.
+      const patches: string[] = [];
+      let next = 0, left = reviewPatchBudget;
+      for (const path of paths) {
+        const header = `${patchHeader(path)}\n`;
+        let end = next;
+        while (end < sections.length && sections[end].startsWith(header)) end++;
+        const patch = sections.slice(next, end).join("\n");
+        if (end === next || (left -= Buffer.byteLength(patch)) < 0) break;
+        patches.push(patch);
+        next = end;
+      }
+      // After a cut, the last file read may have more sections past where Git stopped, unless the cut one's whole header
+      // line names another file.
+      const last = `${patchHeader(paths[patches.length - 1] ?? "")}\n`;
+      if (partial !== undefined && next === sections.length && (!partial.includes("\n") || partial.startsWith(last))) patches.pop();
+      const files = paths.map((path, i) => ({ path, patch: patches[i] ?? null }));
       return { fingerprint, work, base, tree, main, files, paths, patchChars: null as number | null, unsupported: false };
     } finally { rmSync(temp, { recursive: true, force: true }); }
   }
@@ -611,12 +660,12 @@ export class Integration {
 
   /**
    * What the pull request drafter reads: a `path (+added -removed)` line per changed file and the first `chars`
-   * characters of the patch. Unlike `review` it has no file-count or size cap, since the drafter never shows the diff.
+   * characters of the patch, which `review`'s display budget does not limit.
    */
   async draftDiff(card: Card, chars: number): Promise<DraftDiff> {
     const { base, tree } = this.snapshot(card, false), { worktree } = this.reviewedRun(card, false);
     const diffArgs = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", base, tree];
-    const numstat = gitCommand("integration.draftDiff.numstat", worktree, [...diffArgs, "--numstat", "-z"], undefined, true, 64 * 1024 * 1024);
+    const numstat = gitCommand("integration.draftDiff.numstat", worktree, [...diffArgs, "--numstat", "-z"], undefined, true);
     // With -z and no renames, each file is `added\tremoved\tpath\0`; a binary file counts `-` for both.
     const files = numstat.split("\0").filter(Boolean).map(record => {
       const [added, removed, ...path] = record.split("\t");
@@ -627,8 +676,7 @@ export class Integration {
   }
 
   /**
-   * Changed paths, and the patch size when `measureChars`, without the diff viewer's 200-file and 2 MB caps, measured
-   * from `main` (see `mainTip`) when given.
+   * Changed paths, and the full patch size when `measureChars`, measured from `main` (see `mainTip`) when given.
    */
   reviewSummary(card: Card, measureChars: boolean, main?: string): ReviewSummary {
     const { fingerprint, work, paths, patchChars, unsupported, tree, base } = this.snapshot(card, false, { measureChars, main });
@@ -1077,7 +1125,7 @@ export class Integration {
   private async commitAndDryRunPush(card: Card, signal: AbortSignal, step: (text: string) => void): Promise<{ candidate: string; state: "passed" | "unchecked"; detail: string }> {
     const { worktree } = this.location(card);
     await gitAsync(worktree, ["add", "-A"], signal);
-    if (await readGit(worktree, "diff", "--cached", "--name-only")) {
+    if (await hasStagedChanges(worktree)) {
       await gitAsync(worktree, ["diff", "--cached", "--check"], signal);
       step("Committing the card's work (the repository's pre-commit hooks run)");
       try { await gitAsync(worktree, [...commitIdentityArgs(worktree), "commit", "-m", `Topiary card: ${card.title.slice(0, 70)}`], signal); }
@@ -1271,8 +1319,8 @@ export class Integration {
     // Every Git call here that reads the index runs `fsmonitor`, and `add` runs clean filters, so all run off the event loop.
     await gitCommandAsync(worktree, ["add", "-A"]);
     if (await readGit(worktree, "write-tree") !== reviewedTree) throw new Error("Worktree changed since review; refresh the diff before approving");
-    if (await readGit(worktree, "diff", "--cached", "--name-only")) {
-      await gitCommandAsync(worktree, ["diff", "--cached", "--check"]);
+    if (await hasStagedChanges(worktree)) {
+      await gitCommandAsync(worktree, ["diff", "--cached", "--check"], false, undefined, checkOutputLimit);
       await gitAsync(worktree, [...commitIdentityArgs(worktree), "commit", "-m", `Topiary card: ${card.title.slice(0, 70)}`]);
     }
     if (await readGit(worktree, "status", "--porcelain")) throw new Error("Card worktree changed while committing; inspect it and retry");
@@ -1340,16 +1388,19 @@ export class Integration {
     }
   }
 
-  /** A research run answers in its final message and leaves no diff; accepting it closes the card without Git. */
+  /**
+   * Accepting a run's findings closes the card as Done without merging anything, for a research run that answers in its
+   * final message, or a person's decision to keep a run's report but not its changes. Any changed files stay unmerged
+   * on the card's branch and worktree.
+   */
   acceptFindings(card: Card, reviewedFingerprint: string): Card {
     // Before any Git call: Approve may be running this card's `git add` (and its clean filters) right now.
     if (this.board.approvalPending(card.id)) throw new Error(approvalInProgress);
     const { run } = this.location(card);
     if (this.board.getAutoReviewJob(run.id)?.state === "running") throw new Error("Agent review is in progress; wait for its result");
-    const inspected = this.snapshot(card, true);
+    const inspected = this.snapshot(card, false, { measureChars: false });
     if (!reviewedFingerprint || inspected.fingerprint !== reviewedFingerprint) throw new Error("Work changed since review; refresh the diff before accepting");
-    if (inspected.files.length) throw new Error("This run changed files; approve or request changes instead");
-    return this.board.acceptFindings(card.id, run.id);
+    return this.board.acceptFindings(card.id, run.id, inspected.paths.length);
   }
 
   /** Marks the card Done, then pushes main when the board asks for it. A failed push never undoes the merge; it goes in the card's history. */
@@ -1482,7 +1533,7 @@ export class Integration {
       throw new IntegrationConflictError(card.id, outcome.files, details);
     }
     const { merged } = outcome;
-    git("integration.approve.diff", repo, "diff", "--check", base, merged);
+    gitCommand("integration.approve.diff", repo, ["diff", "--check", base, merged], undefined, false, checkOutputLimit);
     const refused = await unattended?.check(git("integration.approve.merged-tree", repo, "rev-parse", `${merged}^{tree}`), base);
     if (refused) {
       this.board.cancelApproval(card.id, run.id);
