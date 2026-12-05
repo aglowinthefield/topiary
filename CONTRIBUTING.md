@@ -39,7 +39,7 @@ CI runs the full matrix on `main`. On pull requests, most docs-only changes skip
 - Keep a change focused on one thing, and add or update a test for behavior you change.
 - A schema change is a new file in `server/migrations`, named by the current UTC time (`20261128T1530-add-priority.ts`), whose default export is a plain synchronous function that changes the database. It imports only `node:` modules and copies any app value it needs, such as a default, so a later app change can't change what it writes. Each runs once, in filename order, after `00000000T0000-baseline.ts`. A start runs every pending one in a single transaction, after copying the database to `<data dir>/backups/`, so a failure leaves the database as it was and the server refuses to start, naming the copy. Never edit one that has shipped.
 - Put a new feature's tests in a new file named for the feature (for example `tests/today-capture.test.ts`), so parallel changes don't conflict in one shared file.
-- Add a line under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) for a change users notice.
+- For a change users notice, add a file to [changelog.d](changelog.d) named for the change (`changelog.d/review-any-size-diff.md`) holding its bullet. Don't edit `CHANGELOG.md`: a file per change keeps open pull requests from conflicting there, and `npm run release` moves the files into the release's section.
 - Use the [reference index](docs/reference.md#contents) to find the guide for your change. If a section moved while your PR was open, apply your edits to that section in its new guide. Keep the rest of the guide as it is on `main`.
 - `docs/personas/` holds the rules each domain (runs, delivery, server) must not break. Cite them by id, such as `runs/I1`. A change that relies on a new rule proposes it under Proposed invariants in its domain's persona.
 
@@ -57,4 +57,4 @@ v0.2.0 lands through a pull request that sets the version and adds the written `
 
 Don't run `npm run release -- 0.2.0` for this release. It inserts a second `## 0.2.0` section, built from merge commit subjects, above the written one, and the workflow publishes the first match.
 
-For a later release, `npm run release -- <version>` on a clean checkout of `main` sets the version in `package.json`, `package-lock.json`, `docs/openapi.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`. It adds a `CHANGELOG.md` section from the merge commit subjects since the last `v*` tag, commits, and creates the tag. It doesn't push.
+For a later release, `npm run release -- <version>` on a clean checkout of `main` sets the version in `package.json`, `package-lock.json`, `docs/openapi.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock`. It adds a `CHANGELOG.md` section from the files in `changelog.d`, in file name order, removes them, commits, and creates the tag. It doesn't push.
