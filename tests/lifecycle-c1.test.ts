@@ -155,7 +155,7 @@ test("L1 to L5: a person's move refuses a card that changed since they saw it, a
   assert.throws(() => board.setStatus(archived.id, "ready"), /Restore this archived card to Done first/);
 }));
 
-test("L4: Close moves Triage, Ready, Failed and Review cards to Done with its reason, unless an approval is pending", withFixture(f => {
+test("L4: Close moves Triage, Ready, Failed and Review cards to Done with its reason, unless an approval is pending or an agent review runs (P1)", withFixture(f => {
   const { board, repo } = f;
   const triage = board.createCard({ title: "Triage", body: "", repo });
   const sources = [triage, f.ready(), f.ran("failed").card, f.ran("review").card];
@@ -173,13 +173,14 @@ test("L4: Close moves Triage, Ready, Failed and Review cards to Done with its re
   const { card: approved, run } = f.ran("review", "Approved");
   board.recordApproval(approved.id, run.id, "candidate");
   assert.throws(() => board.closeReview(approved.id), /Approval is in progress/);
-  // P1 (m1) adds a refusal while an agent review runs. Today Close does not check it.
+  // P1 (m1): Close waits for the agent review of the latest run, as a claim does (G1).
   const busy = f.ran("review", "Being reviewed");
   f.reviewing(busy.card.id, busy.run.id);
-  assert.equal(board.closeReview(busy.card.id).status, "done");
+  assert.throws(() => board.closeReview(busy.card.id), /Agent review is in progress/);
+  assert.equal(f.statusOf(busy.card.id), "review");
 }));
 
-test("L5: a Failed or Review card moves back to Ready and keeps its runs, unless an approval is pending", withFixture(f => {
+test("L5: a Failed or Review card moves back to Ready and keeps its runs, unless an approval is pending or an agent review runs (P1)", withFixture(f => {
   const { board } = f;
   const failed = f.ran("failed").card;
   assert.equal(board.setStatus(failed.id, "ready").status, "ready");
@@ -191,9 +192,13 @@ test("L5: a Failed or Review card moves back to Ready and keeps its runs, unless
   const pending = f.ran("review", "Pending");
   board.recordApproval(pending.card.id, pending.run.id, "candidate");
   assert.throws(() => board.setStatus(pending.card.id, "ready"), /Approval is in progress/);
-  // P1 (m1) adds a refusal while an agent review runs. Today setStatus and closeReview do not check it.
+  // P1 (m1): moving the card waits for the agent review of the latest run, as a claim does (G1).
   const busy = f.ran("review", "Being reviewed");
   f.reviewing(busy.card.id, busy.run.id);
+  assert.throws(() => board.setStatus(busy.card.id, "ready"), /Agent review is in progress/);
+  assert.equal(f.statusOf(busy.card.id), "review");
+  // The review's verdict frees the card.
+  board.sqlite.prepare("UPDATE auto_review_jobs SET state='needs_human' WHERE runId=?").run(busy.run.id);
   assert.equal(board.setStatus(busy.card.id, "ready").status, "ready");
 }));
 

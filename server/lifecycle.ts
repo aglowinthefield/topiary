@@ -1,18 +1,23 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
-// stored facts, holds each card's one operation slot, and applies events through the transition table. The table is
-// empty until m1 moves the first writers here, so today only the stage derivation runs in production.
+// stored facts, holds each card's one operation slot, and applies events through the transition table. Since m1 the
+// table holds card creation and a person's moves; the other writers move here card by card (m2 to m9).
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob } from "../shared/api.js";
 import type { CardStatus, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
-import type { CiFeedbackSource, IntegrationMode } from "./board.js";
+import type { CiFeedbackSource, CloseReason, IntegrationMode } from "./board.js";
 import { redact } from "./secrets.js";
 
+const stages = [
+  "triage", "ready", "ready.backoff", "running", "interrupted", "failed",
+  "review.agent_reviewing", "review.agent_review_queued", "review.github", "review.ci_fix", "review.rerun_queued",
+  "review.approving", "review.pushing", "review.hook_fix_queued", "review.merge_conflict", "review.person",
+  "done.merged_local", "done.merged_external", "done.closed", "archived",
+] as const;
 /** See "Stage derivation". Review sub-stages after `review.rerun_queued` refine "no wait" and leave the wire values alone. */
-export type Stage =
-  | "triage" | "ready" | "ready.backoff" | "running" | "interrupted" | "failed"
-  | "review.agent_reviewing" | "review.agent_review_queued" | "review.github" | "review.ci_fix" | "review.rerun_queued"
-  | "review.approving" | "review.pushing" | "review.hook_fix_queued" | "review.merge_conflict" | "review.person"
-  | "done.merged_local" | "done.merged_external" | "done.closed" | "archived";
+export type Stage = typeof stages[number];
+const readyStages: Stage[] = ["ready", "ready.backoff"];
+const reviewStages = stages.filter(stage => stage.startsWith("review."));
+const doneStages = stages.filter(stage => stage.startsWith("done."));
 
 /** Everything `deriveStage` and the guards read about one card. */
 export type Facts = {
@@ -35,6 +40,8 @@ export type Facts = {
   /** Review comments on the latest run. */
   requestedChanges: boolean;
   draftComments: boolean;
+  /** Topiary listed conflict hotspot files on the card, so it never goes back to Triage. */
+  hotspotCard: boolean;
   /** The card's `queued_starts` row; `untilSlot` when it waits for a run slot rather than a restart replay. */
   queued: { untilSlot: boolean } | null;
   /** The operation holding the card's slot. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
@@ -56,7 +63,7 @@ type FactsRow = {
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null;
-  approval: number | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; untilSlot: number | null;
+  approval: number | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
 };
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
@@ -71,6 +78,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
       (SELECT source FROM ci_feedback WHERE cardId=c.id) AS feedback,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='requested') AS requestedChanges,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='draft') AS draftComments,
+      EXISTS (SELECT 1 FROM conflict_hotspot_card_files WHERE cardId=c.id) AS hotspotCard,
       (SELECT untilSlot FROM queued_starts WHERE cardId=c.id) AS untilSlot
     FROM cards c
     LEFT JOIN boards b ON b.repo=c.repo AND b.archived=0
@@ -86,7 +94,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry! },
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
-    requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments,
+    requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
     hold: null, approvingPullRequest: false,
   };
@@ -179,24 +187,38 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
 
 /** The operations that hold a card's one slot while they await, or write Git state outside a transaction. See "Holds". */
 export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readiness" | "dependent-update";
-/** The person and agent actions the policy table names. m1 to m9 add each moved writer's events, with their payloads. */
-const actions = new Set(["claim", "close", "set-status", "comment", "request-changes", "override", "archive", "reopen"] as const);
+/**
+ * The person and agent actions: those the policy table names, and m1's moves. A person's `setStatus` is one of the three
+ * moves, or `reopen` from Done. m2 to m9 add each moved writer's events, with their payloads.
+ */
+const actions = new Set(["claim", "close", "move-to-ready", "move-to-triage", "mark-done", "comment", "request-changes", "override", "archive", "restore", "reopen", "resolve"] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's outcome, applied only by `end`. m3 to m9 split it into each kind's outcomes, with their payloads. */
 type Outcome = `${OperationKind}.end`;
+type EventType = Action | OperationKind | Outcome;
+/** A person's move; `reason` replaces the default text of the status row it writes. */
+type Move = { reason?: string };
+/** What each event carries beyond its type. */
+type Payloads = {
+  "move-to-ready": Move; "move-to-triage": Move; "mark-done": Move; reopen: Move;
+  close: { closeReason?: CloseReason; note?: string };
+  /** The interrupted run's process the caller found still alive, or null once it is gone. */
+  resolve: { livePid: number | null };
+};
+type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
-export type LifecycleEvent = { type: Action | OperationKind | Outcome };
-type EventType = LifecycleEvent["type"];
+export type LifecycleEvent = { [T in EventType]: EventOf<T> }[EventType];
+type ActionEvent = { [T in Action]: EventOf<T> }[Action];
 /** What an event does while another operation holds the card: refused, waits for the release, or aborts the holder and waits. */
 type Policy = "refuse" | "wait" | "preempt";
 
-const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "set-status": "refuse", override: "refuse", comment: "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
+const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
 /**
  * The policy table of "Holds", as data so the model check reads the same rules. An event the row leaves out goes
  * ahead, except another operation: a card has one slot, so a start the row leaves out is refused (N3).
  */
 export const slotPolicy: Record<OperationKind, Partial<Record<EventType, Policy>>> = {
-  approve: { claim: "refuse", close: "refuse", "set-status": "refuse", comment: "refuse", "request-changes": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
+  approve: { claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", comment: "refuse", "request-changes": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
   push: pushRefuses,
   publish: pushRefuses,
   cleanup: { reopen: "refuse", claim: "refuse", publish: "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
@@ -223,21 +245,126 @@ export function releaseSlot(slot: Slot | undefined, token: number): Slot | undef
 type NotAPromise = null | undefined | string | number | boolean | bigint | symbol | { then?: never };
 
 /** One row of the transition table: `event` on any stage in `from`. See "Transition table". */
-type Transition = {
+type Row<T extends EventType> = {
   id: string;
   from: readonly Stage[];
-  event: EventType;
+  event: T;
   /** Why the event is refused, or null. */
-  guard?: (facts: Facts, event: LifecycleEvent) => string | null;
-  write: (db: DatabaseSync, cardId: string, facts: Facts, event: LifecycleEvent) => NotAPromise;
+  guard?(facts: Facts, event: EventOf<T>): string | null;
+  write(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<T>): NotAPromise;
   /** The `card_events` reason for every status change the write makes, on any card (N6). */
-  reason?: (facts: Facts, event: LifecycleEvent) => string;
+  reason?(facts: Facts, event: EventOf<T>): string;
 };
-/** Empty until m1 moves the first writer group here. */
-export const transitions: readonly Transition[] = [];
+/** Each row typed by its own event, so a write reads that event's payload. */
+type Transition = { [T in EventType]: Row<T> }[EventType];
+/** Any table `Lifecycle` runs. Row functions are methods, which compare their parameters both ways, so every typed row widens to this. */
+type Table = readonly Row<EventType>[];
+
+/** Refusals every person move shares: the cleanup and approve holds Board keeps in memory, and a recorded approval. */
+function personRefusal(facts: Facts): string | null {
+  if (facts.hold === "cleanup") return "Topiary is removing this merged card's worktree and branch; reopen it once that finishes";
+  return approvalPending(facts) ? "Approval is in progress; retry Approve and merge into local main" : null;
+}
+/** P1: a person's move or Close also waits for the latest run's agent review (G1), as a claim does. */
+const moveGuard = (facts: Facts) => personRefusal(facts) ?? (facts.job?.state === "running" ? "Agent review is in progress; wait for its result" : null);
+const hotspotToTriage = "A conflict hotspot card can't go back to Triage: its file list is fixed once it leaves, and new hotspots go on the next card";
+const unstartedToTriage = "Only unstarted Ready cards can move to Triage";
+const ranWork = "This card has run work, so Done needs Approve (to merge it) or Close without merging (`topiary close CARD_ID`), which keeps the work and can be reopened";
+const moveTo = (status: CardStatus) => (db: DatabaseSync, cardId: string, facts: Facts): undefined => {
+  db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(status, facts.now, cardId);
+};
+/** A Done card whose latest run is still in Review and was never merged: the old status-only Close made these. */
+const unmergedReview = (facts: Facts) => facts.run?.status === "review" && facts.approval !== "merged" && !facts.externalIntegration;
+
+/** The rows m1 moved here: a person's moves (L1 to L6, L70, L71, L73 and L74). Creation (L0) has no card yet, so it is `Lifecycle.create`. */
+export const transitions: readonly Transition[] = [
+  { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
+  {
+    id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
+    // New hotspots join only a hotspot card still in Triage, so one that left would take files back and change its fixed list.
+    guard: facts => moveGuard(facts) ?? (facts.hotspotCard ? hotspotToTriage : facts.run ? unstartedToTriage : null),
+  },
+  {
+    id: "L3", from: ["triage", ...readyStages, "done.closed"], event: "mark-done", write: moveTo("done"), reason: (_, event) => event.reason ?? "Marked done without a run",
+    guard: facts => moveGuard(facts) ?? (facts.run ? ranWork : null),
+  },
+  {
+    // Runs, worktree and branch stay, so Reopen can bring the card back.
+    id: "L4", from: ["triage", ...readyStages, "failed", ...reviewStages], event: "close", guard: moveGuard,
+    write: (db, cardId, facts, event) => {
+      moveTo("done")(db, cardId, facts);
+      // The picked reason lands on the status row with the move, or not at all.
+      db.prepare("UPDATE card_events SET closeReason=?, closeNote=? WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus='done')")
+        .run(event.closeReason ?? "", event.closeReason ? redact(event.note ?? "").trim().slice(0, 500) : "", cardId);
+    },
+    reason: facts => facts.status === "review" ? "Closed without merging; the worktree and branch stay, and Reopen brings it back to Review" : `Closed from ${facts.status} without merging`,
+  },
+  {
+    id: "L5", from: ["failed", ...reviewStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"),
+    reason: (facts, event) => event.reason ?? (facts.status === "failed" ? "Moved back to Ready after a failed run" : "Moved to Ready"),
+  },
+  {
+    id: "L6", from: ["interrupted"], event: "resolve", write: moveTo("failed"), reason: () => "Released after the interrupted run's process was confirmed gone",
+    guard: (_, event) => event.livePid === null ? null : `Process ${event.livePid} may still be running; stop and inspect it first`,
+  },
+  {
+    // L70 brings unmerged work back to Review without starting Pi; anything else (L71) goes to Ready.
+    id: "L70, L71", from: doneStages, event: "reopen", guard: moveGuard,
+    write: (db, cardId, facts) => moveTo(unmergedReview(facts) ? "review" : "ready")(db, cardId, facts),
+    reason: (facts, event) => unmergedReview(facts) ? "Reopened; its work was never merged, so it is back for review" : event.reason ?? "Reopened",
+  },
+  // Archiving only hides Done cards in a separate lane. It never touches runs, worktrees, or Git.
+  { id: "L73", from: doneStages, event: "archive", write: moveTo("archived"), reason: () => "Archived" },
+  { id: "L74", from: ["archived"], event: "restore", write: moveTo("done"), reason: () => "Restored from the archive" },
+];
+
+/** Why a person's move has no row: a run to resolve, an archived card, or a hold or approval every move refuses. */
+function unmovable(facts: Facts): string | null {
+  if (facts.status === "running" || facts.status === "interrupted") return "Resolve the active or interrupted run first";
+  return facts.status === "archived" ? "Restore this archived card to Done first" : personRefusal(facts);
+}
+/** Why an action has no row from the card's stage, in words a person can act on. Without one, the refusal names the action and the stage. */
+const noRow: Partial<Record<Action, (facts: Facts) => string | null>> = {
+  "move-to-ready": unmovable,
+  reopen: unmovable,
+  "move-to-triage": facts => unmovable(facts) ?? (facts.hotspotCard ? hotspotToTriage : unstartedToTriage),
+  "mark-done": facts => unmovable(facts) ?? ranWork,
+  close: () => "Only Triage, Ready, Failed and Review cards can be closed without merging",
+  archive: () => "Only Done cards can be archived",
+  restore: () => "Only archived cards can be restored",
+  resolve: () => "Card is not interrupted",
+};
+
+/**
+ * The row `event` takes from the card's stage, or why it is refused. An action with no row is refused; a start or
+ * outcome with no row is not, and writes nothing. Pure, so the model check decides exactly as `apply` does.
+ */
+export function decide(facts: Facts, event: LifecycleEvent, table: Table = transitions): { stage: Stage; row?: Row<EventType>; refusal?: string } {
+  const { stage } = deriveStage(facts);
+  const row = table.find(item => item.event === event.type && item.from.includes(stage));
+  if (!row) {
+    const action = actions.has(event.type as Action) ? event.type as Action : undefined;
+    return { stage, refusal: action && (noRow[action]?.(facts) ?? `No ${action} from ${stage}`) };
+  }
+  const refusal = row.guard?.(facts, event);
+  return refusal ? { stage, refusal } : { stage, row };
+}
 
 /** A refusal a person or caller can act on: a guard, a held slot, or an action with no transition from the card's stage. */
 export class LifecycleRefusal extends Error {}
+
+/**
+ * Sources whose cards start in Triage: a follow-up is an agent's suggestion nobody has decided on, `api` is a caller that
+ * did not say who it is, PR comments and sentinels came from outside, and a conflict hotspot card is Topiary's own
+ * question about the repo. Cards from the board (`ui`), the CLI, an accepted plan or a named agent such as Hermes were
+ * already decided, so they start in Ready; auto pickup's limits still decide when they run.
+ */
+const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", "conflict-hotspot"]);
+/** L0: a new card, its text already redacted. */
+type NewCard = { id: string; title: string; body: string; repo: string; source: string; idempotencyKey: string | null; createdAt: string; priority: number; unseen: boolean;
+  /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
+/** What a Lifecycle reads from state its callers still keep in memory: Board's approve and cleanup holds until m3 and m5b, and a person's PR Approve until m4a. */
+type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "approvingPullRequest">>;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };
@@ -249,26 +376,37 @@ export class Lifecycle {
   /** Cards whose transition is writing now. A write that reaches the lifecycle for the same card is refused (N3, N7). */
   private readonly writing = new Set<string>();
   private nextToken = 1;
-  constructor(private readonly db: DatabaseSync, private readonly table: readonly Transition[] = transitions) {}
+  constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory) {}
 
   /** The card's facts, with the operation holding its slot; undefined for an unknown card. */
   facts(cardId: string): Facts | undefined {
-    const facts = readFacts(this.db, cardId);
-    return facts && { ...facts, hold: this.held.get(cardId)?.slot.kind ?? null };
+    const facts = readFacts(this.db, cardId), memory = facts && this.memory?.(cardId);
+    return facts && { ...facts, hold: this.held.get(cardId)?.slot.kind ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false };
+  }
+
+  /**
+   * L0: inserts a new card, in Ready unless its author asked for Triage or its source is undecided, and returns that
+   * status. An insert is not a status change, so no status row is written; the caller notes why a card skipped Triage.
+   */
+  create(card: NewCard): "ready" | "triage" {
+    const status = card.triage || undecidedSources.has(card.source) ? "triage" : "ready";
+    transaction(this.db, () => this.db.prepare("INSERT INTO cards(id, title, body, repo, status, source, idempotencyKey, createdAt, updatedAt, priority, unseen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(card.id, card.title, card.body, card.repo, status, card.source, card.idempotencyKey, card.createdAt, card.createdAt, card.priority, card.unseen ? 1 : 0));
+    return status;
   }
 
   /**
    * Applies a person's or agent's action in one transaction, with no await, and returns the stage it leaves. A held
    * slot refuses it as the policy table says. Starts and outcomes go through `begin` and `end` only.
    */
-  apply(cardId: string, event: { type: Action }): Stage {
+  apply(cardId: string, event: ActionEvent): Stage {
     // Types stop a start or an outcome here at compile time; this stops one that a cast or untyped caller lets through.
     if (!actions.has(event.type)) throw new LifecycleRefusal(`${event.type} is not an action; operations start with begin and end with end`);
     return transaction(this.db, () => this.applyNow(cardId, event, "action"));
   }
 
   /** `apply`, once the slot lets the action go ahead: it waits out, or aborts, a holder the policy table says to. */
-  async applyWhenFree(cardId: string, event: { type: Action }): Promise<Stage> {
+  async applyWhenFree(cardId: string, event: ActionEvent): Promise<Stage> {
     if (!actions.has(event.type)) throw new LifecycleRefusal(`${event.type} is not an action; operations start with begin and end with end`);
     return this.whenFree(cardId, event.type, () => this.apply(cardId, event));
   }
@@ -286,7 +424,7 @@ export class Lifecycle {
       this.applyNow(cardId, { type: kind }, "operation");
       return readFacts(this.db, cardId);
     });
-    if (!facts) throw new LifecycleRefusal("No such card");
+    if (!facts) throw new LifecycleRefusal("Card not found");
     // Nothing awaits between the check above and this, so no other operation takes the slot in between.
     const slot = { kind, token: this.nextToken++, aborted: false }, abort = new AbortController();
     // Frozen, so no caller can retarget the token at another holder's slot.
@@ -353,32 +491,30 @@ export class Lifecycle {
 
   private applyRow(cardId: string, event: LifecycleEvent, source: "action" | "operation"): Stage {
     const facts = this.facts(cardId);
-    if (!facts) throw new LifecycleRefusal("No such card");
+    if (!facts) throw new LifecycleRefusal("Card not found");
     const holder = this.held.get(cardId)?.slot;
     if (source === "action" && holder) {
       const decision = slotDecision(holder, event.type);
       if (decision !== "free") throw new LifecycleRefusal(busy(holder, event.type, decision));
     }
-    const { stage } = deriveStage(facts);
-    const row = this.table.find(item => item.event === event.type && item.from.includes(stage));
-    if (!row) {
-      if (source === "action") throw new LifecycleRefusal(`No ${event.type} from ${stage}`);
-      return stage;
-    }
-    const refusal = row.guard?.(facts, event);
+    const { stage, row, refusal } = decide(facts, event, this.table);
     if (refusal) throw new LifecycleRefusal(refusal);
+    if (!row) return stage;
     const { last } = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS last FROM card_events").get() as { last: number };
     // Types refuse an async writer; this catches a cast. Its synchronous part rolls back with the transaction.
     const result: unknown = row.write(this.db, cardId, facts, event);
     if (typeof (result as { then?: unknown } | null)?.then === "function") throw new Error(`${row.id} returned a promise; a write must finish inside its transaction`);
     // N6: the card_status_events trigger records every status change the write made, on any card. Each needs a reason
     // that is not blank by JavaScript's rule (SQLite's trim keeps tabs and newlines), whether the write set it or not.
-    const written = this.db.prepare("SELECT id, reason FROM card_events WHERE id>? AND toStatus IS NOT NULL").all(last) as { id: number; reason: string }[];
+    const written = this.db.prepare("SELECT id, cardId, fromStatus, toStatus, reason FROM card_events WHERE id>? AND toStatus IS NOT NULL").all(last) as { id: number; cardId: string; fromStatus: string; toStatus: string; reason: string }[];
     const unexplained = written.filter(item => item.reason.trim() === "");
     if (unexplained.length) {
       const reason = redact(row.reason?.(facts, event) ?? "").trim().slice(0, 2000);
       if (!reason) throw new Error(`${row.id} changes a card's status without a reason`);
-      for (const { id } of unexplained) this.db.prepare("UPDATE card_events SET reason=? WHERE id=?").run(reason, id);
+      for (const item of unexplained) {
+        this.db.prepare("UPDATE card_events SET reason=? WHERE id=?").run(reason, item.id);
+        logAfterCommit(this.db, `[card ${item.cardId.slice(0, 8)}] ${item.fromStatus} -> ${item.toStatus}: ${reason}`);
+      }
     }
     return deriveStage(this.facts(cardId)!).stage;
   }
@@ -388,16 +524,41 @@ function busy(holder: Slot, event: EventType, decision: Policy): string {
   return decision === "refuse" ? `A ${holder.kind} is in progress on this card, so ${event} is refused` : `A ${holder.kind} is in progress on this card; ${event} waits for it to finish`;
 }
 
-/** Runs `work` in one BEGIN IMMEDIATE transaction, or in a savepoint inside the caller's. */
-function transaction<T>(db: DatabaseSync, work: () => T): T {
-  const nested = db.isTransaction;
-  db.exec(nested ? "SAVEPOINT lifecycle" : "BEGIN IMMEDIATE");
+/** Log lines written inside `transaction`, per database, waiting for the outermost one to commit. */
+const pendingLogs = new WeakMap<DatabaseSync, string[]>();
+
+/**
+ * Logs `line` once the write it describes is committed. Inside `transaction` it waits for the outermost one to commit
+ * and is dropped if its part rolls back; outside, it is logged now.
+ */
+export function logAfterCommit(db: DatabaseSync, line: string): void {
+  const pending = pendingLogs.get(db);
+  if (pending) pending.push(line);
+  else console.log(line);
+}
+
+/**
+ * Runs `work` in one BEGIN IMMEDIATE transaction, or in a savepoint inside the caller's. `logAfterCommit` lines wait for
+ * the outermost `transaction` to commit, and a rollback drops those its part wrote. Callers' own transactions go through
+ * here too (`Board.transaction`); one opened with a bare BEGIN gets its lines when the savepoint is released.
+ */
+export function transaction<T>(db: DatabaseSync, work: () => T): T {
+  const nested = db.isTransaction, outermost = !pendingLogs.has(db);
+  if (outermost) pendingLogs.set(db, []);
+  const pending = pendingLogs.get(db)!, mark = pending.length;
   try {
-    const result = work();
-    db.exec(nested ? "RELEASE lifecycle" : "COMMIT");
-    return result;
-  } catch (error) {
-    db.exec(nested ? "ROLLBACK TO lifecycle; RELEASE lifecycle" : "ROLLBACK");
-    throw error;
+    db.exec(nested ? "SAVEPOINT lifecycle" : "BEGIN IMMEDIATE");
+    try {
+      const result = work();
+      db.exec(nested ? "RELEASE lifecycle" : "COMMIT");
+      if (outermost) for (const line of pending) console.log(line);
+      return result;
+    } catch (error) {
+      db.exec(nested ? "ROLLBACK TO lifecycle; RELEASE lifecycle" : "ROLLBACK");
+      pending.length = mark;
+      throw error;
+    }
+  } finally {
+    if (outermost) pendingLogs.delete(db);
   }
 }

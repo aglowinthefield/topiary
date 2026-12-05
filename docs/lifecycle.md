@@ -4,7 +4,7 @@ This page is the plan for giving the card, run and pull request lifecycle one ow
 
 It covers how stages are derived, the transitions with today's guards, the planned guard changes, the holds that protect Git work, queued starts, pull request settlement, and the rules a model check proves. Subtask ids (c1 to c6, m0 to m9, d1, d2) are the cards planned from Topiary card d4ce868f.
 
-Until the module exists, "Writer today" says where each transition lives now. Functions are named instead of line numbers, because the lines move. "Latest run" is the card's run with the highest `attempt`.
+"Writer today" says where each transition lives now: a row moved into `server/lifecycle.ts` names the Board method that applies it, and the rest name their old writer. Functions are named instead of line numbers, because the lines move. "Latest run" is the card's run with the highest `attempt`.
 
 ## Why one owner
 
@@ -31,7 +31,7 @@ flowchart LR
 
 ## Stage derivation
 
-`deriveStage(facts)` in `server/lifecycle.ts` is a pure function. `readFacts(db, cardId)` loads the facts for one card in one query, and `Lifecycle.apply` reads them in the same transaction that writes. No `stage` column is added. Since m0, Board's card reads take `reviewWait` and `reviewAction` from `deriveStage`, and Board's `awaitsAutoReview` and `autoReviewHandoff` call the module's `awaitsAutoReview` and `handoffText`, so the rule has one copy.
+`deriveStage(facts)` in `server/lifecycle.ts` is a pure function. `readFacts(db, cardId)` loads the facts for one card in one query, and `Lifecycle.apply` reads them in the same transaction that writes. No `stage` column is added. Since m0, Board's card reads take `reviewWait` and `reviewAction` from `deriveStage`, and Board's `awaitsAutoReview` and `autoReviewHandoff` call the module's `awaitsAutoReview` and `handoffText`, so the rule has one copy. Since m1, Board owns one `Lifecycle`, and its card reads and person moves read facts through it. Board hands it the state it still keeps in memory: the `approve` hold (`Board.hold`) until m3, the `cleanup` hold (`cleaningUp`) until m5b, and a person's PR Approve in progress until m4a.
 
 ### Top-level stage
 
@@ -107,8 +107,8 @@ Each input that `deriveStage` or a guard reads has one owner group and moves in 
 
 | Input | Writer methods today | Moves in |
 |---|---|---|
-| `INSERT INTO cards` | `createCard` (also via `createPlanCards` and follow-up cards) | m1 |
-| `cards.status` for person moves | `setStatus`, `moveToReadyWithDependencies`, `closeReview`, `setArchived`, `resolveInterrupted` | m1 |
+| `INSERT INTO cards` | `Lifecycle.create`, called by `createCard` (also via `createPlanCards` and follow-up cards) | m1, done |
+| `cards.status` for person moves | rows L1 to L6, L70, L71, L73 and L74, applied by `setStatus`, `moveToReadyWithDependencies`, `closeReview`, `setArchived`, `resolveInterrupted` | m1, done |
 | `cards.status`, `autoRetryAt`, `autoRetries`, `prClosedNumber` and the PR reset on a rerun; `runs.status`, `retryScheduled`, `failureKind`, `finishedAt`; deleting the consumed `queued_starts` row; binding `repair_merges.runId` | `claim`, `finish`, `recoverInterruptedRuns` | m2 |
 | `review_comments`; `approvals`; `cards.status` on Approve and Accept findings | `addReviewComment`, `deleteReviewComment`, `requestChanges`, `recordApproval`, `recordPreparedMerge`, `cancelApproval`, `completeApproval`, `acceptFindings` | m3 |
 | `prPushedRunId`; `approvals` deletion, `cards.status` and PR fields on publish; `auto_pull_requests`; `push` and `commit` feedback | `recordPullRequestPush` (also called for an unchanged CI fix), `recordPublishedLocalMerge`, `claimAutoPullRequest`, `recordPushFailure` | m4a |
@@ -139,15 +139,17 @@ Each transition writes in one `BEGIN IMMEDIATE` transaction (a savepoint inside 
 
 | Id | From | Event | Guard today | To | Writer today |
 |---|---|---|---|---|---|
-| L0 | none | create | dependencies valid; a used idempotency key returns its card, and a key closed unused (`resolveIdempotencyKey`) refuses | `ready`, or `triage` for undecided sources or `triage: true` | `createCard` |
-| L1 | `triage` | move to Ready | Only `moveToReadyWithDependencies` moves Triage dependencies with it | `ready` | `setStatus`, `moveToReadyWithDependencies` |
-| L2 | `ready` | move to Triage | no runs | `triage` | `setStatus` |
-| L3 | `triage`, `ready` | mark Done | no runs, no approval | `done.closed` | `setStatus` |
-| L4 | `triage`, `ready`, `failed`, `review.*` | close | no approval | `done.closed` | `closeReview` |
-| L5 | `failed`, `review.*` | move to Ready | no approval | `ready` | `setStatus('ready')` |
-| L6 | `interrupted` | resolve | the process is gone | `failed` | `resolveInterrupted` |
+| L0 | none | create | dependencies valid; a used idempotency key returns its card, and a key closed unused (`resolveIdempotencyKey`) refuses | `ready`, or `triage` for undecided sources or `triage: true` | `Lifecycle.create`, from `createCard`, which keeps the key and dependency checks |
+| L1 | `triage`, `ready` (Ready stays Ready) | `move-to-ready` | no approval or cleanup, no agent review running (P1). Only `moveToReadyWithDependencies` moves Triage dependencies with it | `ready` | `setStatus`, `moveToReadyWithDependencies` |
+| L2 | `ready` | `move-to-triage` | as L1, then not a conflict hotspot card, then no runs | `triage` | `setStatus` |
+| L3 | `triage`, `ready`, and `done.closed` with no runs (it stays Done) | `mark-done` | as L1, then no runs | `done.closed` | `setStatus` |
+| L4 | `triage`, `ready`, `failed`, `review.*` | `close` | as L1 | re-derived `done.*`: `done.closed`, or `done.merged_local` or `done.merged_external` for a reopened merged card, which keeps its merge record | `closeReview` |
+| L5 | `failed`, `review.*` | `move-to-ready` | as L1 | `ready` | `setStatus('ready')` |
+| L6 | `interrupted` | `resolve` | the process is gone: the caller checks the run's process and the event carries what it found | `failed` | `resolveInterrupted` |
 | L7 | any but `triage` | queue start | `queueStart` refuses `triage`. A drain start also requires finished dependencies. An existing row is never overwritten. Route `start` refuses a card waiting on GitHub before anything else. During a drain it queues any other eligible card, `done` and `running` included. The replay at listen skips missing cards and `triage`, `running`, `done` and `archived` rows. The other callers queue only after a refused claim or from `failed` or `review.*`. | re-derived | `queueStart` |
 | L8 | any | cancel queued start | none; drops an unbound repair merge too | re-derived | `cancelQueuedStart` |
+
+"Ready" in a From column includes `ready.backoff`. A person's `setStatus` is one of `move-to-ready`, `move-to-triage` or `mark-done`, or `reopen` when it asks for Ready from Done. An action with no row from the card's stage is refused in the words the old writer used, checked in its order: a running or Interrupted card, an archived one, the cleanup hold, an approval, then the move's own reason (a hotspot card, Triage only from an unstarted Ready card, Done only without runs). L1's `ready` row and L3's `done.closed` row keep today's behaviour: the move writes no status change.
 
 ### Runs
 
@@ -224,8 +226,8 @@ L20 to L26 describe eligibility and the stored review job, not an assumed visibl
 
 | Id | From | Event | Guard today | To | Writer today |
 |---|---|---|---|---|---|
-| L70 | `done.*` | reopen | no approval, latest run `review`, never integrated | re-derived `review.*` | `setStatus('ready')` |
-| L71 | `done.*` | reopen | no approval, otherwise | `ready` | `setStatus('ready')` |
+| L70 | `done.*` | `reopen` | as L1, latest run `review`, never integrated | re-derived `review.*` | `setStatus('ready')` |
+| L71 | `done.*` | `reopen` | as L1, otherwise | `ready` | `setStatus('ready')` |
 | L72 | `done.merged_local` | publish as a PR | a pull-request board, no override, still Done, and the same approved candidate still `merged=1` | re-derived `review.*` for the pushed approved run, for example `review.github`, or `review.person` when that run keeps a reviewer handoff or a newer attempt is the latest run | `publishLocalMerge`, `recordPublishedLocalMerge` |
 | L73 | `done.*` | archive | none | `archived` | `setArchived` |
 | L74 | `archived` | restore | none | `done.*` | `setArchived` |
@@ -319,7 +321,7 @@ Operations that await, or write Git state outside a transaction, take a per-card
 
 A hold is taken before the operation's first Git write and released in `finally`. Guards read holds like stored facts. The model check does not assume releases happen: it checks them (E4).
 
-A card has one operation slot, and a hold is the token for it. Every input reaches the owner as a typed `LifecycleEvent`: a person's action, a claim, a run finishing, a verdict, a sync observation, an operation's outcome, or a recovery. m0 defines the actions the policy table names, each operation's start (its kind) and its outcome (`<kind>.end`); each m card adds its writers' events with their payloads. `apply` and `applyWhenFree` take actions only, and `begin` and `beginWhenFree` take operation kinds only; each refuses any other event at runtime as well as in its types, before it can wait on or abort a holder. `apply` stays synchronous, one transaction with no await. A transition's write may not return a promise: the writer type refuses an async function, and `apply` refuses one a cast lets through and rolls back. A write may not reach the owner for its own card: `begin`, `end` or `apply` called from inside a write on that card is refused and leaves the slot as it was, so a start cannot take a second token and an outcome cannot end its operation twice. A long operation calls `begin(cardId, kind)`, which takes the slot, applies the start's transition, and returns an `Operation` token holding the facts it read and an `AbortSignal`. A refused start leaves the slot free. It ends with `end(op)`, the only way to apply an outcome, which applies the outcome's transition and frees the slot, even when the outcome is refused. The `Operation` is frozen, and only the object that holds the slot, with the slot's token, ends it: an ended operation, or a copy with the same token, is dropped and `end` returns false (N7). `beginWhenFree` and `applyWhenFree` wait out, or abort, a holder the policy table says to, then begin or apply in the same synchronous step as their last slot check, so nothing takes the slot in between.
+A card has one operation slot, and a hold is the token for it. Every input reaches the owner as a typed `LifecycleEvent`: a person's action, a claim, a run finishing, a verdict, a sync observation, an operation's outcome, or a recovery. m0 defines the actions the policy table names, each operation's start (its kind) and its outcome (`<kind>.end`); each m card adds its writers' events with their payloads. m1 split a person's `setStatus` into `move-to-ready`, `move-to-triage`, `mark-done` and `reopen`, so each row of the table is one event, and added `restore` and `resolve`. `apply` and `applyWhenFree` take actions only, and `begin` and `beginWhenFree` take operation kinds only; each refuses any other event at runtime as well as in its types, before it can wait on or abort a holder. `apply` stays synchronous, one transaction with no await. A transition's write may not return a promise: the writer type refuses an async function, and `apply` refuses one a cast lets through and rolls back. A write may not reach the owner for its own card: `begin`, `end` or `apply` called from inside a write on that card is refused and leaves the slot as it was, so a start cannot take a second token and an outcome cannot end its operation twice. A long operation calls `begin(cardId, kind)`, which takes the slot, applies the start's transition, and returns an `Operation` token holding the facts it read and an `AbortSignal`. A refused start leaves the slot free. It ends with `end(op)`, the only way to apply an outcome, which applies the outcome's transition and frees the slot, even when the outcome is refused. The `Operation` is frozen, and only the object that holds the slot, with the slot's token, ends it: an ended operation, or a copy with the same token, is dropped and `end` returns false (N7). `beginWhenFree` and `applyWhenFree` wait out, or abort, a holder the policy table says to, then begin or apply in the same synchronous step as their last slot check, so nothing takes the slot in between.
 
 An action with no row from the card's stage is refused; a start or outcome with no row writes nothing and still takes or frees the slot. Every status change a transition writes, on any card, must end with a reason that is not blank by JavaScript's whitespace rule, including one the write set itself. The transition's reason fills each blank `card_events` row the status trigger adds, and when it is blank or missing too, the transaction rolls back (N6).
 
@@ -417,7 +419,7 @@ m5b:
 
 | Id | Change | Subtask |
 |---|---|---|
-| P1 | `setStatus` and `closeReview` refuse during `review.agent_reviewing` (G1) | m1 |
+| P1 | `setStatus` and `closeReview` refuse during `review.agent_reviewing` (G1). Done in m1: the guard reads the latest run's running review job, as `claim` does, so it also refuses on an open, pushed PR whose stage stays `review.github` while the review runs | m1, done |
 | P2 | Comments, request changes, `recordApproval` and `Board.acceptFindings` refuse during an agent review (G1). Local Approve keeps every guard before `commitReviewed`, now through the table. | m3 |
 | P3 | `push` hold: a second push, claim, close, `setStatus`, override, archive and reopen refuse while a push or publish holds the card (G3). The operator's PR Approve refuses during an agent review (G1). | m4a |
 | P4 | `recordPullRequestPush` refuses a run that is not the latest (G6) | m4a |
@@ -435,7 +437,7 @@ m5b:
 
 | Fact | Checked by | Not checked by |
 |---|---|---|
-| Agent review running (G1) | `claim`, `Integration.approve`, `Integration.acceptFindings`, `updateDependent` and `checkReviewConflict` (defer) | `setStatus`, `closeReview`, `Board.acceptFindings`, `recordApproval`, `requestChanges`, `addReviewComment`, `deleteReviewComment`, `setPullRequestOverride`, the operator's PR Approve |
+| Agent review running (G1) | `claim`, `setStatus` and `closeReview` (P1), `Integration.approve`, `Integration.acceptFindings`, `updateDependent` and `checkReviewConflict` (defer) | `Board.acceptFindings`, `recordApproval`, `requestChanges`, `addReviewComment`, `deleteReviewComment`, `setPullRequestOverride`, the operator's PR Approve |
 | Approval in progress (G2) | `claim`, `setStatus`, `closeReview`, `Board.acceptFindings`, `requestChanges`, `addReviewComment`, `recordApproval`, `pushCiFix`, `updateDependent`, `checkReviewConflict`, `listExternalMergeCandidates` | `setPullRequestOverride`, `deleteReviewComment` |
 | Push, publish or cleanup in progress (G3) | nothing | every writer: two pushes can both commit and both create a PR; `claim` can rebase mid-push; archive can land mid-publish; reopen or claim can land mid-cleanup |
 | PR waiting on GitHub (G4) | routes `start` and `request-changes`, the `AutoPickup` slot queue | `Worker.start`, so drain replay and hook fixes can start beside a waiting PR |
@@ -470,7 +472,7 @@ What must eventually happen, on fair executions:
 
 `tests/lifecycle.test.ts` checks the rules on an abstract model, in plain TypeScript. It searches guarded facts and interleavings of step-split operations, not stage-to-stage edges, because a stage walk cannot see two claims, a stale completion, or a lost release.
 
-m0 checks the slot alone, since the transition table is still empty. The model holds one Review card, every operation in `slotPolicy` (begin, wait, take a freed slot, end), every action a policy row names, a late outcome carrying the last ended token, and a restart. It frees slots through `releaseSlot`, the function `Lifecycle.end` uses. It checks N3 and E4 per operation, and fails when a release is dropped or a stale token frees a newer hold. The test asserts the table is empty, and every start, outcome and action that finds a row for its event, from any stage, throws until the model learns that row's effect, so later subtasks extend the model as they add rows. Unit tests run `begin` and `end` on the real `Lifecycle` for every operation kind, including a refused start and a refused outcome. The state below is what the model grows to by m9.
+m0 checked the slot alone, on an empty table. m1 added the card. The model holds one card, every operation in `slotPolicy` (begin, wait, take a freed slot, end), every action a policy row or transition names, a late outcome carrying the last ended token, and a restart that keeps the card. Each start, outcome and action goes through `decide`, the pure lookup `apply` uses, on the real table, and the model applies the effect it has learned for the row taken. A row it has not learned throws, and the test asserts every row is learned and taken somewhere, so later subtasks extend the model as they add rows. Until an operation's start has a row, the model begins it only where the Holds table takes it (Review, or Done for publish and cleanup). The search starts from a card in each status the moved rows read. It frees slots through `releaseSlot`, the function `Lifecycle.end` uses. It checks N3 and E4 per operation, N5 for the `approve`, `push`, `publish` and `cleanup` holds (a card under cleanup may be archived or restored, never reopened), that a running card and one under agent review never move (P1) while every other reaches Done, and fails when a release is dropped or a stale token frees a newer hold. Unit tests run `begin` and `end` on the real `Lifecycle` for every operation kind, including a refused start and a refused outcome. The state below is what the model grows to by m9.
 
 The state holds:
 

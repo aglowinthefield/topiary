@@ -372,6 +372,8 @@ export function CardDetails({
   const side = settings?.cardDetailsLayout === "side";
   /** The agent review of the latest attempt, whose checks a person ticks before deciding. */
   const latestJob = shownJob(autoJobs.find((job) => job.runId === runs[0]?.id));
+  /** Close and Accept findings wait for the agent review of the latest attempt, as the server does. */
+  const reviewRunning = latestJob?.state === "running";
   const latestVerdict = reviewEntries.find(
     ({ job }) => job?.requests || job?.reviewedTree || job?.followUps,
   )?.job;
@@ -1471,14 +1473,7 @@ export function CardDetails({
             {card?.status === "review" && currentReview && (
               <Button
                 variant="secondary"
-                disabled={
-                  busy ||
-                  approvalPending ||
-                  autoJobs.some(
-                    (item) =>
-                      item.runId === runs[0]?.id && item.state === "running",
-                  )
-                }
+                disabled={busy || approvalPending || reviewRunning}
                 onClick={async () => {
                   if (
                     !(await confirmAction(
@@ -1513,10 +1508,7 @@ export function CardDetails({
                     card.prState === "OPEN" &&
                     !card.prOverrideUrl &&
                     !!card.reviewWait) ||
-                  autoJobs.some(
-                    (item) =>
-                      item.runId === runs[0]?.id && item.state === "running",
-                  ) ||
+                  reviewRunning ||
                   currentComments.some(
                     (item) =>
                       item.runId === runs[0]?.id && item.state === "draft",
@@ -1730,7 +1722,7 @@ export function CardDetails({
               <>
                 <Button
                   variant="secondary"
-                  disabled={busy}
+                  disabled={busy || reviewRunning}
                   onClick={() => setClosing(true)}
                 >
                   Close without merging
