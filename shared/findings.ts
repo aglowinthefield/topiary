@@ -23,7 +23,8 @@ export type Finding = {
 };
 /**
  * A finding as stored. One from before findings had a severity was `{path, line, comment}`: it keeps its path and line,
- * its comment becomes `why`, and it has no severity, category, title or fix.
+ * its comment becomes `why`, and it has no severity, category, title or fix. A reviewer follow-up recorded before known
+ * gaps replaced them is one too, with an empty path.
  */
 export type StoredFinding = Pick<Finding, "path" | "why" | "line"> &
   Partial<Pick<Finding, "severity" | "category" | "title" | "fix">>;
@@ -79,16 +80,19 @@ export function readFindings(json: string | null | undefined): StoredFinding[] {
     list.flatMap((value): StoredFinding[] => {
       const finding = parseFinding(value);
       if (finding) return [finding];
+      // Read back as stored: `{path, comment}` from before severities, or a StoredFinding of that kind saved again.
       const old = (value ?? {}) as {
         path?: unknown;
         line?: unknown;
         comment?: unknown;
+        why?: unknown;
       };
-      return typeof old.path === "string" && typeof old.comment === "string"
+      const why = old.comment ?? old.why;
+      return typeof old.path === "string" && typeof why === "string"
         ? [
             {
               path: old.path,
-              why: old.comment,
+              why,
               ...(typeof old.line === "number" ? { line: old.line } : {}),
             },
           ]
@@ -96,6 +100,10 @@ export function readFindings(json: string | null | undefined): StoredFinding[] {
     }),
   );
 }
+
+/** The same findings in the same order, such as a send-back that is exactly the card's fix list. */
+export const sameFindings = (a: StoredFinding[], b: StoredFinding[]) =>
+  JSON.stringify(a) === JSON.stringify(b);
 
 const capital = (word: string) => word[0].toUpperCase() + word.slice(1);
 
@@ -110,15 +118,19 @@ export function findingHeading(finding: StoredFinding): string {
 export const findingPlace = (finding: StoredFinding) =>
   `${finding.path}${finding.line ? `:${finding.line}` : ""}`;
 
-/** Findings as a numbered Markdown list for an agent or a pull request: heading and place, then why, then the fix. */
+/**
+ * Findings as a numbered Markdown list for an agent or a pull request: heading and place, then why, then the fix. A
+ * finding with no path (a reviewer follow-up recorded before known gaps) has no place.
+ */
 export function findingsMarkdown(findings: StoredFinding[]): string {
   const indent = (value: string) => value.trim().replace(/\n/g, "\n   ");
   return findings
     .map((finding, index) => {
       const heading = findingHeading(finding);
+      const place = finding.path ? `\`${findingPlace(finding)}\`` : "";
       const head = heading
-        ? `${index + 1}. ${heading} (\`${findingPlace(finding)}\`)\n   ${indent(finding.why)}`
-        : `${index + 1}. \`${findingPlace(finding)}\`: ${indent(finding.why)}`;
+        ? `${index + 1}. ${heading}${place ? ` (${place})` : ""}\n   ${indent(finding.why)}`
+        : `${index + 1}. ${place ? `${place}: ` : ""}${indent(finding.why)}`;
       return finding.fix ? `${head}\n   Fix: ${indent(finding.fix)}` : head;
     })
     .join("\n");

@@ -122,6 +122,13 @@ export const card = z
     idempotencyKey: z.string().nullable(),
     /** Cards made from this card's plan report; null until the plan is used. Stays set if those cards are deleted. */
     createdCardIds: z.array(z.string()).nullable(),
+    /**
+     * JSON list of findings: the card's first agent review's requested changes, part of its scope like its acceptance
+     * criteria, which later reviews check instead of looking for new work. Empty until a review gives a verdict.
+     */
+    fixList: z.string(),
+    /** JSON list of findings the agent reviewer recorded that the card does not fix; its pull request lists them under Known gaps. */
+    knownGaps: z.string(),
     createdAt: z.string(),
     updatedAt: z.string(),
     turns: z.number(),

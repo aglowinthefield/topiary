@@ -627,15 +627,10 @@ test("every route answers what the contract says", async () => {
       { ...on(L, F), json: { fingerprint } },
       200,
     );
-    const second = await reviewed(L, F, 2);
+    await reviewed(L, F, 2);
     await hit("GET /api/boards/:board/cards/:card/runs", on(L, F), 200);
     await hit("GET /api/boards/:board/cards/:card/history", on(L, F), 200);
     await hit("GET /api/boards/:board/cards/:card/auto-review", on(L, F), 200);
-    await hit(
-      "GET /api/boards/:board/cards/:card/follow-ups",
-      { ...on(L, F), query: `?runId=${second.id}` },
-      200,
-    );
     await hit(
       "GET /api/boards/:board/cards/:card/push-progress",
       on(L, F),

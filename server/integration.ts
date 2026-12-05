@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { approvalInProgress, Board, RunLimitError, type AutoReviewJob, type Card } from "./board.js";
 import { loopGuards } from "./repo-limits.js";
 import { mergesLocally } from "../shared/card-state.js";
-import { boardGithubRepo, fetchOrigin, pushToPullRequest, repairStillConflicts, type GitHub, postPullRequestComment, updatePullRequestStatus } from "./github.js";
+import { boardGithubRepo, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, postPullRequestComment, updatePullRequestStatus } from "./github.js";
 import { cardTitle, pullRequestBody, pullRequestTitle, readPullRequestRules, type DraftDiff } from "./pr-draft.js";
 import { semanticTitleProblem } from "../src/pr-title.js";
 import { githubMarkdown } from "./github-markdown.js";
@@ -1158,13 +1158,19 @@ export class Integration {
     let url = existing?.state === "OPEN" ? existing.url : "";
     const summary = (output || "").trim().slice(-3000);
     if (existing && url && pushed) await updatePullRequestStatus(github, this.board, card.id, slug, existing.number, `Topiary pushed ${pushed.sha.slice(0, 12)}: ${pushed.why}.`, summary || undefined);
+    // Read now: the agent review that led here may have recorded known gaps after `card` was read.
+    const current = this.board.getCard(card.id) ?? card;
+    // Gaps a review found after the pull request opened; a failure leaves them due for the next sync.
+    if (existing && url) await syncKnownGaps(github, this.board, card.id, slug, existing.number);
     let handoffPosted = true;
     if (!url) {
       // Put the findings in the body so the first reviewer sees them even if comments fail.
       // Null content means the caller found the PR open and checked no title, so a PR that closed since gets none.
       if (!content) throw new Error(`The pull request for ${branch} closed while Topiary was pushing, so no new one was opened with an unchecked title. ${pushed ? `${branch} is pushed. ` : ""}Try again to open a new pull request`);
-      const body = pullRequestBody(content.body, card, { output });
+      const pending = this.board.knownGapsPending(card.id), body = pullRequestBody(content.body, current, { output });
       url = await github.create(slug, branch, content.title, handoff ? `${githubMarkdown(handoff)}\n\n---\n\n${body}` : body);
+      // The new body lists the gaps as they were read; any recorded since stay due.
+      this.board.clearKnownGapsPending(card.id, pending);
       this.delivered("pr", undefined);
     } else if (handoff && existing?.state === "OPEN") {
       // An existing pull request gets the findings as a comment; if it fails, the caller records it as pending.

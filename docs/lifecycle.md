@@ -107,7 +107,7 @@ Each input that `deriveStage` or a guard reads has one owner group and moves in 
 
 | Input | Writer methods today | Moves in |
 |---|---|---|
-| `INSERT INTO cards` | `createCard` (also via `createPlanCards` and follow-up cards) | m1 |
+| `INSERT INTO cards` | `createCard` (also via `createPlanCards`) | m1 |
 | `cards.status` for person moves | `setStatus`, `moveToReadyWithDependencies`, `closeReview`, `setArchived`, `resolveInterrupted` | m1 |
 | `cards.status`, `autoRetryAt`, `autoRetries`, `prClosedNumber` and the PR reset on a rerun; `runs.status`, `retryScheduled`, `failureKind`, `finishedAt`; deleting the consumed `queued_starts` row; binding `repair_merges.runId` | `claim`, `finish`, `recoverInterruptedRuns` | m2 |
 | `review_comments`; `approvals`; `cards.status` on Approve and Accept findings | `addReviewComment`, `deleteReviewComment`, `requestChanges`, `recordApproval`, `recordPreparedMerge`, `cancelApproval`, `completeApproval`, `acceptFindings` | m3 |

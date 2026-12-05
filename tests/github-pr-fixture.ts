@@ -18,7 +18,7 @@ import { GitHub, GitHubSync, type PullRequest } from "../server/github.js";
 // pr-comments.json. Per PR, `reviewsError` gets GitHub's error for its reviews, `checksPageFail` fails its later pages of
 // checks, and `commentsTimeout` times out any query asking for its comments. The query fails with GitHub's 504 when it
 // asks for more than one PR while query-fail exists, and graphql-body.json replaces any answer with raw output.
-// `gh api` answers main's rulesets from rules.json (none by default) and its branch protection from protection.json
+// `gh pr edit` fails while edit-error exists. `gh api` answers main's rulesets from rules.json (none by default) and its branch protection from protection.json
 // (unprotected by default).
 export const fakeGh = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path");
@@ -38,7 +38,7 @@ if (args[0] === "pr" && args[1] === "list") {
   process.exit(0);
 }
 if (args[0] === "pr" && args[1] === "view") {
-  const pr = prs.find(item => item.number === Number(args[2]));
+  const pr = prs.find(item => item.number === Number(args[2]) && (!item.repo || item.repo === flag("--repo")));
   if (!pr) { console.error("GraphQL: Could not resolve to a PullRequest with the number of " + args[2] + "."); process.exit(1); }
   console.log(JSON.stringify(pick(pr))); process.exit(0);
 }
@@ -49,6 +49,12 @@ if (args[0] === "pr" && args[1] === "create") {
     title: flag("--title"), body: flag("--body"), base: flag("--base"), isDraft: args.includes("--draft") });
   fs.writeFileSync(file, JSON.stringify(prs));
   console.log(url); process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "edit") {
+  if (fs.existsSync(path.join(dir, "edit-error"))) { console.error("GraphQL: edit failed"); process.exit(1); }
+  const pr = prs.find(item => item.number === Number(args[2]) && (!item.repo || item.repo === flag("--repo")));
+  if (pr && flag("--body") !== undefined) pr.body = flag("--body");
+  fs.writeFileSync(file, JSON.stringify(prs)); process.exit(0);
 }
 if (args[0] === "pr" && args[1] === "ready") {
   if (fs.existsSync(path.join(dir, "ready-error"))) { console.error("GraphQL: ready failed"); process.exit(1); }

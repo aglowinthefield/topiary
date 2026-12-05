@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./vite.js";
 
-test("a follow-up added from a run report is created with source follow-up, and Details shows a card's source", async () => {
+test("a fresh report's Follow-ups section is report text only: nothing offers or creates a follow-up card, and Details shows a card's source", async () => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   const browser = await chromium.launch();
@@ -29,24 +29,22 @@ test("a follow-up added from a run report is created with source follow-up, and 
     const posts: Record<string, unknown>[] = [];
     await page.route("**/api/**", async route => {
       const request = route.request(), path = new URL(request.url()).pathname;
-      const made = posts.map(input => ({ ...card, ...input, id: "made", status: "triage" }));
       if (request.method() === "POST" && path === "/api/boards/board/cards") {
         posts.push(request.postDataJSON());
         await route.fulfill({ status: 201, json: { ...card, id: "made", source: "follow-up" } });
         return;
       }
-      if (path === "/api/boards/board/cards/card/follow-ups") { await route.fulfill({ json: made }); return; }
       // A Done card's details may poll extra read-only endpoints; answer them empty.
       await route.fulfill({ json: path in data ? data[path] : [] });
     });
     await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
     await page.getByRole("button", { name: "Expand Done lane" }).click();
     await page.getByRole("button", { name: /Ship the importer/ }).first().click();
-    await page.getByRole("button", { name: "Add to Triage" }).click();
-    // Inside the row and exact: the board's lane tally also says "in triage", before the POST has landed.
-    await page.getByTestId("follow-up").getByText("In Triage", { exact: true }).waitFor();
-    assert.equal(posts.length, 1);
-    assert.deepEqual(posts[0], { title: "Add an index on cards.repo", body: "Add an index on `cards.repo`\n\nFollow-up from card card: Ship the importer", idempotencyKey: "follow-up:run:0", source: "follow-up" });
+    const report = page.getByRole("region", { name: "Agent report" });
+    await report.getByText("cards.repo").waitFor();
+    assert.equal(await page.getByTestId("follow-up").count(), 0, "no follow-up row");
+    for (const name of ["Add to Triage", "Add to scope", "Start", "Drop"]) assert.equal(await report.getByRole("button", { name, exact: true }).count(), 0, name);
+    assert.equal(posts.length, 0, "no card is created");
     await page.getByRole("tab", { name: "Details" }).click();
     const source = page.getByTestId("card-source");
     await source.waitFor();

@@ -7,6 +7,8 @@ import { githubMarkdown } from "./github-markdown.js";
 import { defaultSemanticTypes, semanticTitleProblem, type SemanticTitleRules } from "../src/pr-title.js";
 import { redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
 import { execFileSync } from "./blocking.js";
+import { findingsMarkdown, readFindings } from "../shared/findings.js";
+import { fenceRoles } from "./fences.js";
 
 /** What a repository requires of a pull request title and body, read from its own files. */
 export type PullRequestRules = {
@@ -131,12 +133,53 @@ export function pullRequestTitle(value: string): string {
 }
 export const cardTitle = (card: Pick<Card, "id" | "title">) => pullRequestTitle(card.title) || `Topiary card ${card.id}`;
 
-/** The body footer every Topiary pull request carries, after the operator's body. */
-export function pullRequestBody(body: string, card: Pick<Card, "id" | "idempotencyKey">, run: Pick<Run, "output">): string {
-  const summary = (run.output || "").trim().slice(-3000);
+const gapsStart = "<!-- topiary-known-gaps -->", gapsEnd = "<!-- /topiary-known-gaps -->";
+
+/** The card's known gaps as a pull request section, between markers so a later push can replace it; "" when it has none. */
+function knownGapsSection(card: Partial<Pick<Card, "knownGaps">>): string {
+  const gaps = readFindings(card.knownGaps);
+  return gaps.length ? `${gapsStart}\n## Known gaps\n\nThe agent reviewer found these, and this card does not fix them:\n\n${findingsMarkdown(gaps)}\n${gapsEnd}` : "";
+}
+
+/** The body footer every Topiary pull request carries, after the operator's body and the card's known gaps. */
+export function pullRequestBody(body: string, card: Pick<Card, "id" | "idempotencyKey"> & Partial<Pick<Card, "knownGaps">>, run: Pick<Run, "output">): string {
+  const summary = (run.output || "").trim().slice(-3000), gaps = knownGapsSection(card);
   const details = summary ? `\n\n<details><summary>Run summary</summary>\n\n${summary}\n\n</details>` : "";
   // Attachment links are relative to the local server and would be broken on GitHub; see githubMarkdown.
-  return githubMarkdown(`${body.trim()}\n\n---\n\nOpened by Topiary for card \`${card.id}\`${card.idempotencyKey ? ` (key \`${card.idempotencyKey}\`)` : ""}.${details}`);
+  return githubMarkdown(`${body.trim()}${gaps ? `\n\n${gaps}` : ""}\n\n---\n\nOpened by Topiary for card \`${card.id}\`${card.idempotencyKey ? ` (key \`${card.idempotencyKey}\`)` : ""}.${details}`);
+}
+
+/**
+ * An open pull request's `body` with Topiary's Known gaps section brought up to date with the card's, or null when there
+ * is nothing to change or Topiary can't tell which text is its own. Its section is the one directly above the card's
+ * footer, the "---" rule and "Opened by Topiary for card `ID`" line outside fenced code: it is replaced there, or added
+ * there when missing. Text anywhere else, marker pairs and fenced examples of them included, stays as people wrote it,
+ * and a body without the card's footer is left alone.
+ */
+export function withKnownGaps(body: string, card: Pick<Card, "id" | "knownGaps">): string | null {
+  const section = githubMarkdown(knownGapsSection(card));
+  if (!section) return null;
+  const lines = body.split("\n"), roles = fenceRoles(lines), prose = (index: number) => roles[index] === null;
+  const opened = `Opened by Topiary for card \`${card.id}\``;
+  let at = lines.length - 1;
+  while (at >= 0 && !(prose(at) && lines[at].startsWith(opened))) at--;
+  const rule = at - 2;
+  if (rule < 0 || lines[at - 1].trim() || lines[rule].trim() !== "---" || !prose(rule)) return null;
+  let end = rule - 1;
+  while (end >= 0 && !lines[end].trim()) end--;
+  const marker = (index: number, text: string) => prose(index) && lines[index].trim() === text;
+  let next: string[];
+  if (end >= 0 && marker(end, gapsEnd)) {
+    let start = end - 1;
+    while (start >= 0 && !marker(start, gapsStart)) {
+      if (marker(start, gapsEnd)) return null;
+      start--;
+    }
+    if (start < 0) return null;
+    next = [...lines.slice(0, start), section, ...lines.slice(end + 1)];
+  } else next = [...lines.slice(0, end + 1), "", section, "", ...lines.slice(rule)];
+  const text = next.join("\n");
+  return text === body ? null : text;
 }
 
 /** The drafter has no tools, so it gets the start of the patch and a per-file summary. */
