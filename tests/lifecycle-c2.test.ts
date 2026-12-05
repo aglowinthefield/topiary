@@ -27,7 +27,7 @@ const settle = (verdict: string) => [
 ].join("\n");
 const approve = '{"verdict":"approve","reason":"Small and correct"}';
 const needsHuman = '{"verdict":"needs_human","reason":"A product call"}';
-const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"comment":"Add a regression test"}]}';
+const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"severity":"major","category":"testing","title":"Missing test","why":"Missing test.","fix":"Add a regression test"}]}';
 
 /**
  * A board on a fresh repository with a fake reviewer that logs each review and answers `verdict`. Auto-review's switch
@@ -416,7 +416,7 @@ test("L30: Integration refuses to accept findings during an agent review, and Bo
     const { card, run } = f.reviewedCard({ change: false });
     f.board.beginAutoReview(card.id, run.id);
     assert.throws(() => f.integration.acceptFindings(f.board.getCard(card.id)!, f.integration.reviewFingerprint(f.board.getCard(card.id)!)), /Agent review is in progress/);
-    f.board.acceptFindings(card.id, run.id);
+    f.board.acceptFindings(card.id, run.id, 0);
     assert.equal(f.board.getCard(card.id)?.status, "done");
   } finally { f.close(); }
 });

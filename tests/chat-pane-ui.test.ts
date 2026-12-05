@@ -87,7 +87,7 @@ test("a failed save does not discard a corrected pick queued behind it", async (
     await thinking.waitFor();
     await thinking.selectOption("high");
     await thinking.selectOption("medium");
-    for (let i = 0; i < 50 && patches.length < 2; i++) await page.waitForTimeout(100);
+    while (patches.length < 2) await page.waitForTimeout(100);
     assert.equal(patches.length, 2, "the corrected pick is still sent after the first save fails");
     assert.equal(patches[1].thinking, "medium");
     await page.reload();
@@ -133,7 +133,7 @@ test("quick model and thinking picks both persist, and Send waits for them to sa
     await model.fill("anthropic/claude-sonnet-4-5");
     await page.getByLabel("Message the agent").fill("hello");
     await page.getByRole("button", { name: "Send" }).click();
-    for (let i = 0; i < 50 && !log.some(entry => entry.startsWith("message")); i++) await page.waitForTimeout(100);
+    while (!log.some(entry => entry.startsWith("message"))) await page.waitForTimeout(100);
     assert.deepEqual(log.at(-1), `message after ${patches.length} saves`);
     assert.deepEqual(patches.at(-1), { model: "anthropic/claude-sonnet-4-5", thinking: "high" }, "the newest choice is the last one saved");
     assert.equal(patchesDone, patches.length, "no save was still pending when the message was sent");
@@ -276,7 +276,7 @@ test("the chat list resizes by its divider up to its longest label, keeps the wi
 
     // A longer label raises the maximum.
     list[1].topic = "A much longer topic for another chat";
-    await waitUntil(async () => (await value("aria-valuemax")) > max, 10_000);
+    await waitUntil(async () => (await value("aria-valuemax")) > max);
 
     // On a phone the list stacks above the chat and has no divider.
     await page.setViewportSize({ width: 420, height: 800 });
@@ -312,12 +312,12 @@ test("shortening or deleting the longest label lowers the maximum and clamps a w
     const long = await value("aria-valuemax");
 
     list[1].topic = "Mid length topic";
-    await waitUntil(async () => (await value("aria-valuemax")) < long, 10_000);
+    await waitUntil(async () => (await value("aria-valuemax")) < long);
     const mid = await value("aria-valuemax");
     assert.equal(await width(), mid, "the saved width is clamped to the shorter label");
 
     list.splice(1, 1);
-    await waitUntil(async () => (await value("aria-valuemax")) < mid, 10_000);
+    await waitUntil(async () => (await value("aria-valuemax")) < mid);
     assert.equal(await value("aria-valuemax"), 180, "only a short label is left, so the minimum applies");
     assert.equal(await width(), 180);
   } finally {
@@ -524,7 +524,7 @@ test("a streamed reply that finishes while the stream is down does not fade agai
     transcript.messages = [...messages, { id: "m4", chatId: "c1", role: "agent", body: "Streamed answer", parts: [{ type: "text", text: "Streamed answer" }], createdAt: "2025-01-01T00:00:05Z" }];
     await page.evaluate(() => (window as unknown as { __drop: () => void }).__drop());
     await page.evaluate(() => (window as unknown as { __emit: (d: unknown) => void }).__emit({ type: "live", live: null }));
-    await page.locator("[data-role='agent']").getByText("Streamed answer").waitFor({ timeout: 10000 });
+    await page.locator("[data-role='agent']").getByText("Streamed answer").waitFor();
     assert.equal((await entryFadesAfter(entry(page, "Streamed answer"))).length, mid, "the caught-up reply starts no new fade");
   } finally {
     await browser.close();

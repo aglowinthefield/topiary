@@ -13,8 +13,6 @@ import {
   LoaderCircle,
   ChevronDown,
   ChevronRight,
-  Clock3,
-  GitBranch,
   Bot,
   GitMerge,
   GitPullRequest,
@@ -40,7 +38,6 @@ import {
   Palette,
   FolderGit2,
   Keyboard,
-  Coins,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "./components/ui/button";
@@ -82,6 +79,7 @@ import {
   type ThinkingLevel,
 } from "../shared/agent-models.js";
 import { AgentBadge, reworkSummary, SendBackBadge } from "./attempts.js";
+import { Grow, spread } from "./grow.js";
 import { reworkHeavy } from "./run-kinds.js";
 import { formatCost } from "./usage.js";
 import { CardDetails } from "./card-details.js";
@@ -99,7 +97,6 @@ import {
   maxStaleReviewDays,
   reviewAgeDays,
 } from "./stale-review.js";
-import { markdownToPlainText } from "./markdown.js";
 import {
   runTimeoutMinutes,
   validateRunCostLimit,
@@ -3290,26 +3287,10 @@ export function App() {
                           const content = (
                             <>
                               <div className="mb-1.5 flex items-start justify-between gap-2 empty:hidden [&:has(>span:empty)]:hidden">
-                                <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                                   {item.blocked && (
                                     <WaitingBadge
                                       waiting={waitingOn(item, cards)}
-                                    />
-                                  )}
-                                  {item.prNumber && (
-                                    <PullRequestBadge
-                                      card={item}
-                                      onOpen={
-                                        currentBoard &&
-                                        supportsPullRequests(currentBoard) &&
-                                        item.prState === "OPEN"
-                                          ? () =>
-                                              openPulls(
-                                                currentBoard.id,
-                                                item.prNumber ?? null,
-                                              )
-                                          : undefined
-                                      }
                                     />
                                   )}
                                   {item.status === "done" &&
@@ -3321,6 +3302,7 @@ export function App() {
                                   <ActivityBadge
                                     card={item}
                                     activity={activity}
+                                    split={splitReview}
                                   />
                                   {isStaleReview(
                                     item,
@@ -3349,41 +3331,21 @@ export function App() {
                                         ` · next ${new Date(item.autoRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`}
                                     </Badge>
                                   )}
-                                  {item.attempts > 1 && (
-                                    <Badge
-                                      tone="warning"
-                                      data-testid="attempt-count"
-                                      title={reworkSummary(item)}
-                                    >
-                                      {item.attempts} attempts
-                                    </Badge>
-                                  )}
                                 </span>
                               </div>
                               <div className="line-clamp-2 text-[13px] leading-[1.3] font-medium text-ink">
                                 {item.title}
                               </div>
-                              {(() => {
-                                // A body that only restates the title adds a line and no information.
-                                const body = markdownToPlainText(item.body);
-                                const norm = (text: string) =>
-                                  text
-                                    .toLowerCase()
-                                    .replace(/\W+/g, " ")
-                                    .trim();
-                                if (
-                                  !body ||
-                                  norm(body).startsWith(
-                                    norm(item.title).slice(0, 60),
-                                  )
-                                )
-                                  return null;
-                                return (
-                                  <p className="mt-0.5 line-clamp-1 text-xs text-ink-muted">
-                                    {body}
+                              {item.status === "running" &&
+                                item.live?.detail && (
+                                  <p
+                                    data-testid="live-detail"
+                                    title={item.live.detail}
+                                    className="mt-1 truncate font-mono text-[11px] text-ink-muted"
+                                  >
+                                    {item.live.detail}
                                   </p>
-                                );
-                              })()}
+                                )}
                               {((settings?.showCardModels &&
                                 (item.runAgent || item.reviewAgent)) ||
                                 item.planOnly) && (
@@ -3414,55 +3376,51 @@ export function App() {
                               )}
                               <footer
                                 data-testid="card-footer"
-                                className="mt-2 flex flex-col items-start gap-1.5"
+                                className="small-print mt-2 flex items-start justify-between gap-2 text-ink-muted tabular-nums"
                               >
-                                <SendBackBadge card={item} />
-                                <div className="small-print flex w-full items-center justify-between gap-2 text-ink-muted tabular-nums">
-                                  <span className="flex min-w-0 items-center gap-1 truncate">
-                                    <GitBranch size={10} className="shrink-0" />{" "}
-                                    {repoName(item.repo)}
-                                  </span>
-                                  <span
-                                    className="flex items-center gap-1"
-                                    title={
-                                      item.turnsIncomplete
-                                        ? "Estimated from older transcripts, so it can be wrong. Topiary counts new turns exactly."
-                                        : "Completed Pi turns across all attempts"
-                                    }
-                                  >
-                                    <Clock3 size={10} />{" "}
-                                    {item.turnsIncomplete
-                                      ? item.turns
-                                        ? `~${item.turns}`
-                                        : "?"
-                                      : item.turns}
-                                  </span>
-                                  <span className="flex items-center gap-2">
-                                    {reworkHeavy(item) && (
-                                      <span
-                                        data-testid="rework-cost"
-                                        title={`Rework cost ${formatCost(item.reworkCost)} of ${formatCost(item.cost)}: runs after the first attempt`}
-                                        className="flex items-center gap-1 text-status-warning"
-                                      >
-                                        <Coins size={10} aria-hidden />
-                                        {Math.round(
-                                          ((item.reworkCost ?? 0) /
-                                            (item.cost ?? 1)) *
-                                            100,
-                                        )}
-                                        % rework
-                                      </span>
-                                    )}
-                                    {(item.priority ?? 0) !== 0 && (
-                                      <PriorityNumber
-                                        priority={item.priority}
-                                      />
-                                    )}
-                                    <span title={date(item.createdAt)}>
-                                      {ago(item.createdAt)}
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                                  {item.prNumber && (
+                                    <PullRequestBadge
+                                      card={item}
+                                      onOpen={
+                                        currentBoard &&
+                                        supportsPullRequests(currentBoard) &&
+                                        item.prState === "OPEN"
+                                          ? () =>
+                                              openPulls(
+                                                currentBoard.id,
+                                                item.prNumber ?? null,
+                                              )
+                                          : undefined
+                                      }
+                                    />
+                                  )}
+                                  {item.attempts > 1 && (
+                                    <span
+                                      data-testid="attempt-count"
+                                      title={
+                                        reworkHeavy(item)
+                                          ? `${reworkSummary(item)}\nRework cost ${formatCost(item.reworkCost)} of ${formatCost(item.cost)}: runs after the first attempt`
+                                          : reworkSummary(item)
+                                      }
+                                      className={cn(
+                                        reworkHeavy(item) &&
+                                          "text-status-warning",
+                                      )}
+                                    >
+                                      {item.attempts} attempts
                                     </span>
+                                  )}
+                                  <SendBackBadge card={item} short />
+                                </span>
+                                <span className="flex shrink-0 items-center gap-2">
+                                  {(item.priority ?? 0) !== 0 && (
+                                    <PriorityNumber priority={item.priority} />
+                                  )}
+                                  <span title={date(item.createdAt)}>
+                                    {ago(item.createdAt)}
                                   </span>
-                                </div>
+                                </span>
                               </footer>
                             </>
                           );
@@ -4972,9 +4930,12 @@ function OriginMainBadge({ state }: { state: "pushed" | "local" }) {
 function ActivityBadge({
   card,
   activity,
+  split,
 }: {
   card: Card;
   activity: ReturnType<typeof cardActivity>;
+  /** The board splits Review into lanes named for the wait, so a tile skips a badge its lane already says. */
+  split: boolean;
 }) {
   if (card.status === "interrupted")
     return (
@@ -4982,6 +4943,20 @@ function ActivityBadge({
         Interrupted
       </Badge>
     );
+  if (card.status === "review" && card.reviewWait && split) {
+    if (card.reviewWait === "agent_review" && card.reviewQueue)
+      return (
+        <Badge
+          tone="neutral"
+          data-testid="activity-badge"
+          title={reviewWaitText(card)}
+        >
+          Queued {card.reviewQueue.position} of {card.reviewQueue.of}
+        </Badge>
+      );
+    if (card.reviewWait === "agent_review" || card.reviewWait === "github")
+      return null;
+  }
   if (card.status === "review" && card.reviewWait)
     return (
       <Badge
@@ -5030,6 +5005,26 @@ function ActivityBadge({
         May be stuck
       </Badge>
     );
+  if (activity === "working")
+    return (
+      <span
+        data-testid="activity-badge"
+        className="small-print inline-flex items-center gap-1.5 text-ink"
+        title={
+          card.live
+            ? `Turn ${card.live.turn}: the agent's latest tool call, started ${date(card.live.since)}`
+            : "The agent is starting"
+        }
+      >
+        <Grow offset={spread(card.id)} />
+        {card.live
+          ? // Under a minute the age would read "0m"; the tool alone says enough.
+            Date.now() - Date.parse(card.live.since) < 60_000
+            ? card.live.tool
+            : `${card.live.tool} · ${ago(card.live.since)}`
+          : "Starting"}
+      </span>
+    );
   if (activity !== "quiet" || !card.lastActivityAt) return null;
   const minutes = Math.round(
     (Date.now() - Date.parse(card.lastActivityAt)) / 60_000,
@@ -5060,15 +5055,33 @@ function StaleBadge({ card }: { card: Card }) {
   );
 }
 
+/** Names the first unfinished card this one waits on, so you can see what has to finish before it starts. */
 function WaitingBadge({ waiting }: { waiting: Card[] }) {
   return (
     <Badge
       tone="info"
       hollow
       data-testid="waiting-badge"
-      title={`Starts after ${waiting.map((item) => item.title).join(", ")} ${waiting.length === 1 ? "is" : "are"} Done`}
+      className="max-w-full min-w-0 [&>span:first-child]:shrink-0"
+      title={
+        waiting.length
+          ? `Starts after ${waiting.map((item) => item.title).join(", ")} ${waiting.length === 1 ? "is" : "are"} Done`
+          : "Starts after the cards it depends on are Done"
+      }
     >
-      Waiting on {waiting.length}
+      {waiting.length ? (
+        <>
+          After{" "}
+          <span className="truncate font-sans text-xs tracking-normal text-ink-muted normal-case">
+            {waiting[0].title}
+          </span>
+          {waiting.length > 1 && (
+            <span className="shrink-0">+{waiting.length - 1}</span>
+          )}
+        </>
+      ) : (
+        "Waiting"
+      )}
     </Badge>
   );
 }

@@ -8,7 +8,7 @@ import { Checkbox } from "./components/ui/checkbox";
 import { Input, Select } from "./components/ui/input";
 import { Circled, PenMark } from "./components/ui/pen-mark";
 import { cn } from "./lib/utils";
-import { Grow } from "./grow.js";
+import { Grow, spread } from "./grow.js";
 import { CardDraft, date, type Created } from "./api.js";
 import { formatCost } from "./usage.js";
 import { repoName } from "./repo-appearance.js";
@@ -243,8 +243,6 @@ function OpenTitle({ card, onOpen }: { card: Card; onOpen: Props["onOpen"] }) {
 }
 
 // A card's place in the grow loop, from its ID, so running cards side by side grow out of step.
-const spread = (id: string) =>
-  [...id].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 997, 0) / 997;
 
 function CardList({
   cards,

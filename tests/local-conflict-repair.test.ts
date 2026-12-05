@@ -21,7 +21,7 @@ const reviewerSays = (verdict: object) => [
   JSON.stringify({ type: "agent_settled", aborted: false }), "",
 ].join("\n");
 const approvingReviewer = reviewerSays({ verdict: "approve", reason: "The resolution keeps both sides" });
-const changesReviewer = reviewerSays({ verdict: "request_changes", reason: "The resolution drops a line", changes: [{ path: "README.md", comment: "Keep the main side's heading" }] });
+const changesReviewer = reviewerSays({ verdict: "request_changes", reason: "The resolution drops a line", changes: [{ severity: "blocker", category: "bug", title: "Drops a line", why: "The heading is lost.", fix: "Keep the main side's heading", path: "README.md" }] });
 
 async function waitFor(predicate: () => boolean) {
   const end = Date.now() + 10_000;

@@ -388,7 +388,7 @@ test("a finished agent review stores its details, requested changes, handoff and
     board.setStatus(card.id, "ready");
     const run = board.claim(card.id); board.finish(run.id, "review");
     board.beginAutoReview(card.id, run.id);
-    board.finishAutoReview(run.id, "needs_human", `Saw ${token}`, "", [{ path: "a.ts", comment: `Drop ${token}` }], `Handoff ${token}`, { humanChecks: [`Rotate ${token}`] });
+    board.finishAutoReview(run.id, "needs_human", `Saw ${token}`, "", [{ severity: "blocker", category: "security", title: `Leaks ${token}`, why: `Logs ${token}`, fix: `Drop ${token}`, path: "a.ts" }], `Handoff ${token}`, { humanChecks: [`Rotate ${token}`] });
     const job = board.getAutoReviewJob(run.id)!;
     assert.deepEqual(JSON.parse(job.humanChecks), ["Rotate [redacted]"]);
     assert.ok(!JSON.stringify(job).includes(token), JSON.stringify(job));

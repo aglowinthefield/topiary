@@ -18,8 +18,9 @@ import { safeGitOutput, gitOutputStream } from "./secrets.js";
  */
 function run(repo: string, args: string[], index?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...(index && { GIT_INDEX_FILE: index }), GIT_TERMINAL_PROMPT: "0" } }, (error, stdout, stderr) =>
-      error ? reject(new Error(`${args[0]} failed: ${error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? "Git output exceeded its buffer" : safeGitOutput(stderr || stdout || error.message).trim().slice(-4000)}`)) : resolve(stdout));
+    // No output limit: the path lists read here grow with the change.
+    execFile("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY, env: { ...process.env, ...(index && { GIT_INDEX_FILE: index }), GIT_TERMINAL_PROMPT: "0" } }, (error, stdout, stderr) =>
+      error ? reject(new Error(`${args[0]} failed: ${safeGitOutput(stderr || stdout || error.message).trim().slice(-4000)}`)) : resolve(stdout));
   });
 }
 
@@ -84,8 +85,9 @@ async function requireWrittenCheckout(repo: string, to: string) {
     await run(repo, ["-c", "core.sparseCheckout=false", "read-tree", to], index);
     await run(repo, ["-c", "core.sparseCheckout=false", "-c", "core.fsmonitor=false", "add", "-A"], index);
     await run(repo, ["-c", "core.fsmonitor=false", "diff-files", "--quiet", "--ignore-submodules=none"], index);
+    // `--quiet` answers by exit status, so no path list is read; Git failing counts as a difference too.
     if ((await run(repo, ["write-tree"], index)).trim() !== tree ||
-        (await run(repo, ["diff", "--cached", "--ita-visible-in-index", "--no-ext-diff", "--no-renames", "--name-only", "--ignore-submodules=none", to])).length)
+        await run(repo, ["diff", "--cached", "--ita-visible-in-index", "--no-ext-diff", "--no-renames", "--quiet", "--ignore-submodules=none", to]).then(() => false, () => true))
       throw new Error(`The index or files at ${repo} differ from the interrupted update. Inspect the checkout before retrying`);
   } finally { await rm(temp, { recursive: true, force: true }); }
 }

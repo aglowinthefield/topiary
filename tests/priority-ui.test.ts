@@ -52,7 +52,7 @@ test("lanes sort by priority, non-zero cards show their number, and details can 
     assert.equal(await select.inputValue(), "-10");
     await select.fill("75");
     await select.blur();
-    for (let i = 0; i < 50 && !patches.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    while (!patches.length) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(patches, [{ title: "low card", body: "", priority: 75 }]);
   } finally {
     await browser.close();

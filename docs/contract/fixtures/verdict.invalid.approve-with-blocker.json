@@ -1,0 +1,23 @@
+{
+  "contract": 1,
+  "verdict": "approve",
+  "reason": "Archiving skips the audit hook, which orders/I1 forbids.",
+  "criteria": [
+    {
+      "id": "AC2",
+      "verdict": "met",
+      "evidence": "src/orders/archive.ts:14 throws a 400 when ids.length > 500."
+    }
+  ],
+  "findings": [
+    {
+      "severity": "blocker",
+      "category": "bug",
+      "title": "Bulk archive writes no audit rows",
+      "why": "Support can't tell who archived an order.",
+      "fix": "Call audit() for each archived id inside the transaction.",
+      "path": "src/orders/archive.ts",
+      "line": 22
+    }
+  ]
+}

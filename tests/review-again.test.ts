@@ -145,7 +145,7 @@ test("a review that ended with a verdict does not offer Review again", async t =
   for (const verdict of [
     '{"verdict":"approve","reason":"Fine"}',
     '{"verdict":"needs_human","reason":"Needs a product call"}',
-    '{"verdict":"request_changes","reason":"Typo","changes":[{"path":"README.md","comment":"Fix the typo"}]}',
+    '{"verdict":"request_changes","reason":"Typo","changes":[{"path":"README.md","severity":"minor","category":"documentation","title":"Typo","why":"Typo.","fix":"Fix the typo"}]}',
   ]) {
     item.reply(verdict);
     const { card, run } = item.reviewedCard(verdict);

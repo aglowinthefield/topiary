@@ -252,7 +252,7 @@ test("purging an archived card's attachments asks first: Cancel or Escape sends 
 
     await purge.click();
     await confirm.getByRole("button", { name: "Delete attachments" }).click();
-    for (let i = 0; i < 50 && !purges.length; i++) await page.waitForTimeout(50);
+    while (!purges.length) await page.waitForTimeout(50);
     assert.deepEqual(purges, [{ cardIds: ["card"] }]);
     assert.equal(nativeDialogs, 0);
   } finally { await browser.close(); await server.close(); }
@@ -330,14 +330,19 @@ test("clicking a thumbnail opens a lightbox carousel over the card's images, wit
     assert.ok((await big.evaluate(img => img.getBoundingClientRect().width)) < 1200);
 
     // Escape closes only the lightbox, not the card behind it.
-    // Radix attaches its Escape listener a tick after the dialog shows, so retry, but never press twice for one close.
-    for (let i = 0; i < 10; i++) {
+    // Radix moves its Escape listener to the lightbox a render after the lightbox opens, so a press can go unhandled.
+    // Press until one starts closing it: a handled press sets data-state="closed" in the same render, so the loop never
+    // presses twice for one close.
+    // evaluateAll reads without waiting, so a lightbox that already unmounted ends the loop instead of stalling it.
+    const open = (dialogs: Locator) => dialogs.evaluateAll(found => found.filter(dialog => dialog.getAttribute("data-state") === "open").length);
+    assert.equal(await open(first), 1, "the lightbox is open before Escape");
+    while (await open(first)) {
       await page.keyboard.press("Escape");
-      if (await first.waitFor({ state: "hidden", timeout: 1000 }).then(() => true, () => false)) break;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
     await first.waitFor({ state: "hidden" });
-    await page.waitForTimeout(300);
-    assert.equal(await page.getByRole("dialog").count(), 1);
+    // An Escape that reached the card too would have closed it in the same render, and a closing dialog is not open.
+    assert.equal(await open(page.getByRole("dialog")), 1);
     await section.waitFor({ state: "visible" });
   } finally { await browser.close(); await server.close(); }
 });

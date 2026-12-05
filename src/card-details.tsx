@@ -69,6 +69,11 @@ import type {
   ReviewFingerprint,
 } from "../shared/api.js";
 import {
+  findingHeading,
+  findingPlace,
+  readFindings,
+} from "../shared/findings.js";
+import {
   asPushProgress,
   PushProgressPanel,
   type PushProgress,
@@ -1463,7 +1468,7 @@ export function CardDetails({
                 Review again
               </Button>
             )}
-            {card?.status === "review" && currentReview?.files.length === 0 && (
+            {card?.status === "review" && currentReview && (
               <Button
                 variant="secondary"
                 disabled={
@@ -1477,7 +1482,9 @@ export function CardDetails({
                 onClick={async () => {
                   if (
                     !(await confirmAction(
-                      "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
+                      currentReview.files.length === 0
+                        ? "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed."
+                        : `Accept this run's report and move the card to Done without merging? Its ${currentReview.files.length === 1 ? "changed file stays" : `${currentReview.files.length} changed files stay`} unmerged on the card's branch and worktree, and nothing is pushed.`,
                     ))
                   )
                     return;
@@ -1847,6 +1854,7 @@ export function CardDetails({
               error={reviewError}
               comments={currentComments}
               runId={runs[0]?.id}
+              worktree={runs[0]?.worktree}
               busy={busy}
               stale={reviewStale}
               onRefresh={() => setReviewRefresh((value) => value + 1)}
@@ -2609,17 +2617,23 @@ function followUpState(
   return card.status === "done" && card.attempts === 0 ? "dropped" : "started";
 }
 
-/** Each attempt's agent review and the changes a person requested, newest attempt first. */
-function requestedChanges(
-  job: AutoReviewJob,
-): { path: string; line?: number; comment: string }[] {
-  try {
-    return job.changes ? JSON.parse(job.changes) : [];
-  } catch {
-    return [];
-  }
+/**
+ * What the agent reviewer asked for: a send-back's changes, or a hand-off's requests (kept out of `changes`, which
+ * counts toward the send-back limit). Blockers first.
+ */
+function reviewerFindings(job: AutoReviewJob) {
+  return readFindings(job.changes || job.requests);
 }
 
+/** A review's details without the findings JSON an older hand-off appended to its reason; the findings show below it. */
+function reviewDetails(job: AutoReviewJob): string {
+  return job.details.startsWith("Agent requested changes: ") &&
+    reviewerFindings(job).length
+    ? job.details.replace(/ \[\{(?:"path":[\s\S]*|"?[a-z]*)$/, "")
+    : job.details;
+}
+
+/** Each attempt's agent review and the changes a person requested, newest attempt first. */
 function ReviewHistory({
   entries,
   onTick,
@@ -2658,7 +2672,7 @@ function ReviewHistory({
                           ? "approved; waiting for your Approve"
                           : job.requeued
                             ? "interrupted by a restart, queued again"
-                            : requestedChanges(job).length
+                            : readFindings(job.changes).length
                               ? "sent back to the implementer"
                               : "needs you"}
                 </strong>{" "}
@@ -2670,7 +2684,7 @@ function ReviewHistory({
                 <CostBadge usage={job} label="Review cost" />
                 {job.details && (
                   <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {job.details}
+                    {reviewDetails(job)}
                   </p>
                 )}
                 {humanChecks(job).length > 0 && (
@@ -2684,17 +2698,19 @@ function ReviewHistory({
               </div>
             )}
             {job &&
-              requestedChanges(job).map((change, index) => (
-                <p
+              reviewerFindings(job).map((finding, index) => (
+                <div
                   key={index}
-                  className="mt-2 whitespace-pre-wrap text-muted-foreground"
+                  data-testid="reviewer-finding"
+                  className="mt-2 whitespace-pre-wrap break-words text-muted-foreground"
                 >
                   <span className="font-medium text-foreground/80">
-                    Requested change on {change.path}
-                    {change.line ? `:${change.line}` : ""}:
-                  </span>{" "}
-                  {change.comment}
-                </p>
+                    {findingHeading(finding) || "Requested change"} on{" "}
+                    {findingPlace(finding)}
+                  </span>
+                  <p>{finding.why}</p>
+                  {finding.fix && <p>Fix: {finding.fix}</p>}
+                </div>
               ))}
             {requested.map((comment) => (
               <p

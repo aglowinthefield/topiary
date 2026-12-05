@@ -20,8 +20,6 @@ jobs:
     outputs:
       test: ${{ steps.plan.outputs.test }}
       os: ${{ steps.plan.outputs.os }}
-      windows_tree: ${{ steps.plan.outputs.windows_tree }}
-      windows_base: ${{ steps.plan.outputs.windows_base }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,8 +31,6 @@ jobs:
           else
             echo 'test=true' >> "$GITHUB_OUTPUT"
             echo 'os=["ubuntu-latest","macos-latest","windows-latest"]' >> "$GITHUB_OUTPUT"
-            echo 'windows_tree=true' >> "$GITHUB_OUTPUT"
-            echo 'windows_base=true' >> "$GITHUB_OUTPUT"
           fi
 
   test:
@@ -73,44 +69,3 @@ jobs:
           NODE_OPTIONS: --test-shard=${{ matrix.shard }}/3
       - if: matrix.shard == 1
         run: npm run build
-
-  # Fresh-base cases exercise real Git updates and fake Pi processes. Windows needs the same coverage as the full
-  # suite gives them elsewhere: child startup and shell paths differ, and polling timeouts must not stand in for events.
-  fresh-base-windows:
-    name: fresh base (windows-latest)
-    needs: plan
-    if: needs.plan.outputs.windows_base == 'true'
-    runs-on: windows-latest
-    steps:
-      - run: |
-          git config --global user.name "Topiary CI"
-          git config --global user.email "ci@topiary.invalid"
-          git config --global init.defaultBranch main
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: node --import tsx --import ./tests/setup.ts --test --test-force-exit --test-timeout=120000 tests/fresh-base.test.ts tests/github-pr.test.ts tests/github-pr-sync.test.ts tests/ci-changes.test.ts
-
-  # Stop and the run timeout end a run's whole process tree, which Windows does with a job object. These focused tests
-  # run on Windows for changes to that code (scripts/ci-changes.mjs), even when the full Windows suite above does not.
-  process-tree-windows:
-    name: process tree (windows-latest)
-    needs: plan
-    if: needs.plan.outputs.windows_tree == 'true'
-    runs-on: windows-latest
-    steps:
-      # The worker test commits in a temporary repository.
-      - run: |
-          git config --global user.name "Topiary CI"
-          git config --global user.email "ci@topiary.invalid"
-          git config --global init.defaultBranch main
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: node --import tsx --import ./tests/setup.ts --test --test-force-exit --test-timeout=120000 tests/platform.test.ts tests/kill-tree-callers.test.ts

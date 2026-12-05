@@ -21,6 +21,7 @@ import { PoisonedSessionError, Worker } from "./worker.js";
 import { CommitHookError, Integration, IntegrationConflictError, PushHookError } from "./integration.js";
 import { OriginMain } from "./origin-main.js";
 import { AutoReview, sendBackReason } from "./auto-review.js";
+import { taskState } from "./task-state.js";
 import { AutoPickup } from "./auto-pickup.js";
 import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
@@ -610,7 +611,13 @@ const routes = routeTable([
     write({ type: "live", live: chats.live(chatId) });
     if (viewing && !res.destroyed) chats.watch(chatId, viewing, query.get("looking") === "1");
   }),
-  route("GET", "/api/boards/:board/cards", {}, ({ res, params }) => { const repoBoard = boardOf(params.board); send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo)))); }),
+  route("GET", "/api/boards/:board/cards", {}, ({ res, params, query }) => {
+    const repoBoard = boardOf(params.board), key = query.get("key");
+    if (key === null) return send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo))));
+    const state = taskState(board, repoBoard.repo, key);
+    if (!state) throw new HttpError(404, `No card on this board has the key ${JSON.stringify(key)}`);
+    send(res, 200, state);
+  }),
   route("POST", "/api/boards/:board/cards", {}, async ({ res, params, body, check }) => {
     boardOf(params.board);
     const input = await body(), key = input.idempotencyKey ?? null;

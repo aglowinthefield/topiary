@@ -395,7 +395,7 @@ test("after Done: a published run that keeps the reviewer's handoff is the perso
     f.board.setAutoReview(f.repoBoard.id, true);
     const { card: handed, run } = await reviewed(f, "Handed off", t.signal);
     f.board.beginAutoReview(handed.id, run.id);
-    f.board.finishAutoReview(run.id, "needs_human", "Out of send-backs", "", [{ path: "feature.txt", comment: "Cover the empty case" }],
+    f.board.finishAutoReview(run.id, "needs_human", "Out of send-backs", "", [{ severity: "major", category: "testing", title: "Empty case untested", why: "Nothing covers it.", fix: "Cover the empty case", path: "feature.txt" }],
       "The agent reviewer asked for changes, and the card is out of send-backs.");
     f.board.setAutoReview(f.repoBoard.id, false);
     await approve(handed.id);

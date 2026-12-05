@@ -595,6 +595,8 @@ echo '${JSON.stringify({ type: "agent_settled", aborted: false })}'
       return { status: response.status, data: await response.json() };
     }
     const board = (await request("/boards", "POST", { repo })).data;
+    // An agent review claiming attempt 1 first would refuse the next attempt; this test is about a person's request.
+    assert.equal((await request(`/boards/${board.id}/settings`, "PATCH", { autoReviewEnabled: false })).status, 200);
     const card = (await request(`/boards/${board.id}/cards`, "POST", { title: "Rework", body: "" })).data;
     const base = `/boards/${board.id}/cards/${card.id}`;
     await request(`${base}/status`, "POST", { status: "ready" });

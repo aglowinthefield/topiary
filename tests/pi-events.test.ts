@@ -41,7 +41,7 @@ test("a provider error followed by a successful message recovers and settles cle
   ]);
   assert.equal(effects.filter(effect => effect.type === "completeTurn").length, 3);
   assert.deepEqual(effects.filter(effect => effect.type === "live"), [
-    { type: "live", activity: { tool: "read", turn: 1, since: "2025-01-01T00:00:07.000Z" } },
+    { type: "live", activity: { tool: "read", detail: "src/feed.ts", turn: 1, since: "2025-01-01T00:00:07.000Z" } },
   ]);
   assert.deepEqual(appended(effects), [
     "Reading the feed code.",

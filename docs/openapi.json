@@ -4870,6 +4870,15 @@
               "type": "string",
               "pattern": "^[\\w-]+$"
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "description": "The idempotency key a card was created with. Answers that card's TaskState instead of the list, or 404 when no card on this board has the key.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4878,10 +4887,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Card"
-                  }
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Card"
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/TaskState"
+                    }
+                  ]
                 }
               }
             }
@@ -5749,7 +5765,10 @@
                                 "type": "string"
                               },
                               "patch": {
-                                "type": "string"
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               }
                             },
                             "required": [
@@ -7933,6 +7952,18 @@
           "followUpsIssued": {
             "type": "number"
           },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
+          },
           "reviewedWork": {
             "type": "string"
           },
@@ -8010,6 +8041,8 @@
           "followUps",
           "requests",
           "followUpsIssued",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -8102,6 +8135,18 @@
           "followUpsIssued": {
             "type": "number"
           },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
+          },
           "reviewedWork": {
             "type": "string"
           },
@@ -8176,6 +8221,8 @@
           "followUps",
           "requests",
           "followUpsIssued",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -8796,6 +8843,9 @@
                   "tool": {
                     "type": "string"
                   },
+                  "detail": {
+                    "type": "string"
+                  },
                   "turn": {
                     "type": "number"
                   },
@@ -8805,6 +8855,7 @@
                 },
                 "required": [
                   "tool",
+                  "detail",
                   "turn",
                   "since"
                 ],
@@ -10325,6 +10376,174 @@
           "cardStatus",
           "closeReasons",
           "churn"
+        ],
+        "additionalProperties": false
+      },
+      "TaskState": {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "number",
+            "const": 1
+          },
+          "key": {
+            "type": "string"
+          },
+          "cardId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "triage",
+              "ready",
+              "running",
+              "review",
+              "done",
+              "failed",
+              "archived"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "contract": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "request_changes",
+                      "needs_human"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "criteria": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "met",
+                            "unmet",
+                            "needs-run",
+                            "after-deploy"
+                          ]
+                        },
+                        "evidence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "verdict",
+                        "evidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "findings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "blocker",
+                            "major",
+                            "minor"
+                          ]
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "bug",
+                            "testing",
+                            "maintainability",
+                            "documentation",
+                            "security",
+                            "performance"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "fix": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "category",
+                        "title",
+                        "why",
+                        "fix",
+                        "path"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "contract",
+                  "verdict",
+                  "reason",
+                  "criteria",
+                  "findings"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergedSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contract",
+          "key",
+          "cardId",
+          "status",
+          "verdict",
+          "mergedSha",
+          "prUrl",
+          "updatedAt"
         ],
         "additionalProperties": false
       }

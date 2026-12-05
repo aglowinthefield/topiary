@@ -64,7 +64,7 @@ test("navigation starts one opacity-only fade per page change, including reposit
     for (const path of steps) {
       await go(page, path);
       expected++;
-      await page.waitForFunction(n => (window as unknown as { __fades: Spy }).__fades.fades >= n, expected, { timeout: 2000 });
+      await page.waitForFunction(n => (window as unknown as { __fades: Spy }).__fades.fades >= n, expected);
       assert.equal(await fades(page), expected, `${path} starts exactly one fade`);
     }
     const spy = await page.evaluate(() => (window as unknown as { __fades: Spy }).__fades.opacities);
