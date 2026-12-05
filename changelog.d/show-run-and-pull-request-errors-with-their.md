@@ -1,0 +1,1 @@
+- A run's error and a card's pull request error keep their line breaks. The first line reads as a sentence, and the Git or hook output under it sits in a scrollable block that opens at its end, where the failing check is. A long pull request error now keeps that end instead of cutting it off at 4,000 characters.

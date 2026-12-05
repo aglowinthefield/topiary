@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Cut a release: npm run release -- 0.3.0
-// Bumps versions, prepends a CHANGELOG.md section built from merge commit subjects since the last tag,
+// Bumps versions, moves the changelog.d fragments into a new CHANGELOG.md section,
 // commits, and tags v0.3.0. It never pushes. `--notes 0.3.0` prints that version's changelog section.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,17 +66,13 @@ function main() {
   if (git("status", "--porcelain")) fail("working tree is not clean");
   if (git("tag", "--list", tag)) fail(`tag ${tag} already exists`);
 
-  let lastTag = "";
-  try {
-    lastTag = git("describe", "--tags", "--abbrev=0", "--match", "v*");
-  } catch {
-    // No tag yet: use all history.
-  }
-  const range = lastTag ? [`${lastTag}..HEAD`] : ["HEAD"];
-  const subjects = git("log", "--merges", "--format=%s", ...range)
-    .split("\n")
-    .map((subject) => subject.replace(/^Merge card:\s*/, "").trim())
-    .filter(Boolean);
+  // Each change adds its own file under changelog.d, so open pull requests never edit the same lines.
+  const fragments = existsSync(join(root, "changelog.d"))
+    ? readdirSync(join(root, "changelog.d"))
+        .filter((name) => name.endsWith(".md"))
+        .sort()
+        .map((name) => `changelog.d/${name}`)
+    : [];
 
   const touched = [];
   const bump = (path, changed) => changed && touched.push(path);
@@ -101,20 +97,18 @@ function main() {
   }
 
   const date = new Date().toISOString().slice(0, 10);
-  const body = subjects.length ? subjects.map((s) => `- ${s}`).join("\n") : "- No merged changes.";
+  const body = fragments.map((path) => read(path).trim()).filter(Boolean).join("\n") || "- No user-facing changes.";
   const entry = `## ${version} - ${date}\n\n${body}\n`;
-  let changelog = existsSync(join(root, "CHANGELOG.md")) ? read("CHANGELOG.md") : "# Changelog\n\n## Unreleased\n";
-  const unreleased = /^## Unreleased[^\n]*\n*/m.exec(changelog);
-  if (unreleased) {
-    const at = unreleased.index + unreleased[0].length;
-    changelog = `${changelog.slice(0, at).trimEnd()}\n\n${entry}\n${changelog.slice(at).trimStart()}`;
-  } else {
-    changelog = `${changelog.trimEnd()}\n\n${entry}`;
-  }
+  let changelog = existsSync(join(root, "CHANGELOG.md")) ? read("CHANGELOG.md") : "# Changelog\n";
+  // The newest release goes above the previous one, below the title and its note.
+  const previous = changelog.search(/^## /m);
+  changelog = previous < 0 ? `${changelog.trimEnd()}\n\n${entry}` : `${changelog.slice(0, previous)}${entry}\n${changelog.slice(previous)}`;
   write("CHANGELOG.md", `${changelog.trimEnd()}\n`);
   touched.push("CHANGELOG.md");
 
   git("add", "--", ...touched);
+  if (fragments.length) git("rm", "-q", "--", ...fragments);
+  touched.push(...fragments);
   git("commit", "-m", `Release ${tag}`, "--", ...touched);
   git("tag", "-a", tag, "-m", `${name} ${tag}`);
   console.log(`Created commit and tag ${tag} (${touched.map((p) => relative(".", p)).join(", ")}). Not pushed; run: git push origin HEAD ${tag}`);
