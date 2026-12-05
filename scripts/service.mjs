@@ -1,16 +1,17 @@
 // `topiary service`: runs this checkout as a background service that starts at login (or boot, with lingering),
-// restarts on failure, and checks for updates every 2 minutes. systemd user units on Linux, launchd agents on macOS.
-// Settings live in one env file both service managers read, so reinstalling never loses them.
+// restarts on failure, and checks for updates every 2 minutes. systemd user units on Linux, launchd agents on macOS,
+// and on Windows a Task Scheduler task that starts at logon and restarts the server, without the update check.
+// Settings live in one env file every service manager reads, so reinstalling never loses them.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "../server/data-dir.ts";
 
 export const ACTIONS = ["install", "uninstall", "start", "stop", "restart", "status", "logs"];
 const LABEL = "dev.topiary.server", UPDATE_LABEL = "dev.topiary.update";
-const NAMES = { service: "topiary.service", update: "topiary-update.service", timer: "topiary-update.timer", label: LABEL, updateLabel: UPDATE_LABEL, logs: "topiary" };
+const NAMES = { service: "topiary.service", update: "topiary-update.service", timer: "topiary-update.timer", label: LABEL, updateLabel: UPDATE_LABEL, logs: "topiary", task: "Topiary" };
 
 /**
  * Every path the service uses, from the environment, so tests can point them at a temporary home. `userHome` is the
@@ -21,13 +22,14 @@ export function servicePaths(env = process.env, platform = process.platform, use
   const config = env.XDG_CONFIG_HOME || join(home, ".config");
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const node = process.execPath;
-  const units = platform === "darwin" ? join(home, "Library", "LaunchAgents") : join(config, "systemd", "user");
+  const units = platform === "darwin" ? join(home, "Library", "LaunchAgents") : platform === "win32" ? join(config, "topiary") : join(config, "systemd", "user");
+  const unit = platform === "darwin" ? `${LABEL}.plist` : platform === "win32" ? "topiary-task.xml" : NAMES.service;
   return {
-    root, node, npm: join(dirname(node), "npm"),
+    root, node, npm: join(dirname(node), platform === "win32" ? "npm.cmd" : "npm"),
     envFile: join(config, "topiary", "topiary.env"),
     // Written by the launchd server agent at each start; see LOAD_ENV_RECORD.
     dataDirRecord: join(userHome, "Library", "Application Support", "Topiary", "service-data-dir"),
-    units, unitFile: join(units, platform === "darwin" ? `${LABEL}.plist` : NAMES.service), names: NAMES,
+    units, unitFile: join(units, unit), names: NAMES,
     logs: join(home, "Library", "Logs", NAMES.logs),
     home,
   };
@@ -143,6 +145,33 @@ export function launchdAgents(paths, path) {
   };
 }
 
+/**
+ * The Windows task: at `user`'s logon, PowerShell runs scripts/service.ps1, which loads the env file and keeps the
+ * server running. The task itself never times out, and Task Scheduler restarts it if PowerShell fails.
+ */
+export function windowsTask(paths, user) {
+  const script = win32.join(paths.root, "scripts", "service.ps1");
+  const args = `-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}" -EnvFile "${paths.envFile}" -Npm "${paths.npm}"`;
+  return `<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Topiary server, started at logon and restarted when it exits. Written by topiary service install.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${xml(user)}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>${xml(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>powershell.exe</Command><Arguments>${xml(args)}</Arguments><WorkingDirectory>${xml(paths.root)}</WorkingDirectory></Exec></Actions>
+</Task>
+`;
+}
+
 function exec(bin, args, { inherit = false, allowFail = false } = {}) {
   const result = spawnSync(bin, args, { encoding: "utf8", stdio: inherit ? "inherit" : "pipe" });
   if (result.error) throw new Error(`${bin} could not run: ${result.error.message}`);
@@ -171,11 +200,13 @@ function ensureEnvFile(paths, host, log) {
 function buildUi(paths, log) {
   if (existsSync(join(paths.root, "dist", "index.html"))) return;
   log("Building the UI into dist/…");
-  const result = spawnSync("npx", ["vite", "build"], { cwd: paths.root, stdio: "inherit" });
+  // npx is a .cmd file on Windows, which only a shell can run.
+  const result = spawnSync("npx", ["vite", "build"], { cwd: paths.root, stdio: "inherit", shell: process.platform === "win32" });
   if (result.status !== 0) throw new Error("The UI build failed; fix it, then run install again");
 }
 
 const ACTIVE_RUNS = "This stops the server at once and ends any active runs.";
+const WINDOWS_RESTART = "On Windows, a restart ends any active runs at once, card runs included.";
 const RESTARTING = "Topiary restarts once agent reviews, chats and pull request work in progress finish; card runs keep going through the restart. The board shows it draining until then.";
 
 /**
@@ -220,7 +251,11 @@ function alive(pid) {
 
 /** The PID in the data directory's `server.lock`, and whether that process is running. Null when there is no lock. */
 export function serverLock(env = process.env) {
-  const path = join(dataDir(env), "server.lock");
+  return lockIn(dataDir(env));
+}
+
+function lockIn(dir) {
+  const path = join(dir, "server.lock");
   if (!existsSync(path)) return null;
   const pid = Number(/^\s*(\d+)\s*$/.exec(readFileSync(path, "utf8"))?.[1]) || 0;
   return { path, pid, alive: pid > 0 && alive(pid) };
@@ -239,10 +274,12 @@ function drain(env, log) {
 
 /** Runs one `topiary service` action. `log` prints one line; `userHome` stands in for the account's home in tests. */
 export function service(action, { host, yes = false, env = process.env, platform = process.platform, log = console.log, userHome } = {}) {
-  if (platform !== "linux" && platform !== "darwin") throw new Error("topiary service supports Linux (systemd) and macOS (launchd). On Windows, start `npm start` from Task Scheduler at logon; see docs/server.md.");
+  if (platform !== "linux" && platform !== "darwin" && platform !== "win32") throw new Error("topiary service supports Linux (systemd), macOS (launchd) and Windows (Task Scheduler).");
   if ((action === "stop" || action === "uninstall") && !yes) throw new Error(`${ACTIVE_RUNS} Repeat with --yes to confirm.`);
+  if (action === "restart" && platform === "win32" && !yes) throw new Error(`${WINDOWS_RESTART} Repeat with --yes to confirm.`);
   const paths = servicePaths(env, platform, userHome);
-  return platform === "linux" ? systemd(action, paths, { host, env, log }) : launchd(action, paths, { host, env, log });
+  const run = { linux: systemd, darwin: launchd, win32: windows }[platform];
+  return run(action, paths, { host, env, log });
 }
 
 function systemd(action, paths, { host, env, log }) {
@@ -318,23 +355,69 @@ function launchd(action, paths, { host, env, log }) {
   else if (action === "restart") drain(env, log);
   else if (action === "status") {
     for (const label of [serverLabel, updateLabel]) log(`${label}\t${loaded(label) ? "loaded" : "not loaded"}`);
-  } else if (action === "logs") {
-    const file = join(paths.logs, "server.log");
-    if (!existsSync(file)) throw new Error(`No log yet at ${file}`);
-    log(readFileSync(file, "utf8").split("\n").slice(-200).join("\n"));
-  }
+  } else if (action === "logs") printLog(join(paths.logs, "server.log"), log);
+}
+
+function printLog(file, log) {
+  if (!existsSync(file)) throw new Error(`No log yet at ${file}`);
+  log(readFileSync(file, "utf8").split("\n").slice(-200).join("\n"));
+}
+
+/**
+ * Task Scheduler runs scripts/service.ps1, which starts the server again whenever it exits. Windows has no signal
+ * that asks the server to drain, so restart and stop end it, and with it every run it started (runs on Windows can't
+ * outlive the server). The server is found through the lock in the data directory the env file names.
+ */
+function windows(action, paths, { host, env, log }) {
+  const task = paths.names.task;
+  const schtasks = (...args) => exec("schtasks", args);
+  const dir = serviceDataDir(paths, null);
+  const killServer = () => {
+    const lock = lockIn(dir);
+    if (lock?.alive) exec("taskkill", ["/PID", String(lock.pid), "/T", "/F"], { allowFail: true });
+    return Boolean(lock?.alive);
+  };
+  // Ending the task stops its restart loop but not the server it started, so the server goes after it.
+  const stop = () => { exec("schtasks", ["/End", "/TN", task], { allowFail: true }); killServer(); };
+  if (action === "install") {
+    ensureEnvFile(paths, host, log);
+    buildUi(paths, log);
+    mkdirSync(paths.units, { recursive: true });
+    // schtasks reads a task file reliably only as UTF-16 with a byte order mark.
+    writeFileSync(paths.unitFile, `\ufeff${windowsTask(paths, env.USERDOMAIN ? `${env.USERDOMAIN}\\${env.USERNAME}` : userInfo().username)}`, "utf16le");
+    log(`Wrote ${paths.unitFile}.`);
+    schtasks("/Create", "/TN", task, "/XML", paths.unitFile, "/F");
+    if (lockIn(dir)?.alive) log("Topiary is already running; the task starts it at your next logon. To switch over now, wait for active runs to finish, then run topiary service stop --yes and topiary service start.");
+    else { schtasks("/Run", "/TN", task); log("Started Topiary."); }
+  } else if (action === "uninstall") {
+    stop();
+    exec("schtasks", ["/Delete", "/TN", task, "/F"], { allowFail: true });
+    rmSync(paths.unitFile, { force: true });
+    log(`Removed the Topiary task. Settings stay in ${paths.envFile}, and data in the data directory.`);
+  } else if (action === "start") { schtasks("/Run", "/TN", task); log("Started Topiary."); }
+  else if (action === "stop") { stop(); log("Stopped Topiary. It starts again at your next logon unless you uninstall it."); }
+  // The task's loop starts the server again 5 seconds after it ends, reading the env file again.
+  else if (action === "restart") {
+    if (killServer()) log("Ended the server; the task starts it again in a few seconds.");
+    else { schtasks("/Run", "/TN", task); log("Topiary was not running; started it."); }
+  } else if (action === "status") {
+    exec("schtasks", ["/Query", "/TN", task, "/V", "/FO", "LIST"], { inherit: true, allowFail: true });
+    const lock = lockIn(dir);
+    log(lock?.alive ? `Server running as process ${lock.pid}.` : "Server not running.");
+  } else if (action === "logs") printLog(join(dir, "logs", "topiary.log"), log);
 }
 
 /** doctor's row for the service: installed or not, and whether its node and npm still exist. */
 export function serviceCheck(env = process.env, platform = process.platform) {
-  if (platform !== "linux" && platform !== "darwin") return null;
+  if (platform !== "linux" && platform !== "darwin" && platform !== "win32") return null;
   const paths = servicePaths(env, platform);
   const file = paths.unitFile;
   if (!existsSync(file)) return { status: "info", name: "service", detail: "not installed; topiary service install keeps the server running and up to date" };
-  const text = readFileSync(file, "utf8");
+  const text = readFileSync(file, platform === "win32" ? "utf16le" : "utf8");
   // Units and plists from before paths were quoted or passed as arguments hold the older forms.
   let npm;
-  if (platform === "linux") {
+  if (platform === "win32") npm = /-Npm "([^"]+)"/.exec(text)?.[1];
+  else if (platform === "linux") {
     const [, quoted, old] = /^ExecStart=(?:"((?:[^"\\]|\\.)*)"|(\S+)) start$/m.exec(text) ?? [];
     npm = old ?? quoted?.replace(/\\(.)|%(%)/g, "$1$2");
   } else {

@@ -68,7 +68,7 @@ Docs: [Reference](docs/reference.md) · [CLI](docs/cli.md) · [Troubleshooting](
 
 | Part | Runs on | Status |
 | --- | --- | --- |
-| Server, web board and CLI | macOS, Linux, Windows | Supported. Windows has no `topiary service` command yet; see [Windows](docs/server.md#windows). |
+| Server, web board and CLI | macOS, Linux, Windows | Supported. On Windows, `topiary service` runs the server from Task Scheduler without automatic updates; see [Windows](docs/server.md#windows). |
 | [Desktop client](docs/desktop.md) | macOS, Linux, Windows | Preview. Build it yourself; v1 has no signed installers, notarization or automatic updates. |
 | [iOS client](ios/README.md) | iOS | Preview. Build it from Xcode. Release signing and App Store distribution are out of scope for v1. |
 

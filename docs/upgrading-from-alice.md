@@ -76,9 +76,8 @@ If you use the CLI outside the checkout, run `npm link` now. Browser settings st
 
 Then start Topiary:
 
-- As a service on Linux or macOS: `npm run topiary -- service install`.
+- As a service: `npm run topiary -- service install`.
 - By hand: `env TOPIARY_SERVE_UI=1 TOPIARY_DATA_DIR=<data dir> npm start`.
-- On Windows: start `npm start` from Task Scheduler at logon, as [Running as a service](server.md#running-as-a-service) describes, after setting the variables from step 6.
 
 On its first start, Topiary copies the database to `<data dir>/backups/` and migrates it to the 0.2.0 schema.
 

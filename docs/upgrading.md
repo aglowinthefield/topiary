@@ -26,7 +26,7 @@ Then start the server again (`topiary service start` for a service) and upgrade.
 
 ## A service updates itself
 
-`topiary service install` checks for updates every 2 minutes by running `scripts/update.sh`, which only fetches `origin/main`. `npm start` on its own has no file watcher and never checks.
+On Linux and macOS, `topiary service install` checks for updates every 2 minutes by running `scripts/update.sh`, which only fetches `origin/main`. The Windows task and `npm start` on its own never check.
 
 When the fetch brings new commits, a notice in the bottom-left corner says how many and opens their subjects as a changelog. **Update and restart** runs `scripts/update.sh install`: it fast-forwards `main`, runs `npm install`, and builds the UI into `dist-next`.
 
@@ -44,7 +44,7 @@ Use these steps to update a checkout without the service, to roll back, and to m
 2. Move the checkout: `git pull --ff-only origin main` to update, or `git checkout <tag or commit>` for an older version.
 3. Run `npm install`.
 4. If the server serves the built UI (a service, Windows, or `TOPIARY_SERVE_UI=1 npm start`), delete `dist-next` if it exists, then run `npx vite build`. A server moves a leftover `dist-next` over `dist` when it starts, which would bring back another version's UI, and `npm install` doesn't rebuild `dist`.
-5. Start the server again: `topiary service start`, `npm start`, `npm run dev`, or your Task Scheduler task.
+5. Start the server again: `topiary service start`, `npm start` or `npm run dev`.
 
 `npm run dev` serves the UI from the source and needs no build. While it runs, a `git pull` that changes the server's files makes its supervisor wait for agent reviews, chats and pull request work in progress and restart the server; card runs keep going through the restart. Stop `npm run dev` and start it again if `npm install` changed dependencies.
 

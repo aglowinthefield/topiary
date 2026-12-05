@@ -195,8 +195,8 @@ export const COMMANDS = [
   {
     name: "service", group: "Setup", args: "ACTION", summary: "run Topiary in the background: install, restart, logs",
     full: "install|uninstall|start|stop|restart|status|logs [--host HOST] [--yes]",
-    details: "install runs this checkout as a systemd user service (Linux) or launchd agent (macOS) that starts at login, restarts on failure and checks for updates every 2 minutes. Settings go in ~/.config/topiary/topiary.env, which install creates once and never overwrites. restart waits for agent reviews, chats and pull request work in progress to finish first; card runs keep going through it and the restarted server picks them up. stop and uninstall end every active run at once, card runs included, so they need --yes. Run install again after moving node, npm or pi.",
-    options: [["--host HOST", "the bind address written to a new topiary.env (default: 127.0.0.1)"], ["--yes", "confirm stop or uninstall"]],
+    details: "install runs this checkout as a systemd user service (Linux), launchd agent (macOS) or Task Scheduler task (Windows) that starts at login and restarts on failure; on Linux and macOS it also checks for updates every 2 minutes. Settings go in ~/.config/topiary/topiary.env, which install creates once and never overwrites. restart waits for agent reviews, chats and pull request work in progress to finish first; card runs keep going through it and the restarted server picks them up. stop and uninstall end every active run at once, card runs included, so they need --yes, as restart does on Windows. Run install again after moving node, npm or pi.",
+    options: [["--host HOST", "the bind address written to a new topiary.env (default: 127.0.0.1)"], ["--yes", "confirm stop or uninstall, or restart on Windows"]],
     examples: [["topiary service install", ""], ["topiary service install --host 100.64.0.10", "listen on a tailnet address"], ["topiary service restart", "after editing topiary.env"]],
   },
   {

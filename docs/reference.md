@@ -46,7 +46,7 @@ Open http://127.0.0.1:5173.
 
 To run a single production server instead, run `npx vite build && TOPIARY_SERVE_UI=1 npm start` and open http://127.0.0.1:4317. It uses the same port and data directory as `npm run dev`, so run only one. To keep it running in the background, see [Running as a service](server.md#running-as-a-service).
 
-`npm run dev` and the service don't work on Windows. Follow [Windows](server.md#windows) instead.
+`npm run dev` doesn't work on Windows. Follow [Windows](server.md#windows) instead.
 
 Then:
 

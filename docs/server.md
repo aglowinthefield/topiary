@@ -71,7 +71,7 @@ Then open `https://<machine>.<tailnet>.ts.net`. Add that name to `TOPIARY_ALLOWE
 
 ## Running as a service
 
-`topiary service install` runs this checkout in the background: a systemd user service on Linux, or a launchd agent on macOS. It starts at login, restarts after a crash, and checks for updates every 2 minutes. It builds the UI first if `dist/` is missing. If the old service ran as Alice or Bakery, follow [Upgrading from Alice](upgrading-from-alice.md) first.
+`topiary service install` runs this checkout in the background: a systemd user service on Linux, a launchd agent on macOS, or a Task Scheduler task on Windows. It starts at login and restarts after a crash. On Linux and macOS it also checks for updates every 2 minutes. It builds the UI first if `dist/` is missing. If the old service ran as Alice or Bakery, follow [Upgrading from Alice](upgrading-from-alice.md) first.
 
 - Settings go in `~/.config/topiary/topiary.env`. Install creates the file once with `TOPIARY_SERVE_UI=1` and `TOPIARY_HOST` (`--host`, default `127.0.0.1`) and never overwrites.
 - `topiary service restart` applies a changed env file. Like an update, it waits for agent reviews, chats and pull request work in progress; card runs keep going through it. It sends SIGUSR2 to the server process alone, found through the lock in its data directory.
@@ -79,19 +79,20 @@ Then open `https://<machine>.<tailnet>.ts.net`. Add that name to `TOPIARY_ALLOWE
 - On Linux the service starts at login. To start it at boot and keep it running after logout, run `loginctl enable-linger`; install says so when it is off.
 - The unit records where node, npm, `pi`, `wt`, `gh` and git are. After moving any of them, wait for active runs to finish, then run `topiary service stop --yes` followed by `topiary service install`. On macOS, rewriting the plist alone does not change the loaded server agent. `topiary doctor` fails while the recorded npm is missing.
 - Install rewrites `~/.config/systemd/user/topiary.service`. Keep your own changes in drop-ins under `topiary.service.d/`.
-- Windows has no `service` command yet. See [Windows](#windows) for running it there.
+- On Windows, `restart` ends active runs too. See [Windows](#windows).
 
 To keep a service up to date, see [Upgrading](upgrading.md#a-service-updates-itself).
 
 ## Windows
 
-`topiary service` works only on Linux and macOS, and `npm run dev` doesn't start on Windows, because its script sets an environment variable in a way `cmd.exe` doesn't understand. Run a production server with `npm start` instead. In PowerShell, from the checkout:
+`npm run dev` doesn't start on Windows, because its script sets an environment variable in a way `cmd.exe` doesn't understand. Run the server as a service instead. In PowerShell, from the checkout:
 
 ```powershell
-npx vite build                # builds the UI into dist
-setx TOPIARY_SERVE_UI 1       # once; applies to terminals and tasks started after it
+npm run topiary -- service install
 ```
 
-Then open a new terminal in the checkout, run `npm start`, and open http://127.0.0.1:4317. It uses the same port and data directory as a server on Linux or macOS, so run only one.
+Then open http://127.0.0.1:4317. Install builds the UI if `dist/` is missing, creates `%USERPROFILE%\.config\topiary\topiary.env` as on Linux, and registers a Task Scheduler task named `Topiary` from `%USERPROFILE%\.config\topiary\topiary-task.xml`. The task starts at your logon, in your session, so the server has your PATH and Git credentials, and it never times out. It runs `scripts/service.ps1` in a hidden PowerShell window, which loads the env file, runs `npm start`, and starts the server again 5 seconds after it exits, whether it crashed or exited for an update. If PowerShell itself fails, Task Scheduler starts the task again a minute later.
 
-To start it at logon, create a Task Scheduler task with an **At log on** trigger. Its action starts `cmd.exe` with the arguments `/c npm start`, and its **Start in** folder is the checkout. After you update the checkout, stop the task, run `npx vite build` again, and start it.
+- Windows has no signal that asks the server to drain, so `topiary service restart` ends the server, and with it every active run, and the task starts it again with the env file read afresh. Like `stop` and `uninstall`, it needs `--yes`.
+- The task runs only while you're logged on, and it doesn't check for updates. To update, follow [Switching versions by hand](upgrading.md#switching-versions-by-hand).
+- To run the server in a terminal instead, run `npx vite build` once, then `$env:TOPIARY_SERVE_UI = 1; npm start`. It uses the same port and data directory as the service, so run only one.
