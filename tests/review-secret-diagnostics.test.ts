@@ -67,7 +67,8 @@ test("a reviewer failure stores and shows a fixed diagnostic, never the stop rea
       "Agent review did not settle with one complete verdict: the provider failed: authentication problem; needs a person"],
     [print(line({ type: "message_end", message: { role: "assistant", stopReason: secret, content: [{ type: "text", text: "{}" }] } }) + settled),
       "Agent review did not settle with one complete verdict: the reply stopped for a reason Pi did not name"],
-    [print(`${secret}\n${settled}`), "Agent review did not settle with one complete verdict: Pi printed a line that is not a JSON event"],
+    // A line that is not a JSON event is dropped as it arrives, so the settlement sees no assistant message.
+    [print(`${secret}\n${settled}`), "Agent review did not settle with one complete verdict: expected an assistant message, got 0"],
     // Pi failing with the secret JSON-escaped on stderr, as an error object it prints would hold it.
     [() => `printf '%s\\n' ${sh(JSON.stringify({ error: secret }))} >&2\nexit 3`, "Agent review failed (3)"],
   ] as const) {

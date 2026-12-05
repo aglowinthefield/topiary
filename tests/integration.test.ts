@@ -99,13 +99,23 @@ test("a reviewed run that changed no files closes on Accept findings without tou
   } finally { item.close(); }
 });
 
-test("Accept findings refuses a run that changed files", () => {
+test("Accept findings on a run that changed files closes the card without merging and keeps its work", () => {
   const item = fixture();
   try {
     writeFileSync(join(item.worktree, "README.md"), "changed\n");
+    const mainBefore = git(item.repo, "rev-parse", "main"), branchBefore = git(item.worktree, "rev-parse", "HEAD");
     const review = item.integration.review(item.card);
-    assert.throws(() => item.integration.acceptFindings(item.card, review.fingerprint), /changed files/);
+    writeFileSync(join(item.worktree, "README.md"), "changed again\n");
+    assert.throws(() => item.integration.acceptFindings(item.card, review.fingerprint), /changed since review/);
     assert.equal(item.board.getCard(item.card.id)!.status, "review");
+    const done = item.integration.acceptFindings(item.card, item.integration.review(item.card).fingerprint);
+    assert.equal(done.status, "done");
+    assert.equal(item.board.wasIntegrated(item.card.id), false);
+    assert.match(item.board.listCardEvents(item.card.id).at(-1)?.reason ?? "", /^Findings accepted without merging; the run's changed file stays unmerged on the card's branch and worktree$/);
+    assert.equal(git(item.repo, "rev-parse", "main"), mainBefore);
+    assert.equal(readFileSync(join(item.repo, "README.md"), "utf8"), "original\n");
+    assert.equal(git(item.worktree, "rev-parse", "HEAD"), branchBefore);
+    assert.equal(readFileSync(join(item.worktree, "README.md"), "utf8"), "changed again\n");
   } finally { item.close(); }
 });
 
@@ -359,8 +369,8 @@ test("review patches include untracked files and approval rejects changes after 
     const head = git(item.worktree, "rev-parse", "HEAD");
     const review = item.integration.review(item.card);
     assert.deepEqual(review.files.map(file => file.path), ["README.md", "new.txt"]);
-    assert.match(review.files[0].patch, /\+reviewed change/);
-    assert.match(review.files[1].patch, /\+untracked/);
+    assert.match(review.files[0].patch ?? "", /\+reviewed change/);
+    assert.match(review.files[1].patch ?? "", /\+untracked/);
     assert.equal(git(item.worktree, "status", "--porcelain").includes("?? new.txt"), true);
     writeFileSync(join(item.worktree, "new.txt"), "changed after review\n");
     await assert.rejects(item.integration.approve(item.card, review.fingerprint), /changed since review/);
@@ -381,7 +391,7 @@ test("a pre-commit hook cannot merge content absent from the reviewed diff", asy
     writeFileSync(hook, "#!/bin/sh\nprintf 'hook changed this\\n' > README.md\ngit add README.md\n");
     chmodSync(hook, 0o755);
     const reviewed = item.integration.review(item.card);
-    assert.match(reviewed.files[0].patch, /reviewed change/);
+    assert.match(reviewed.files[0].patch ?? "", /reviewed change/);
     await assert.rejects(item.integration.approve(item.card, reviewed.fingerprint), /changed since review/);
     assert.equal(item.board.getCard(item.card.id)?.status, "review");
     assert.equal(item.board.getApproval(item.card.id), undefined);

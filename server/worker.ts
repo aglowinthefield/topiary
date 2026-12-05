@@ -24,7 +24,7 @@ import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, pla
  * and a write to a file that was already untracked. Null when Git cannot answer, so a Git hiccup is not a change.
  */
 function worktreeFingerprint(worktree: string): string | null {
-  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: Number.POSITIVE_INFINITY });
   try {
     const paths = [
       ...gitOut("worker.worktreeFingerprint.diff", ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).split("\0"),
@@ -44,7 +44,7 @@ function git(site: string, repo: string, ...args: string[]) {
 
 /** Unmerged paths in a worktree mid-merge or mid-rebase, read NUL-delimited so names keep their real spelling instead of Git's quoting. */
 function unmergedFiles(repo: string): string[] {
-  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean);
+  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Number.POSITIVE_INFINITY }).split("\0").filter(Boolean);
 }
 
 function fetchOrigin(repo: string) {
@@ -874,8 +874,8 @@ export class Worker {
         case "snapshotWorktree":
           try {
             const paths = [
-              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8" }),
-              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }),
+              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
+              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
             ].flatMap(list => list.split("\0").filter(Boolean)).sort();
             const snapshot = createHash("sha256").update(JSON.stringify(paths)).digest("base64");
             if (paths.length && snapshot !== lastSnapshot) {

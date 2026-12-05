@@ -149,14 +149,14 @@ test("github-pr: with a PR template and a semantic-PR check, Approve drafts from
   } finally { f.cleanup(); }
 });
 
-test("github-pr: a diff past the diff viewer's 200-file cap still gets a drafted pull request", async () => {
+test("github-pr: a diff of more than 200 files shows in the viewer and gets a drafted pull request", async () => {
   const f = fixture();
   try {
     landPullRequestRules(f);
     const card = await reviewedCard(f, "Add many files");
     const worktree = join(f.data, "worktrees", card.id);
     for (let i = 0; i < 250; i++) writeFileSync(join(worktree, `generated-${i}.txt`), `line ${i}\n`);
-    assert.throws(() => new Integration(f.board, f.data).review(card), /more than 200 changed files/, "the viewer keeps its cap");
+    assert.equal(new Integration(f.board, f.data).review(card).files.filter(file => file.patch !== null).length, 251, "the viewer has no file cap");
     const drafter = fakeDrafter(f, JSON.stringify({ title: "feat(web): add many files", body: "Summary\n\n- Adds files." }));
     const draft = await draftFor(f, card.id, drafter.path);
     assert.equal(draft.problem, "");

@@ -144,6 +144,10 @@ A card can depend on other cards on the same board. It doesn't start until every
 
 The Review diff shows what the card changed since its branch split from `main`, including unignored files the agent didn't commit. Newer work on `main` doesn't show up as deletions.
 
+It lists every changed file, however many. Patches are shown in path order up to 2 MB; the files after that are listed without their patch, and a notice names the card's worktree so you can inspect them there. You can still approve, request changes and leave general comments on such a diff. Line comments go only on the patches shown.
+
+**Accept findings** moves the card to Done without merging. For a run that changed no files, its report is the result. For a run that did, its changes stay unmerged on the card's branch and worktree.
+
 The diff toolbar switches between unified and split layouts and picks a syntax theme (Topiary, GitHub, One, Catppuccin, Solarized, Gruvbox, Rosé Pine, or Vitesse). Each theme has a light and a dark variant that follows Topiary's theme. This browser remembers both choices.
 
 To request revisions:
@@ -186,7 +190,7 @@ In the repository's settings, **Push main to origin after merging** (local-merge
 - After a conflict fix you start yourself, you review the result again before it merges.
 - A file that conflicts on 3 or more cards within 14 days is a conflict hotspot. Topiary lists it on the board's **Plan fixes for files that keep conflicting** card in Triage, and makes that card when there is none. The list is JSON, one line per file, with the exact path, how many cards it conflicted on, and which. A second JSON list gives each of those cards' pull request, the commit that merged it, and its branch, as recorded, and the card names the board for `topiary show CARD_ID --board BOARD_ID --json` to find a pull request opened later. A secret Topiary knows is redacted from both lists. The card asks the agent to find each file's cause in the `conflict_events` table and the cards' diffs, then plan a fix that fits the repository's `AGENTS.md`, `PHILOSOPHY.md` and `docs/personas/`, or say "ordinary churn, no fix". It ends with a `topiary-plan` block, which is an empty list when every file is churn; the report then shows that no cards are needed instead of **Create cards**. Later hotspots join the card while it is in Triage. Topiary writes the description, so editing it is refused; the title and priority stay editable, and notes go in Discuss. Once it leaves Triage, its text stays as it was, it can't move back to Triage, its files stay off newer cards, and new hotspots start the next card. Closing it any way (Approve, Close without merging, Mark done) dismisses its files until they conflict again. Topiary checks for hotspots after each conflict and when the server starts, on boards that aren't removed. Only Topiary makes these cards: an API caller can't send their `conflict-hotspot` source. Conflicts count at Approve, in conflict repairs, and in CI fixes and pull request repairs that merge main in.
 - If approval fails in another way, **Withdraw approval** unlocks the card for revision. It never removes commits or worktrees. If `main` has already moved, Topiary refuses and asks you to inspect.
-- Diffs over 200 files or 2 MB can't be approved in Topiary. Binary files need checking in the worktree.
+- Binary files need checking in the worktree.
 - If you merge a card's branch into `main` yourself, Topiary notices on its next tick and marks the card Done. This only applies when the worktree is clean and the merge actually changed `main`.
 
 ## Watching a run

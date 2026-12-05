@@ -5748,7 +5748,10 @@
                                 "type": "string"
                               },
                               "patch": {
-                                "type": "string"
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               }
                             },
                             "required": [
