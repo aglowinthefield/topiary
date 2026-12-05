@@ -1,0 +1,1 @@
+- On cards with acceptance criteria, the reviewer reports which criteria it checked. A card's first agent review sets its fix list: the changes it requests join the card's scope. Every later attempt gets the fix list, including one you start by hand after the send-backs run out.
