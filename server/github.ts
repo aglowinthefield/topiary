@@ -43,6 +43,7 @@ export function commentBody(body: string): string {
 }
 
 type Exec = { stdout: string; stderr: string };
+/** gh output is capped; Git's is not, since the path lists and statuses it prints grow with the change. */
 const maxOutput = 16 * 1024 * 1024;
 /**
  * Runs `bin`. A failure's message is its stderr, else its stdout (git merge-tree reports conflicts there), else why it
@@ -51,7 +52,7 @@ const maxOutput = 16 * 1024 * 1024;
 function run(bin: string, args: string[], cwd?: string, timeout = 60_000): Promise<Exec> {
   const started = Date.now(), label = redact(`${bin} ${args.filter(arg => !arg.startsWith("body=") && !arg.includes("\n")).slice(0, 6).join(" ").slice(0, 120)}`);
   return new Promise((resolve, reject) => {
-    execFile(...command(bin, args), { cwd, timeout, maxBuffer: maxOutput, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" } }, (error, stdout, stderr) => {
+    execFile(...command(bin, args), { cwd, timeout, maxBuffer: bin === "git" ? Number.POSITIVE_INFINITY : maxOutput, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" } }, (error, stdout, stderr) => {
       console.debug(`[gh] ${error ? "FAILED" : "ok"} ${Date.now() - started}ms ${label}`);
       if (error) {
         const code = (error as NodeJS.ErrnoException).code;

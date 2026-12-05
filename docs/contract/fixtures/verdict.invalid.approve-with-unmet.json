@@ -1,0 +1,18 @@
+{
+  "contract": 1,
+  "verdict": "approve",
+  "reason": "Archiving skips the audit hook, which orders/I1 forbids.",
+  "criteria": [
+    {
+      "id": "AC2",
+      "verdict": "met",
+      "evidence": "src/orders/archive.ts:14 throws a 400 when ids.length > 500."
+    },
+    {
+      "id": "orders/I1",
+      "verdict": "unmet",
+      "evidence": "src/orders/archive.ts:22 updates rows in one statement and never calls audit()."
+    }
+  ],
+  "findings": []
+}

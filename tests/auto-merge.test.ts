@@ -60,32 +60,33 @@ test("auto-merge: an agent-approved PR with every condition met is squash-merged
   } finally { f.cleanup(); }
 });
 
-test("auto-merge: each unmet condition leaves the PR for a person", async () => {
-  const cases: [string, (f: Fixture, ctx: Awaited<ReturnType<typeof pushedCard>>) => void][] = [
-    ["Merge automatically is off", f => f.board.setAutoMerge(f.repoBoard.id, false)],
-    ["Topiary requeued the review after changing the work", (f, { card, run }) => f.board.requeueAutoReview(card.id, run.id)],
-    ["the PR list shows a failing check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "FAILURE" }] })],
-    ["the PR list shows a running check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], status: "IN_PROGRESS", conclusion: "" }] })],
-    ["the head has no checks", (f, { head }) => { setPr(f, { statusCheckRollup: [] }); setChecks(f, { [head]: "" }); }],
-    ["GitHub's combined state for the head is failing though the list looks green", (f, { head }) => setChecks(f, { [head]: "FAILURE" })],
-    ["a stale check: the list counts it as passing, GitHub's combined state does not", (f, { head }) => { setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "STALE" }] }); setChecks(f, { [head]: "PENDING" }); }],
-    ["GitHub reports a conflict", f => setPr(f, { mergeable: "CONFLICTING" })],
-    ["GitHub has not worked out whether it conflicts", f => setPr(f, { mergeable: "UNKNOWN" })],
-    ["the PR is a draft", f => setPr(f, { isDraft: true })],
-    ["the PR was retargeted to another branch", f => setPr(f, { baseRefName: "release" })],
-    ["a person requested changes", (f, { card, run }) => db(f, handle => handle.prepare("INSERT INTO review_comments(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, body, state, createdAt) VALUES ('c1', ?, ?, '', 'a', 1, 1, 'add', '', 'no', 'requested', '2026-01-01')").run(card.id, run.id))],
-  ];
-  for (const [name, change] of cases) {
+// One test per condition: each builds a pushed card from scratch, which takes about ten seconds on a Windows runner.
+const unmet: [string, (f: Fixture, ctx: Awaited<ReturnType<typeof pushedCard>>) => void][] = [
+  ["Merge automatically is off", f => f.board.setAutoMerge(f.repoBoard.id, false)],
+  ["Topiary requeued the review after changing the work", (f, { card, run }) => f.board.requeueAutoReview(card.id, run.id)],
+  ["the PR list shows a failing check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "FAILURE" }] })],
+  ["the PR list shows a running check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], status: "IN_PROGRESS", conclusion: "" }] })],
+  ["the head has no checks", (f, { head }) => { setPr(f, { statusCheckRollup: [] }); setChecks(f, { [head]: "" }); }],
+  ["GitHub's combined state for the head is failing though the list looks green", (f, { head }) => setChecks(f, { [head]: "FAILURE" })],
+  ["a stale check: the list counts it as passing, GitHub's combined state does not", (f, { head }) => { setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "STALE" }] }); setChecks(f, { [head]: "PENDING" }); }],
+  ["GitHub reports a conflict", f => setPr(f, { mergeable: "CONFLICTING" })],
+  ["GitHub has not worked out whether it conflicts", f => setPr(f, { mergeable: "UNKNOWN" })],
+  ["the PR is a draft", f => setPr(f, { isDraft: true })],
+  ["the PR was retargeted to another branch", f => setPr(f, { baseRefName: "release" })],
+  ["a person requested changes", (f, { card, run }) => db(f, handle => handle.prepare("INSERT INTO review_comments(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, body, state, createdAt) VALUES ('c1', ?, ?, '', 'a', 1, 1, 'add', '', 'no', 'requested', '2026-01-01')").run(card.id, run.id))],
+];
+for (const [name, change] of unmet) {
+  test(`auto-merge: the PR is left for a person when ${name}`, async () => {
     const f = fixture();
     try {
       const ctx = await pushedCard(f);
       change(f, ctx);
       await sync(f);
-      assert.deepEqual(merges(f), [], name);
-      assert.equal(f.prs()[0].state, "OPEN", name);
+      assert.deepEqual(merges(f), []);
+      assert.equal(f.prs()[0].state, "OPEN");
     } finally { f.cleanup(); }
-  }
-});
+  });
+}
 
 test("auto-merge: every check for a person must be ticked", async () => {
   const f = fixture();

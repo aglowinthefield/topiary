@@ -604,7 +604,7 @@ test("a reviewer send-back at the run limit is queued and starts with the reques
   const item = fixture();
   try {
     const reviewerPi = join(item.dir, "fake-reviewer");
-    const verdict = '{"verdict":"request_changes","reason":"Missing a test","changes":[{"path":"README.md","comment":"Cover the empty case"}]}';
+    const verdict = '{"verdict":"request_changes","reason":"Missing a test","changes":[{"path":"README.md","severity":"major","category":"testing","title":"Empty case untested","why":"Empty case untested.","fix":"Cover the empty case"}]}';
     writeFileSync(reviewerPi, `#!/bin/sh\ncat <<'EVENTS'\n${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: verdict }] } })}\n{"type":"agent_settled","aborted":false}\nEVENTS\n`); chmodSync(reviewerPi, 0o755);
     const review = new AutoReview(item.board, new Integration(item.board, item.data), reviewerPi, card => item.worker.start(card, "manual", sendBackReason));
     item.board.setAutoReview(item.repoBoard.id, true);
@@ -638,7 +638,7 @@ test("a reviewer send-back at the run limit is queued and starts with the reques
     assert.ok(item.board.listCardEvents(sent.id).some(event => event.reason === `Attempt 2 started ${sendBackReason}`));
     await waitFor(() => item.board.getRun(second.id)?.status === "review");
     const prompts = readFileSync(join(item.dir, "prompts"), "utf8");
-    assert.match(prompts.slice(prompts.lastIndexOf(`Task from Topiary card ${sent.id}`)), /agent reviewer.*Cover the empty case/);
+    assert.match(prompts.slice(prompts.lastIndexOf(`Task from Topiary card ${sent.id}`)), /agent reviewer[^]*Fix: Cover the empty case/);
   } finally { await item.close(); }
 });
 

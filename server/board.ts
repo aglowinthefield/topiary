@@ -15,6 +15,7 @@ import { isProviderFailureKind, type ProviderFailureKind } from "./provider-fail
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
 import type { FollowUp } from "../src/follow-ups.js";
+import { findingsMarkdown, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
@@ -127,10 +128,15 @@ const finishedStatuses = "('done', 'archived')";
 type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
- * What a review that reached a verdict leaves for the next review of its run: the work it saw, its follow-ups (keyed),
- * the changes a request_changes verdict asked for, and how many follow-up key indexes the run has handed out.
+ * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
+ * TaskState reports), the work it saw, its follow-ups (keyed), the changes a request_changes verdict asked for, and
+ * how many follow-up key indexes the run has handed out.
  */
-export type VerdictContext = { reviewed: { base: string; tree: string }; followUps?: FollowUp[]; requests?: { path: string; line?: number; comment: string }[]; followUpsIssued?: number };
+export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; followUps?: FollowUp[]; requests?: Finding[]; followUpsIssued?: number };
+/** Stored JSON with every string in it redacted, decoded first because JSON escapes a secret's newlines; "" and unreadable text stay as they are. */
+function redactedJson(text: string): string {
+  try { return text ? JSON.stringify(redactValue(JSON.parse(text))) : text; } catch { return text; }
+}
 /** A review that stopped without a verdict, as a queued Review again keeps it: the work it saw, and what to restore if the retry is cancelled. */
 export type StoppedReview = { fingerprint: string; details: string; startedAt: string; finishedAt: string | null };
 /** A file conflicting on this many cards within `conflictHotspotDays` is a hotspot, listed on its repo's hotspot card. */
@@ -1262,15 +1268,16 @@ export class Board {
       // Only a send-back saves the reviewer's requested changes, as reviewerSendBacks counts them. Its reason follows one of
       // two prefixes: the send-back's own, or the one handOffSendBack writes when the rerun could not start.
       reviews: reviews.map(({ details = "", changes = "", ...review }) => {
-        let comments: string[] = [];
-        try { comments = (JSON.parse(changes || "[]") as { comment?: string }[]).map(change => change.comment ?? ""); } catch { comments = []; }
+        const comments = redactValue(readFindings(changes)).map(finding => [finding.title, finding.why, finding.fix].filter(Boolean).join("\n"));
         const reason = details.replace(/^(?:Sent back to the implementer|Agent requested changes, but the rerun could not start): /, "");
         return { ...review, sendBack: comments.length ? `${reason}\n${comments.join("\n")}`.trim() : null };
       }),
     };
   }
+  /** A card's agent reviews for the UI, newest first, with their findings redacted as `getReviewerChanges` reads them. */
   listAutoReviewJobs(cardId: string): AutoReviewJob[] {
-    return this.db.prepare("SELECT * FROM auto_review_jobs WHERE cardId=? ORDER BY startedAt DESC").all(cardId) as AutoReviewJob[];
+    return (this.db.prepare("SELECT * FROM auto_review_jobs WHERE cardId=? ORDER BY startedAt DESC").all(cardId) as AutoReviewJob[])
+      .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests) }));
   }
   beginAutoReview(cardId: string, runId: string): void {
     this.db.exec("BEGIN IMMEDIATE");
@@ -1288,12 +1295,12 @@ export class Board {
    * Ends the review of `runId`. `verdict` is the context of the verdict it reached, which replaces the last one's; a
    * review without one (it failed, or the work changed under it) leaves the last verdict's in place for the next review.
    */
-  finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: { path: string; line?: number; comment: string }[], handoff = "",
+  finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: Finding[], handoff = "",
     { humanChecks, verdict, reviewedWork = "", work = "", approvedTree = "", noVerdict = false }: { humanChecks?: string[]; verdict?: VerdictContext; reviewedWork?: string; work?: string; approvedTree?: string; noVerdict?: boolean } = {}): void {
-    const context = verdict ? ", reviewedBase=?, reviewedTree=?, followUps=?, requests=?, followUpsIssued=MAX(followUpsIssued, ?)" : "";
+    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, followUps=?, requests=?, followUpsIssued=MAX(followUpsIssued, ?)" : "";
     this.db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
       .run(state, redact(details).slice(0, 4000), fingerprint, work, now(), changes ? JSON.stringify(redactValue(changes)) : null, redact(handoff), humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, state === "approved" || state === "pull_request" ? approvedTree : "", noVerdict ? 1 : 0,
-        ...(verdict ? [verdict.reviewed.base, verdict.reviewed.tree, verdict.followUps?.length ? JSON.stringify(redactValue(verdict.followUps)) : "", JSON.stringify(redactValue(verdict.requests ?? [])), verdict.followUpsIssued ?? 0] : []), runId);
+        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, verdict.followUps?.length ? JSON.stringify(redactValue(verdict.followUps)) : "", JSON.stringify(redactValue(verdict.requests ?? [])), verdict.followUpsIssued ?? 0] : []), runId);
   }
   /**
    * Keeps the reviewer hand-off on `fromRunId` (this run's own, or the card's previous run's) for `runId` at `fingerprint`
@@ -1306,8 +1313,8 @@ export class Board {
         // The same run keeps its row, so its spend and ticked checks stay.
         ? this.db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
         // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
-        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,followUps,requests,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
-          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, followUps, requests, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
+        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,followUps,requests,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
+          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, followUps, requests, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
       this.db.exec("COMMIT");
@@ -1344,8 +1351,8 @@ export class Board {
   handOffSendBack(runId: string, why: string): void {
     const job = this.getAutoReviewJob(runId);
     if (!job) return;
-    const findings = (job.changes ? JSON.parse(job.changes) as { path: string; line?: number; comment: string }[] : []).map(change => `- \`${change.path}${change.line ? `:${change.line}` : ""}\`: ${change.comment}`).join("\n");
-    const reason = job.details.replace(/^Sent back to the implementer: /, "");
+    const findings = findingsMarkdown(this.getReviewerChanges(runId));
+    const reason = redact(job.details.replace(/^Sent back to the implementer: /, ""));
     this.db.prepare("UPDATE auto_review_jobs SET handoff=?, details=? WHERE runId=?")
       .run(`The agent reviewer asked for changes, but Topiary could not start the rerun (${why}):\n\n${reason}${findings ? `\n\n${findings}` : ""}`, `Agent requested changes, but the rerun could not start: ${reason}`.slice(0, 4000), runId);
   }
@@ -1371,10 +1378,12 @@ export class Board {
   reviewerSendBacks(cardId: string): number {
     return (this.db.prepare(`SELECT ${reviewerSendBackCount} AS n FROM cards WHERE id=?`).get(cardId) as { n: number } | undefined)?.n ?? 0;
   }
-  /** Changes the agent reviewer requested on this run, if any. */
-  getReviewerChanges(runId: string): { path: string; line?: number; comment: string }[] {
-    const job = this.getAutoReviewJob(runId);
-    return job?.changes ? JSON.parse(job.changes) : [];
+  /**
+   * Changes the agent reviewer requested on this run, if any, blockers first. Redacted as they are decoded: a row stored
+   * before a secret was registered, or before findings were redacted field by field, holds it JSON-escaped.
+   */
+  getReviewerChanges(runId: string): StoredFinding[] {
+    return redactValue(readFindings(this.getAutoReviewJob(runId)?.changes));
   }
   recordAutoReviewAgent(runId: string, label: string): void {
     const job = this.getAutoReviewJob(runId);
@@ -2139,15 +2148,17 @@ export class Board {
     const report = redact(text.trim());
     if (report) this.db.prepare("UPDATE runs SET report=? WHERE id=? AND status='running'").run(report.slice(0, 60000), id);
   }
-  /** Closes a reviewed run that changed no files. The report is the card's result; nothing is merged. */
-  acceptFindings(cardId: string, runId: string): Card {
+  /** Closes a reviewed card as Done without merging. `changedFiles` is how many files its run changed; they stay unmerged. */
+  acceptFindings(cardId: string, runId: string, changedFiles: number): Card {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
       if (card?.status !== "review" || run?.id !== runId || run.status !== "review") throw new Error("Card changed since review; refresh and try again");
       if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry or withdraw it first");
       this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, "Findings accepted; the run changed no files, so nothing was merged");
+      this.explain(cardId, changedFiles
+        ? `Findings accepted without merging; the run's ${changedFiles === 1 ? "changed file stays" : `${changedFiles} changed files stay`} unmerged on the card's branch and worktree`
+        : "Findings accepted; the run changed no files, so nothing was merged");
       this.db.exec("COMMIT");
       return this.getCard(cardId)!;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }

@@ -84,6 +84,7 @@ import {
   serverStatus,
   settings,
   stagedUpload,
+  taskState,
   updateState,
 } from "../shared/api.js";
 
@@ -398,7 +399,18 @@ export const api = {
     },
     responses: { 200: { media: ["text/event-stream"], events: chatEvent } },
   },
-  "GET /api/boards/:board/cards": { responses: { 200: z.array(card) } },
+  // With ?key, the one card that key created, as a contract TaskState (docs/contract/), or 404 when no card has it.
+  "GET /api/boards/:board/cards": {
+    query: {
+      key: z
+        .string()
+        .optional()
+        .describe(
+          "The idempotency key a card was created with. Answers that card's TaskState instead of the list, or 404 when no card on this board has the key.",
+        ),
+    },
+    responses: { 200: z.union([z.array(card), taskState]) },
+  },
   // 200 when the idempotency key already made a card on this board, which comes back unchanged.
   "POST /api/boards/:board/cards": {
     body: newCard,

@@ -44,6 +44,8 @@ export type RunKind = z.infer<typeof runKind>;
 /** What a running Pi is doing now: its latest tool, that tool's turn, and when the tool started (ISO time). */
 const liveActivity = z.strictObject({
   tool: z.string(),
+  /** The call's command or path, redacted and cut to 200 characters (see `describeToolCall`). */
+  detail: z.string(),
   turn: z.number(),
   since: z.string(),
 });

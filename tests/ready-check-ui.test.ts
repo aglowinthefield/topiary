@@ -60,8 +60,8 @@ test("Move to Ready in the card's details flags a physical-device ask and moves 
     const lane = (status: string) => page.locator(`section[data-status="${status}"]`);
     const check = page.getByRole("dialog", { name: "This card may need another pass" });
 
-    // The first render waits on a cold Vite compile, so it gets the page-load timeout.
-    await lane("triage").getByRole("button", { name: /rename card/ }).waitFor({ timeout: 30_000 });
+    // The first render waits on a cold Vite compile.
+    await lane("triage").getByRole("button", { name: /rename card/ }).waitFor();
     // A plain code task moves straight away.
     await lane("triage").getByRole("button", { name: /rename card/ }).click();
     await page.getByRole("button", { name: "Move to Ready" }).click();
@@ -100,7 +100,7 @@ test("moving several Triage cards to Ready lists each flagged card once", async 
     const requests = await board(page, [card("vague", "Tidy up the sidebar."), card("staging", `Deploy to staging and confirm the banner.${"\n\n"}## Acceptance${"\n"}- It shows.`), card("rename", plain)]);
     await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
     const triage = page.locator('section[data-status="triage"]');
-    await triage.getByRole("button", { name: "Select in Triage" }).waitFor({ timeout: 30_000 });
+    await triage.getByRole("button", { name: "Select in Triage" }).waitFor();
     await triage.getByRole("button", { name: "Select in Triage" }).click();
     await triage.getByRole("checkbox", { name: "Select all" }).check();
     await triage.getByLabel("Move selected cards to").selectOption({ label: "Ready" });
@@ -128,7 +128,7 @@ test("a wide card offers Turn into a plan, which rewrites it as a planning card 
     const requests = await board(page, [card("routes", `Move these routes to the file router:\n${routes}\n\n## Acceptance\n- Each route renders.`)]);
     await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
     const lane = (status: string) => page.locator(`section[data-status="${status}"]`);
-    await lane("triage").getByRole("button", { name: /routes card/ }).waitFor({ timeout: 30_000 });
+    await lane("triage").getByRole("button", { name: /routes card/ }).waitFor();
     await lane("triage").getByRole("button", { name: /routes card/ }).click();
     await page.getByRole("button", { name: "Move to Ready" }).click();
     const check = page.getByRole("dialog", { name: "This card may need another pass" });

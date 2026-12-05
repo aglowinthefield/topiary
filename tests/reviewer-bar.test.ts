@@ -10,6 +10,7 @@ import { Board } from "../server/board.js";
 import { Integration } from "../server/integration.js";
 import { AutoReview, acceptanceCriteria, reviewerPrompt, reviewerVerdict } from "../server/auto-review.js";
 import { followUps, keyFollowUps, reviewerFollowUps } from "../src/follow-ups.js";
+import { addSecret } from "../server/secrets.js";
 
 const settle = (verdict: string) => [
   JSON.stringify({ type: "message_end", message: { role: "assistant", provider: "openai-codex", model: "gpt-5.5", stopReason: "stop", content: [{ type: "text", text: verdict }] } }),
@@ -28,8 +29,9 @@ test("a verdict may carry follow-ups with any verdict, trimmed, titles capped li
   assert.deepEqual(verdict({ verdict: "approve", reason: "AC1 met; AC2 met", followUps: [item] }),
     { verdict: "approve", reason: "AC1 met; AC2 met", followUps: [{ title: "Match OpenAPI to what the server enforces", body: "Audit every route" }] });
   assert.deepEqual(verdict({ verdict: "needs_human", reason: "x", humanChecks: ["Look"], followUps: [item] }).followUps?.length, 1);
-  const sendBack = verdict({ verdict: "request_changes", reason: "AC2 not met", changes: [{ path: "a.ts", comment: "Add the test" }], followUps: [item] });
-  assert.deepEqual(sendBack.changes, [{ path: "a.ts", comment: "Add the test" }]);
+  const change = { severity: "blocker", category: "testing", title: "No test", why: "AC2 asks for one.", fix: "Add the test", path: "a.ts" };
+  const sendBack = verdict({ verdict: "request_changes", reason: "AC2 not met", changes: [change], followUps: [item] });
+  assert.deepEqual(sendBack.changes, [change]);
   assert.equal(sendBack.followUps?.[0].body, "Audit every route", "follow-ups never become changes");
   assert.deepEqual(verdict({ verdict: "approve", reason: "x", followUps: [{ key: " follow-up:r:2 ", title: "t", body: "b" }] }).followUps, [{ title: "t", body: "b", key: "follow-up:r:2" }],
     "a repeated suggestion names the key it had");
@@ -116,11 +118,11 @@ test("with acceptance criteria the prompt carries them and sets the bar for requ
 });
 
 test("a re-review against criteria sends back only unresolved bugs, unmet requirements or broken invariants", () => {
-  const previous = { changes: [{ path: "a.ts", comment: "Add the contract test AC2 requires" }], since: "run `git diff aaa bbb`", followUps: [{ title: "Audit enums", body: "Check every enum", key: "follow-up:r1:2" }] };
+  const previous = { changes: [{ path: "a.ts", why: "Add the contract test AC2 requires" }], since: "run `git diff aaa bbb`", followUps: [{ title: "Audit enums", body: "Check every enum", key: "follow-up:r1:2" }] };
   const prompt = reviewerPrompt(criteriaCard, "DIFF", { previous });
   // AC4.
   assert.match(prompt, /This is a re-review: the agent reviewer already reviewed an earlier version of this card's work\. It requested these changes\./);
-  assert.match(prompt, /\[\{"path":"a\.ts","comment":"Add the contract test AC2 requires"\}\]/);
+  assert.match(prompt, /\[\{"path":"a\.ts","why":"Add the contract test AC2 requires"\}\]/);
   assert.match(prompt, /what changed since that review: run `git diff aaa bbb`\./);
   const blockers = /Use request_changes only for an unresolved earlier finding that still describes a bug, an unmet card requirement, or a violation of a repository invariant or core safety guarantee/;
   assert.match(prompt, blockers);
@@ -141,7 +143,7 @@ test("without acceptance criteria the reviewer keeps main's bar", () => {
   assert.match(first, /Look for correctness regressions, security issues, missing tests, and changes unrelated to the card\./);
   assert.match(first, /Use request_changes for a concrete problem in the code that the implementing agent can fix without a human decision \(a bug, a failing check, a missing test, an unrelated change to drop\)/);
   assert.doesNotMatch(first, /followUps|Acceptance criteria, from the card body/);
-  const again = reviewerPrompt(openCard, "DIFF", { previous: { changes: [{ path: "a.ts", comment: "fix" }], followUps: [{ title: "t", body: "b", key: "follow-up:r:0" }] } });
+  const again = reviewerPrompt(openCard, "DIFF", { previous: { changes: [{ path: "a.ts", why: "fix" }], followUps: [{ title: "t", body: "b", key: "follow-up:r:0" }] } });
   assert.match(again, /This is a re-review\. On the previous attempt of this card the agent reviewer sent the work back/);
   assert.match(again, /Use request_changes only for an unresolved earlier finding that still describes a bug, an unmet card requirement, or a violation of a repository invariant/);
   assert.match(again, /Record other findings as follow-ups in "reason"/, "without criteria, follow-ups stay in the reason");
@@ -269,7 +271,7 @@ test("a suggestion never reuses the key of one an empty or failed review dropped
 }));
 
 test("a request_changes hand-off is re-reviewed against its requests and snapshot, without counting as a send-back", () => withFixture(async item => {
-  const asked = [{ path: "README.md", comment: "Add the contract test AC2 requires" }];
+  const asked = [{ severity: "blocker", category: "testing", title: "No contract test", why: "AC2 asks for one.", fix: "Add the contract test AC2 requires", path: "README.md" }];
   item.answer({ verdict: "request_changes", reason: "AC2 not met", changes: asked, followUps: [{ title: "Audit enums", body: "b" }] });
   await item.auto.tick();
   const job = item.board.getAutoReviewJob(item.run.id)!;
@@ -283,13 +285,28 @@ test("a request_changes hand-off is re-reviewed against its requests and snapsho
   await item.auto.tick();
   const second = item.prompts()[1];
   assert.match(second, /It requested these changes\./);
-  assert.match(second, /\[\{"path":"README\.md","comment":"Add the contract test AC2 requires"\}\]/);
+  assert.ok(second.includes(JSON.stringify(asked)));
   assert.match(second, new RegExp(`git diff ${job.reviewedTree} `));
   assert.match(second, new RegExp(`"key":"follow-up:${item.run.id}:1"`));
 }));
 
+test("an earlier request stored with a JSON-escaped secret reaches the re-review redacted", () => withFixture(async item => {
+  const first = "re-review-secret-first-line", second = "re-review-secret-second-line";
+  item.answer({ verdict: "request_changes", reason: "AC2 not met", changes: [{ severity: "blocker", category: "testing", title: "No contract test", why: "AC2 asks for one.", fix: "Add it", path: "README.md" }] });
+  await item.auto.tick();
+  // A request stored before findings were redacted field by field, or before the secret was registered.
+  item.board.sqlite.prepare("UPDATE auto_review_jobs SET requests=? WHERE runId=?").run(JSON.stringify([{ path: "README.md", comment: `Stop logging ${first}\n${second}` }]), item.run.id);
+  addSecret(`${first}\n${second}`);
+  item.requeue();
+  item.answer({ verdict: "approve", reason: "Earlier changes: 1 done. AC1 met; AC2 met" });
+  await item.auto.tick();
+  const prompt = item.prompts()[1];
+  assert.ok(prompt.includes(JSON.stringify([{ path: "README.md", why: "Stop logging [redacted]" }])), prompt);
+  for (const part of [first, second]) assert.ok(!prompt.includes(part), `the prompt holds ${part}`);
+}));
+
 test("a failed re-review leaves the last verdict for the next one", () => withFixture(async item => {
-  const asked = [{ path: "README.md", comment: "Add the contract test AC2 requires" }];
+  const asked = [{ severity: "blocker", category: "testing", title: "No contract test", why: "AC2 asks for one.", fix: "Add the contract test AC2 requires", path: "README.md" }];
   item.answer({ verdict: "request_changes", reason: "AC2 not met", changes: asked, followUps: [{ title: "Audit enums", body: "b" }] });
   await item.auto.tick();
   const verdict = item.board.getAutoReviewJob(item.run.id)!;
@@ -304,12 +321,12 @@ test("a failed re-review leaves the last verdict for the next one", () => withFi
   item.answer({ verdict: "approve", reason: "AC1 met; AC2 met" });
   await item.auto.tick();
   const third = item.prompts()[2];
-  assert.match(third, /It requested these changes\.[^\n]*\n\[\{"path":"README\.md"/);
+  assert.match(third, /It requested these changes\.[^\n]*\n\[\{"severity":"blocker"/);
   assert.match(third, new RegExp(`git diff ${verdict.reviewedTree} `));
 }));
 
 test("Review again after an upgrade uses the earlier verdict, not the stopped review's tree", () => withFixture(async item => {
-  const asked = [{ path: "README.md", comment: "Add the contract test AC2 requires" }];
+  const asked = [{ severity: "blocker", category: "testing", title: "No contract test", why: "AC2 asks for one.", fix: "Add the contract test AC2 requires", path: "README.md" }];
   item.answer({ verdict: "request_changes", reason: "AC2 not met", changes: asked, followUps: [{ title: "Audit enums", body: "b" }] });
   await item.auto.tick();
   const earlier = item.board.getAutoReviewJob(item.run.id)!;
@@ -341,9 +358,10 @@ test("without criteria a reviewer cannot add unsolicited structured follow-ups",
 }));
 
 test("a failed re-review and separate human requests do not erase a legacy send-back", () => withFixture(async item => {
-  const asked = [{ path: "README.md", comment: "Check the contract" }];
+  // A send-back stored before findings had a severity: its comment reaches the re-review as why.
   item.board.beginAutoReview(item.card.id, item.run.id);
-  item.board.finishAutoReview(item.run.id, "needs_human", "Sent back to the implementer: bug", "", asked);
+  item.board.finishAutoReview(item.run.id, "needs_human", "Sent back to the implementer: bug", "");
+  item.board.sqlite.prepare("UPDATE auto_review_jobs SET changes=? WHERE runId=?").run(JSON.stringify([{ path: "README.md", comment: "Check the contract" }]), item.run.id);
   history(item.board.sqlite);
   item.requeue();
   item.answer("not a verdict");
@@ -355,12 +373,13 @@ test("a failed re-review and separate human requests do not erase a legacy send-
   item.attempt("fix");
   item.answer({ verdict: "approve", reason: "done" });
   await item.auto.tick();
-  assert.ok(item.prompts().at(-1)!.includes(JSON.stringify(asked)));
+  assert.ok(item.prompts().at(-1)!.includes(JSON.stringify([{ path: "README.md", why: "Check the contract" }])));
 }));
 
 test("a legacy approval supersedes an older send-back with or without a snapshot", () => withFixture(async item => {
   item.board.beginAutoReview(item.card.id, item.run.id);
-  item.board.finishAutoReview(item.run.id, "needs_human", "Sent back", "", [{ path: "a", comment: "old request" }]);
+  item.board.finishAutoReview(item.run.id, "needs_human", "Sent back", "");
+  item.board.sqlite.prepare("UPDATE auto_review_jobs SET changes=? WHERE runId=?").run(JSON.stringify([{ path: "a", comment: "old request" }]), item.run.id);
   const second = item.attempt("fix");
   item.board.beginAutoReview(item.card.id, second.id);
   item.board.finishAutoReview(second.id, "approved", "done", "", undefined, "", { work: `${second.id}:tree:base` });
@@ -385,7 +404,7 @@ test("the legacy hand-off keeps its snapshot and full requests even when details
 }));
 
 test("a hand-off kept for a later attempt carries its verdict to that attempt's next review", () => withFixture(async item => {
-  const asked = [{ path: "README.md", comment: "Add the contract test AC2 requires" }];
+  const asked = [{ severity: "blocker", category: "testing", title: "No contract test", why: "AC2 asks for one.", fix: "Add the contract test AC2 requires", path: "README.md" }];
   item.answer({ verdict: "request_changes", reason: "AC2 not met", changes: asked, followUps: [{ title: "Audit enums", body: "b" }] });
   await item.auto.tick();
   const first = item.board.getAutoReviewJob(item.run.id)!;
@@ -398,7 +417,7 @@ test("a hand-off kept for a later attempt carries its verdict to that attempt's 
   item.answer({ verdict: "approve", reason: "Earlier changes: 1 done. AC1 met; AC2 met", followUps: [{ title: "Audit enums", body: "b", key: `follow-up:${item.run.id}:1` }] });
   await item.auto.tick();
   const prompt = item.prompts()[1];
-  assert.match(prompt, /It requested these changes\.[^\n]*\n\[\{"path":"README\.md"/);
+  assert.match(prompt, /It requested these changes\.[^\n]*\n\[\{"severity":"blocker"/);
   assert.match(prompt, new RegExp(`git diff ${first.reviewedTree} `), "it diffs from the work the kept hand-off judged");
   assert.deepEqual(item.keys(second.id), [`follow-up:${item.run.id}:1 Audit enums`], "a carried suggestion keeps the key it had on attempt 1");
 }));
@@ -418,7 +437,7 @@ test("the reviewer's follow-ups are kept on its job, after the report's in the c
     board.finish(run.id, "review");
     board.beginAutoReview(card.id, run.id);
     const suggestion = { title: "Audit enums", body: "Check every enum", key: `follow-up:${run.id}:1` };
-    board.finishAutoReview(run.id, "approved", "AC1 met; AC2 met", "", undefined, "", { verdict: { reviewed: { base: "b", tree: "t" }, followUps: [suggestion], followUpsIssued: 2 } });
+    board.finishAutoReview(run.id, "approved", "AC1 met; AC2 met", "", undefined, "", { verdict: { verdict: "approve", reason: "AC1 met; AC2 met", reviewed: { base: "b", tree: "t" }, followUps: [suggestion], followUpsIssued: 2 } });
     const job = board.getAutoReviewJob(run.id)!;
     assert.deepEqual(reviewerFollowUps(job.followUps), [suggestion]);
     assert.equal(job.followUpsIssued, 2);
@@ -429,7 +448,7 @@ test("the reviewer's follow-ups are kept on its job, after the report's in the c
     board.requeueAutoReview(card.id, run.id);
     board.beginAutoReview(card.id, run.id);
     assert.deepEqual(reviewerFollowUps(board.getAutoReviewJob(run.id)!.followUps), [suggestion], "a review in progress leaves the last verdict's");
-    board.finishAutoReview(run.id, "approved", "AC1 met; AC2 met", "", undefined, "", { verdict: { reviewed: { base: "b", tree: "t2" }, followUpsIssued: 1 } });
+    board.finishAutoReview(run.id, "approved", "AC1 met; AC2 met", "", undefined, "", { verdict: { verdict: "approve", reason: "AC1 met; AC2 met", reviewed: { base: "b", tree: "t2" }, followUpsIssued: 1 } });
     assert.equal(board.getAutoReviewJob(run.id)!.followUps, "", "a verdict with none replaces them");
     assert.equal(board.getAutoReviewJob(run.id)!.followUpsIssued, 2, "the count of issued indexes never goes down");
   } finally {
@@ -443,7 +462,7 @@ test("a verdict whose context cannot be stored does not publish approval", () =>
   const { board, card, run } = item;
   board.beginAutoReview(card.id, run.id);
   board.sqlite.exec("CREATE TRIGGER refuse_context BEFORE UPDATE OF requests ON auto_review_jobs BEGIN SELECT RAISE(ABORT, 'context refused'); END");
-  assert.throws(() => board.finishAutoReview(run.id, "approved", "done", "", undefined, "", { approvedTree: "tree", verdict: { reviewed: { base: "base", tree: "tree" } } }), /context refused/);
+  assert.throws(() => board.finishAutoReview(run.id, "approved", "done", "", undefined, "", { approvedTree: "tree", verdict: { verdict: "approve", reason: "done", reviewed: { base: "base", tree: "tree" } } }), /context refused/);
   const job = board.getAutoReviewJob(run.id)!;
   assert.deepEqual([job.state, job.approvedTree, job.finishedAt], ["running", "", null]);
 }));

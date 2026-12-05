@@ -1022,6 +1022,18 @@ test("every route answers what the contract says", async () => {
 
     // Board-wide reads, now that the boards hold cards, runs and chats.
     const all = await hit("GET /api/boards/:board/cards", cards(L), 200);
+    // With a key, the card it made as a contract TaskState.
+    const feature = await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=contract-feature" },
+      200,
+    );
+    assert.equal(feature.cardId, F);
+    await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=no-such-key" },
+      404,
+    );
     await hit(
       "POST /api/boards/:board/cards-seen",
       {

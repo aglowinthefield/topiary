@@ -1,0 +1,13 @@
+{
+  "contract": 1,
+  "verdict": "needs_human",
+  "reason": "AC1 can only be settled by running the list.",
+  "criteria": [
+    {
+      "id": "AC1",
+      "verdict": "needs-run",
+      "evidence": "Seed 50 orders, archive 30 from the list, and check that 20 rows remain."
+    }
+  ],
+  "findings": []
+}

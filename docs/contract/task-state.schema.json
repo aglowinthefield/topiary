@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aglowinthefield/unconscious-development/docs/contract/task-state.schema.json",
+  "title": "TaskState",
+  "description": "Where one task's card stands on the runner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "key",
+    "cardId",
+    "status",
+    "verdict",
+    "mergedSha",
+    "prUrl",
+    "updatedAt"
+  ],
+  "properties": {
+    "contract": {
+      "const": 1
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The Task's key."
+    },
+    "cardId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "ready",
+        "running",
+        "review",
+        "done",
+        "failed",
+        "archived"
+      ]
+    },
+    "verdict": {
+      "anyOf": [
+        {
+          "$ref": "verdict.schema.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The latest review's Verdict, or null before the first review."
+    },
+    "mergedSha": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+      "description": "The commit the task's PR merged as, or null."
+    },
+    "prUrl": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^https://",
+      "description": "The task's PR, or null before one exists."
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -40,7 +40,7 @@ test("cards show how often the agent reviewer sent them back, and say when the n
     await tile("once").waitFor();
     assert.equal((await badgeOf("once").textContent())?.trim(), "Sent back 1/2");
     assert.match((await badgeOf("once").getAttribute("title"))!, /After 2 send-backs, the reviewer's next request for changes comes to you\./);
-    assert.equal((await badgeOf("limit").textContent())?.trim(), "Sent back 2/2 · next request for changes goes to you");
+    assert.equal((await badgeOf("limit").textContent())?.trim(), "Sent back 2/2", "the tile keeps the count short; the hover says what comes next");
     assert.match((await badgeOf("limit").getAttribute("title"))!, /can approve it, but if it asks for changes again, the card comes to you\./);
     // The badge sits in the footer, below the card's title.
     const titleBox = (await tile("limit").getByText("limit card", { exact: true }).boundingBox())!, badgeBox = (await badgeOf("limit").boundingBox())!;

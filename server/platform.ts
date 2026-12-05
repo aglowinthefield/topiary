@@ -313,6 +313,31 @@ export function spawnTree(
   );
 }
 
+/** Children of `spawnHelper` on Windows, which `killTree` ends with `taskkill /T` since they have no job. */
+const helpers = new WeakSet<ChildProcess>();
+
+/**
+ * Spawns a short-lived helper, such as one Git step whose merge driver or filter may start processes of its own, so
+ * `killTree` can end it and what it started. Off Windows this is `spawnTree`. On Windows it skips `spawnTree`'s job
+ * launcher, which costs about a second per process (PowerShell starting and compiling its job type), so a catch-up
+ * of a dozen Git steps no longer takes ten seconds there. `killTree` then ends the helper's live descendants with
+ * `taskkill /T`; one whose own parent already exited is out of reach, as a process that left the group is elsewhere.
+ */
+export function spawnHelper(bin: string, args: string[], options: SpawnOptions): ChildProcess {
+  if (process.platform !== "win32") return spawnTree(bin, args, options);
+  const child = spawn(...command(bin, args, process.platform, options.env ?? process.env), { ...options, windowsHide: true });
+  helpers.add(child);
+  return child;
+}
+
+/** Ends a `spawnHelper` child and its live descendants on Windows, by the System32 `taskkill` (never one in `cwd`). */
+function taskkillTree(child: ChildProcess): boolean {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  const taskkill = win32.join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+  spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill("SIGKILL"));
+  return true;
+}
+
 /** How long a process group has to exit after SIGTERM before `killTree` sends SIGKILL. Tests that hold a stopped Pi open lengthen it. */
 const KILL_AFTER_MS = Number(process.env.TOPIARY_KILL_AFTER_MS) || 5_000;
 
@@ -329,13 +354,14 @@ function groupAlive(group: number): boolean {
 }
 
 /**
- * Stops a child from `spawnTree` and everything it started, and reports whether there was anything to stop: its
+ * Stops a child from `spawnTree` or `spawnHelper` and everything it started, and reports whether there was anything to stop: its
  * process group, or on Windows its job, so it also reaches processes whose own parent has already exited. On Windows
  * this ends the launcher through its own process handle, never a pid that may have been reused, and Windows then ends
  * every process in the job at once. Off Windows the group gets SIGKILL `KILL_AFTER_MS` after any other signal, even
  * if the child itself has exited by then, so a process that ignores SIGTERM cannot keep the run's pipes open.
  */
 export function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): boolean {
+  if (process.platform === "win32" && helpers.has(child)) return taskkillTree(child);
   if (!child.pid || process.platform === "win32") return child.kill(signal);
   // Once the child and its pipes have closed its pid may be reused, so the group is left alone then.
   const live = (child.exitCode === null && child.signalCode === null) || [child.stdout, child.stderr].some((stream) => stream && !stream.closed);

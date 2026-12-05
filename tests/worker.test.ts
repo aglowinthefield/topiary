@@ -426,7 +426,9 @@ test("an agent run is given 60 minutes from its start, wrap-up 10 minutes before
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-async function waitFor(predicate: () => boolean, timeoutMs = 5000) {
+// A deadline, not a wait: a run reaches Review well inside it. On a Windows runner each run starts PowerShell for its
+// job and a shim, so 5 s was too little for a run that first brings its card up to date.
+async function waitFor(predicate: () => boolean, timeoutMs = 30_000) {
   const end = Date.now() + timeoutMs;
   while (!predicate()) {
     if (Date.now() > end) throw new Error("Worker did not finish");
@@ -1186,7 +1188,8 @@ setInterval(() => { emit({ type: "turn_start" }); emit(turn(0.25)); emit({ type:
     assert.match(finished.error ?? "", /^Run cost limit of \$0\.50 exceeded: spent \$[\d.]+; Pi exited \(SIGKILL\); Topiary sent SIGTERM: run cost limit of \$0\.50 \(spent \$0\.75\)/);
     // Without the kill it would spend until the 60-minute timeout; a few turns during the grace period are expected.
     assert.ok((finished.cost ?? 0) < 3, `it stopped spending soon after the limit, got ${finished.cost}`);
-    assert.throws(() => process.kill(finished.pid!, 0), /ESRCH/, "the Pi process is gone");
+    // A killed process lingers until its parent reaps it, which takes a moment on a busy machine.
+    await waitFor(() => { try { process.kill(finished.pid!, 0); return false; } catch { return true; } }, 5_000);
   } finally { await f.cleanup(); }
 });
 
@@ -1449,7 +1452,9 @@ for (const behaviour of ["append-untracked", "rewrite-tracked"] as const) {
     const f = stuckFixture(behaviour, 40);
     try {
       const run = f.worker.start(f.board.getCard(f.card.id)!);
-      await waitFor(() => f.board.getRun(run.id)?.status !== "running", 15_000);
+      // Each turn waits for Topiary to count the one before, which on a Windows runner takes up to Topiary's half-second
+      // poll of the event log: 40 turns took about 20 s there.
+      await waitFor(() => f.board.getRun(run.id)?.status !== "running", 60_000);
       const finished = f.board.getRun(run.id)!;
       assert.equal(finished.status, "review", finished.error ?? "");
       assert.ok(finished.turns >= 40, `ran ${finished.turns} turns`);
@@ -1506,6 +1511,8 @@ else {
     const finished = board.getRun(run.id)!;
     assert.equal(finished.status, "failed");
     assert.match(finished.error ?? "", /Topiary sent SIGTERM: \d+-minute run timeout/);
+    // Only the hanging run should time out: a slow runner (Windows) can take longer than 1.5 s to start the next one.
+    worker.timing = { runTimeoutMs: 60_000, wrapUpLeadMs: 500 };
     return finished;
   };
   return { dir, board, worker, card, settled, called, timeOut, cleanup: () => { board.close(); rmSync(dir, { recursive: true, force: true }); } };

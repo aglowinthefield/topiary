@@ -15,6 +15,7 @@ import { STUCK_MESSAGE, StuckDetector, type StuckState } from "./stuck.js";
 import { knownSecrets, addWebhookSecret, redact, redactedTail, redactValue } from "./secrets.js";
 import { credentialSocket, verified } from "./run-identity.js";
 import { connect } from "node:net";
+import { findingsMarkdown } from "../shared/findings.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, planCatchUp, runProcess, type OnSpawn, type Planned } from "./catch-up.js";
 
 /**
@@ -23,7 +24,7 @@ import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, pla
  * and a write to a file that was already untracked. Null when Git cannot answer, so a Git hiccup is not a change.
  */
 function worktreeFingerprint(worktree: string): string | null {
-  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: Number.POSITIVE_INFINITY });
   try {
     const paths = [
       ...gitOut("worker.worktreeFingerprint.diff", ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).split("\0"),
@@ -43,7 +44,7 @@ function git(site: string, repo: string, ...args: string[]) {
 
 /** Unmerged paths in a worktree mid-merge or mid-rebase, read NUL-delimited so names keep their real spelling instead of Git's quoting. */
 function unmergedFiles(repo: string): string[] {
-  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean);
+  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Number.POSITIVE_INFINITY }).split("\0").filter(Boolean);
 }
 
 function fetchOrigin(repo: string) {
@@ -421,7 +422,7 @@ export class Worker {
         ? currentMainRules(prMode) + hookCheck
         : "This is an implementation attempt. Do not stage, commit, push, create a PR, merge, deploy, or post externally unless the operator has independently authorized that action." + hookCheck;
     const feedbackPrompt = feedback.length ? `\n\nThe reviewer requested these changes to the previous reviewed attempt. Address each item and report any you could not resolve: ${JSON.stringify(feedback.map(item => ({ path: item.path, fileLine: item.fileLine, diffRow: item.line, kind: item.kind, previousCode: item.code.slice(0, 200), comment: item.body })))}` : "";
-    const reviewerPrompt = reviewerChanges.length ? `\n\nAn independent agent reviewer inspected the previous attempt and sent it back with these requested changes. Address each item and report any you could not resolve. When a change names a kind of problem and the rule for it (every place a secret is written, every path that ends a run) rather than one spot, fix every instance of that kind in the work, not only the ones it lists, and say in your report how you found every instance (the searches you ran, the code paths you followed). Start your report with numbered answers to these changes, in their order, one or two sentences each: what you did, or why you could not, or why a change is wrong. The next review checks each one first and reads only the start of a long report, so put the answers before any verification log. The requested changes: ${JSON.stringify(reviewerChanges)}` : "";
+    const reviewerPrompt = reviewerChanges.length ? `\n\nAn independent agent reviewer inspected the previous attempt and sent it back with these requested changes. Address each item and report any you could not resolve. When a change names a kind of problem and the rule for it (every place a secret is written, every path that ends a run) rather than one spot, fix every instance of that kind in the work, not only the ones it lists, and say in your report how you found every instance (the searches you ran, the code paths you followed). Start your report with numbered answers to these changes, in their order, one or two sentences each: what you did, or why you could not, or why a change is wrong. The next review checks each one first and reads only the start of a long report, so put the answers before any verification log. The requested changes, blockers first:\n\n${findingsMarkdown(reviewerChanges)}` : "";
     const ciPrompt = ciFeedback?.source === "ci" && !conflict ? `\n\nThis card's pull request failed CI at ${ciFeedback.headSha}. Topiary sent it back so you can make it CI-ready. Fix every failure below on the card branch, run the matching checks locally where you can, and report anything you could not fix. Some checks are satisfied outside the code, by a label or a line in the pull request description. For this run you are authorized to change that pull request${card.prNumber ? ` (#${card.prNumber}${card.prUrl ? `, ${card.prUrl}` : ""})` : ""} with \`gh pr edit\` (add or remove labels, edit the description) when the repository's own rules allow it, and to post a \`gh pr comment\` there explaining each such change and why the rules allow it. If a failure looks like a hang, timeout or flake rather than a code problem, re-run just the failed jobs once with \`gh run rerun <run-id> --failed\` (run ids are in the failure list or \`gh run list --branch\`) before changing code, and say so in your report; re-run each run at most once. Do not push, merge, close it, or touch any other pull request; Topiary pushes your code changes. CI tests the pull request merged with main, not the branch alone, so reproduce failures on a tree that includes current origin/main. The failed checks and their log excerpts:\n\n${ciFeedback.failures}` : "";
     // A conflict repair gets refused-push output too: the run that would have fixed the hook failed on the conflict
     // before Pi started, so without it the repair goes back to Review and the next push fails the same hook again.
@@ -873,8 +874,8 @@ export class Worker {
         case "snapshotWorktree":
           try {
             const paths = [
-              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8" }),
-              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }),
+              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
+              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
             ].flatMap(list => list.split("\0").filter(Boolean)).sort();
             const snapshot = createHash("sha256").update(JSON.stringify(paths)).digest("base64");
             if (paths.length && snapshot !== lastSnapshot) {
@@ -959,18 +960,23 @@ export class Worker {
       });
     };
 
-    let ended!: () => void, closed = false, shimExited = false, reading = false, livenessDue = true, unreadable = false;
+    let ended!: () => void, closed = false, shimExited = false, reading = false, livenessDue = true, unreadable = false, backstop: NodeJS.Timeout | undefined;
     // A reattached shim is known only by pid, so each check also compares its start time: a pid reused after the shim
     // exited is never mistaken for the run.
     const shimAlive = () => child ? !shimExited : sameProcess(run.pid, run.pidStart);
     const owned: Owned = {
       // `terminate` records the reason in the run's `stop-reason` file, which the shim watches for: it then ends Pi's
-      // process group, SIGTERM first and SIGKILL after the grace period. On Windows the whole tree goes at once.
-      stop: () => process.platform === "win32" ? !!child && killTree(child) : shimAlive(),
+      // process group, SIGTERM first and SIGKILL after the grace period. On Windows the shim ends Pi at once, keeps the
+      // last of its stderr and exits, and its launcher's job then ends whatever Pi started. Ending the job straight away
+      // would lose that stderr, so it is only the backstop for a shim that has not exited by the end of its grace period.
+      stop: () => {
+        if (!shimAlive()) return false;
+        if (process.platform === "win32" && child && !backstop) backstop = setTimeout(() => { if (!shimExited) killTree(child); }, spec.graceMs + 5000);
+        return true;
+      },
       ended: new Promise(resolve => { ended = resolve; }),
     };
-    // The shim enforces the deadline and sends the wrap-up itself; these do it too, so the transcript says so at once
-    // and Windows, where the shim stops only Pi, ends the whole tree.
+    // The shim enforces the deadline and sends the wrap-up itself; these do it too, so the transcript says so at once.
     // Once Pi has exited (the shim writes pi-exit.json then), neither applies, however long the shim takes to clean up.
     const piExited = () => !!this.record(run.id, "pi-exit");
     const timer = setTimeout(() => { if (!piExited()) this.terminate(run.id, timeoutLabel); }, Math.max(0, deadline - Date.now()));
@@ -985,7 +991,7 @@ export class Worker {
       // Once: a failure while finishing (the board gone, say) can reach here again.
       if (closed) return;
       closed = true;
-      clearInterval(poll); clearTimeout(timer); clearTimeout(wrapUpTimer); watcher?.close(); closeSync(log);
+      clearInterval(poll); clearTimeout(timer); clearTimeout(wrapUpTimer); clearTimeout(backstop); watcher?.close(); closeSync(log);
       this.live.delete(run.id);
       this.release(run.id, owned);
       ended();
@@ -1024,8 +1030,8 @@ export class Worker {
         livenessDue = false;
         if (shimAlive()) return;
         if (readExit()) return check();
-        // The shim died without recording Pi's exit. On Windows, where stopping a run ends its whole tree, that is the
-        // stop; elsewhere whatever is left of Pi is ended before the run counts as over.
+        // The shim died without recording Pi's exit. On Windows, where its job ends the whole tree with it, that was the
+        // stop's backstop; elsewhere whatever is left of Pi is ended before the run counts as over.
         if (process.platform !== "win32" && reap()) return;
         close(null);
       } catch (error) {
@@ -1065,7 +1071,7 @@ export class Worker {
         if (foundDead || !launched || uncertain) { this.board.interruptRun(run.id, uncertain); removeDir(); return; }
       }
       if (exit?.error !== undefined) { this.board.finish(run.id, "failed", `Pi could not start: ${exit.error}`); removeDir(); return; }
-      // On Windows a stopped run's shim goes with Pi's tree, so the shim's exit stands in for Pi's.
+      // On Windows a shim the stop's backstop ended went with Pi's tree, so the shim's exit stands in for Pi's.
       const lost = !exit && process.platform !== "win32";
       // A lost exit's code and signal are the shim's, not Pi's, so none is reported.
       const code = exit ? exit.code ?? null : lost ? null : child?.exitCode ?? null, signal = exit ? exit.signal ?? null : lost ? null : child?.signalCode ?? null;

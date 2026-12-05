@@ -50,9 +50,12 @@ export function reworkSummary(
 export function SendBackBadge({
   card,
   jobs,
+  short = false,
 }: {
   card: Pick<Card, "status" | "reviewerSendBacks">;
   jobs?: AutoReviewJob[];
+  /** The count alone in plain small print, for a board tile; what happens next stays in the hover. */
+  short?: boolean;
 }) {
   const text = sendBackText(card);
   if (!text) return null;
@@ -70,13 +73,19 @@ export function SendBackBadge({
     : atLimit
       ? " The agent still reviews the next attempt and can approve it, but if it asks for changes again, the card comes to you."
       : ` After ${maxReviewerSendBacks} send-backs, the reviewer's next request for changes comes to you.`;
+  const props = {
+    "data-testid": "send-back-count",
+    title: `The agent reviewer sent this card back to its implementer.${limit}\n${reasons.length ? reasons.join("\n") : "Open the card for the reviewer's reasons."}`,
+    className: "tabular-nums",
+  };
+  if (short)
+    return (
+      <span {...props}>
+        Sent back {card.reviewerSendBacks}/{maxReviewerSendBacks}
+      </span>
+    );
   return (
-    <Badge
-      tone={atLimit ? "success" : "warning"}
-      data-testid="send-back-count"
-      title={`The agent reviewer sent this card back to its implementer.${limit}\n${reasons.length ? reasons.join("\n") : "Open the card for the reviewer's reasons."}`}
-      className="tabular-nums"
-    >
+    <Badge tone={atLimit ? "success" : "warning"} {...props}>
       {text}
     </Badge>
   );
