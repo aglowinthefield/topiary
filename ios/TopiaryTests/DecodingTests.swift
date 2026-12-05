@@ -65,4 +65,14 @@ final class DecodingTests: XCTestCase {
         XCTAssertEqual(try card(#""startQueued":true,"startQueuedForSlot":true"#).startQueuedLabel, "Queued, starts when a run finishes")
         XCTAssertNil(try card(#""startQueued":false"#).startQueuedLabel)
     }
+
+    /// A file past the server's display budget comes with a null patch; it must not fail the whole review.
+    func testReviewDiffDecodesShownAndOmittedPatches() throws {
+        let json = #"{"fingerprint":"f","files":[{"path":"a.ts","patch":"diff --git a/a.ts b/a.ts"},{"path":"b.ts","patch":null}]}"#
+        let diff = try JSONDecoder().decode(ReviewDiff.self, from: Data(json.utf8))
+        XCTAssertEqual(diff.fingerprint, "f")
+        XCTAssertEqual(diff.files.map(\.path), ["a.ts", "b.ts"])
+        XCTAssertEqual(diff.files[0].patch, "diff --git a/a.ts b/a.ts")
+        XCTAssertNil(diff.files[1].patch)
+    }
 }

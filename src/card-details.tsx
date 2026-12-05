@@ -1468,7 +1468,7 @@ export function CardDetails({
                 Review again
               </Button>
             )}
-            {card?.status === "review" && currentReview?.files.length === 0 && (
+            {card?.status === "review" && currentReview && (
               <Button
                 variant="secondary"
                 disabled={
@@ -1482,7 +1482,9 @@ export function CardDetails({
                 onClick={async () => {
                   if (
                     !(await confirmAction(
-                      "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
+                      currentReview.files.length === 0
+                        ? "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed."
+                        : `Accept this run's report and move the card to Done without merging? Its ${currentReview.files.length === 1 ? "changed file stays" : `${currentReview.files.length} changed files stay`} unmerged on the card's branch and worktree, and nothing is pushed.`,
                     ))
                   )
                     return;
@@ -1852,6 +1854,7 @@ export function CardDetails({
               error={reviewError}
               comments={currentComments}
               runId={runs[0]?.id}
+              worktree={runs[0]?.worktree}
               busy={busy}
               stale={reviewStale}
               onRefresh={() => setReviewRefresh((value) => value + 1)}

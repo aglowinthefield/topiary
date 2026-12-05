@@ -416,7 +416,7 @@ test("L30: Integration refuses to accept findings during an agent review, and Bo
     const { card, run } = f.reviewedCard({ change: false });
     f.board.beginAutoReview(card.id, run.id);
     assert.throws(() => f.integration.acceptFindings(f.board.getCard(card.id)!, f.integration.reviewFingerprint(f.board.getCard(card.id)!)), /Agent review is in progress/);
-    f.board.acceptFindings(card.id, run.id);
+    f.board.acceptFindings(card.id, run.id, 0);
     assert.equal(f.board.getCard(card.id)?.status, "done");
   } finally { f.close(); }
 });

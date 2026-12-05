@@ -872,7 +872,7 @@ test("the reviewer prompt names the changed files and tells it to run git diff a
   assert.doesNotMatch(many, /f200/);
 });
 
-test("auto-review is not stopped by the diff viewer's 200-file cap, but still refuses binary files and symlinks", async () => {
+test("auto-review reviews a diff of more than 200 files, but still refuses binary files and symlinks", async () => {
   const item = fixture('{"verdict":"needs_human","reason":"Stop here"}');
   try {
     item.board.setAutoReview(item.repoBoard.id, true);

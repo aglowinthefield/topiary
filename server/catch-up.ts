@@ -161,7 +161,7 @@ export async function planCatchUp(worktree: string, main: string, branch: string
 
 function git(site: string, worktree: string, args: string[], { index, input }: { index?: string; input?: string } = {}): string {
   try {
-    return execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, ...(index ? { env: { ...process.env, GIT_INDEX_FILE: index } } : {}) }).trim();
+    return execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: Number.POSITIVE_INFINITY, ...(index ? { env: { ...process.env, GIT_INDEX_FILE: index } } : {}) }).trim();
   } catch (error) {
     const failed = error as { stderr?: string; stdout?: string };
     throw new CatchUpGitError(args[0], (failed.stderr || failed.stdout || String(error)).trim());
