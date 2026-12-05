@@ -47,7 +47,7 @@ By contributing, you agree that your work is licensed under the [Functional Sour
 
 ## Releasing
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`, which creates a GitHub release. Its notes are the first `CHANGELOG.md` section headed with that version, as `node scripts/release.mjs --notes 0.2.0` prints it.
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which creates a GitHub release. Its notes are the first `CHANGELOG.md` section headed with that version, as `node scripts/release.mjs --notes 0.2.0` prints it. Once that GitHub release is published, every service on the default release channel installs it within minutes, with the same notes in its update notice, so push the tag only once the release is ready.
 
 v0.2.0 lands through a pull request that sets the version and adds the written `## 0.2.0` section. Only the operator publishes it. To publish once that pull request has merged:
 

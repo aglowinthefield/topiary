@@ -55,6 +55,8 @@ TOPIARY_HOST=${host}
 # TOPIARY_PORT=4317
 # Hostnames other than the bind address that may reach the server, comma-separated (for example a tailnet name).
 # TOPIARY_ALLOWED_HOSTS=
+# Updates install the latest published GitHub release. main installs every commit on origin/main instead.
+# TOPIARY_UPDATE_CHANNEL=main
 `;
 }
 

@@ -698,8 +698,8 @@ test("a transcript tail one server held back is restored by a server that doesn'
 
 test("a hosted server installs a restart update by itself while only card runs in their shims are going", { skip }, async () => {
   await withServer(async ({ launch, stopServer, startRun }) => {
-    // A checkout on main whose fetched origin/main changes a server file, so installing it restarts the server. Its
-    // update script only records that it ran.
+    // A checkout on main whose fetched origin/main changes a server file, so installing it restarts the server on the
+    // main channel. Its update script only records that it ran.
     const checkout = mkdtempSync(join(tmpdir(), "topiary-update-")), installed = join(checkout, "installed");
     try {
       const git = (...args: string[]) => execFileSync("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
@@ -719,7 +719,7 @@ test("a hosted server installs a restart update by itself while only card runs i
       await until(async () => lines((await run()).output).length === 5, "lines 1 to 5");
       await stopServer(first);
       // The next server follows the run again, and its first update check finds only that run going.
-      await launch({}, checkout);
+      await launch({ TOPIARY_UPDATE_CHANNEL: "main" }, checkout);
       await until(() => existsSync(installed), "the restart update to install");
       assert.equal((await run()).status, "running", "the card run keeps going");
     } finally { rmSync(checkout, { recursive: true, force: true }); }

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { api } from "./api.js";
 import { Button } from "./components/ui/button.js";
+import { Markdown } from "./markdown-view.js";
 import type { ServerStatus, UpdateState } from "../shared/api.js";
 
-/** Pending updates (shared/api.ts); older servers send neither `restart` nor `ui`. */
-type Updates = Omit<UpdateState, "restart" | "ui"> &
-  Partial<Pick<UpdateState, "restart" | "ui">>;
+/** Pending updates (shared/api.ts); older servers send none of `restart`, `ui`, `channel` and `release`. */
+type Updates = Omit<UpdateState, "restart" | "ui" | "channel" | "release"> &
+  Partial<Pick<UpdateState, "restart" | "ui" | "channel" | "release">>;
 /** The server status (shared/api.ts) this notice reads; only the drain fields are on every server version. */
 type Status = Pick<ServerStatus, "draining" | "activeRuns"> &
   Partial<Pick<ServerStatus, "cards" | "version" | "commit" | "date">> & {
@@ -22,6 +23,13 @@ const installHint = (updates: Updates, activeRuns: number) =>
     : activeRuns > 0
       ? `Restarts after ${runs(activeRuns)} finish.`
       : "Nothing is running, so it restarts right away.";
+
+// On the release channel the notice names the release; otherwise it counts the pending commits.
+const availableText = (updates: Updates) => {
+  if (updates.release) return `Topiary ${updates.release.tag} available`;
+  const count = updates.commits.length;
+  return `${count} update${count === 1 ? "" : "s"} available`;
+};
 
 // Every card commit starts "Topiary card: ", which says nothing in a list of mostly card commits.
 const subjectText = (subject: string) => subject.replace(/^Topiary card: /, "");
@@ -53,6 +61,39 @@ function Changelog({
         </li>
       ))}
     </ul>
+  );
+}
+
+/** What the update brings: the release's published notes, or else the pending commits. */
+function Pending({
+  updates,
+  testId,
+  className,
+}: {
+  updates: Updates;
+  testId: string;
+  className?: string;
+}) {
+  const release = updates.release;
+  if (!release)
+    return (
+      <Changelog
+        commits={updates.commits}
+        testId={testId}
+        className={className}
+      />
+    );
+  return (
+    <div
+      data-testid={testId}
+      className={`overflow-y-auto overscroll-contain ${className ?? ""}`}
+    >
+      {release.notes ? (
+        <Markdown source={release.notes} className="py-1 leading-6" />
+      ) : (
+        <p className="py-1 text-muted-foreground">No release notes.</p>
+      )}
+    </div>
   );
 }
 
@@ -127,7 +168,6 @@ export function UpdateNotice({
       )
       .catch((error: Error) => setRequestError(error.message));
   };
-  const count = updates?.commits.length ?? 0;
   const text = down
     ? "Restarting to load updates…"
     : status!.draining
@@ -136,7 +176,7 @@ export function UpdateNotice({
         : "Update ready. Restarting…"
       : updates!.installing
         ? "Installing update…"
-        : `${count} update${count === 1 ? "" : "s"} available`;
+        : availableText(updates!);
   const cards = down || !status?.draining ? [] : (status.cards ?? []);
   const expandable = pending || cards.length > 0;
   const error = requestError ?? updates?.error;
@@ -177,8 +217,8 @@ export function UpdateNotice({
           data-testid="update-notice-changelog"
           className="border-t border-border"
         >
-          <Changelog
-            commits={updates!.commits}
+          <Pending
+            updates={updates!}
             testId="update-notice-changelog-list"
             className="max-h-[min(20rem,50vh)] px-3 py-2"
           />
@@ -221,7 +261,10 @@ export function UpdateNotice({
   );
 }
 
-/** Settings → Updates: the running version, then the pending commits with the same install action as the notice. */
+/**
+ * Settings → Updates: the running version and update channel, then the pending release or commits with the same
+ * install action as the notice.
+ */
 export function UpdatesPanel() {
   const [status, setStatus] = useState<Status | null>(null);
   const [failed, setFailed] = useState(false);
@@ -277,6 +320,14 @@ export function UpdatesPanel() {
             </span>
           )}
         </dd>
+        {updates?.channel && (
+          <>
+            <dt className="text-muted-foreground">Updates from</dt>
+            <dd data-testid="settings-update-channel">
+              {updates.channel === "main" ? "Every commit on main" : "Releases"}
+            </dd>
+          </>
+        )}
       </dl>
       <div className="mt-6 border-t border-border pt-5">
         {updates === null || updates === undefined ? (
@@ -294,11 +345,9 @@ export function UpdatesPanel() {
           <p data-testid="settings-up-to-date">Up to date.</p>
         ) : (
           <>
-            <p className="font-medium">
-              {commits.length} update{commits.length === 1 ? "" : "s"} available
-            </p>
-            <Changelog
-              commits={commits}
+            <p className="font-medium">{availableText(updates)}</p>
+            <Pending
+              updates={updates}
               testId="settings-changelog"
               className="mt-3 max-h-72"
             />

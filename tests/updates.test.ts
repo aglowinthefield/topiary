@@ -10,6 +10,7 @@ function git(repo: string, ...args: string[]) {
   return execFileSync("git", ["-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8" }).trim();
 }
 
+// These tests follow the main channel; tests/update-channel.test.ts covers the release channel.
 // A checkout whose origin/main is two commits ahead, as after the update timer fetched.
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "topiary-updates-"));
@@ -32,13 +33,13 @@ function fixture() {
 test("lists the fetched commits newest first as the changelog", () => {
   const { repo, close } = fixture();
   try {
-    const updates = new Updates(repo, async () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => {}, () => {});
     updates.refresh();
     assert.deepEqual(updates.state.commits.map(commit => commit.subject), ["Fix typo", "Add pending updates notice"]);
     git(repo, "merge", "-q", "--ff-only", "origin/main");
     updates.refresh();
     assert.equal(updates.state.commits.length, 2, "still pending until the server restarts on them");
-    const restarted = new Updates(repo, async () => {}, () => {});
+    const restarted = new Updates(repo, "main", async () => {}, () => {});
     restarted.refresh();
     assert.deepEqual(restarted.state.commits, []);
   } finally { close(); }
@@ -48,7 +49,7 @@ test("asking to install with nothing pending is refused", () => {
   const { repo, close } = fixture();
   try {
     git(repo, "merge", "-q", "--ff-only", "origin/main");
-    const updates = new Updates(repo, async () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => {}, () => {});
     assert.throws(() => updates.apply(), /Already up to date/);
   } finally { close(); }
 });
@@ -67,7 +68,7 @@ test("lists commits merged into main since startup, after any from origin/main",
   const { repo, close } = fixture();
   try {
     git(repo, "merge", "-q", "--ff-only", "origin/main");
-    const updates = new Updates(repo, async () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => {}, () => {});
     updates.refresh();
     assert.equal(updates.state.commits.length, 0);
     mergeLocally(repo, "Approved card");
@@ -79,7 +80,7 @@ test("lists commits merged into main since startup, after any from origin/main",
 test("combines origin/main updates with local merges, newest first", () => {
   const { repo, close } = fixture();
   try {
-    const updates = new Updates(repo, async () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => {}, () => {});
     mergeLocally(repo, "Approved card");
     updates.refresh();
     assert.deepEqual(updates.state.commits.map(commit => commit.subject), ["Fix typo", "Add pending updates notice", "Topiary card: Approved card"]);
@@ -91,7 +92,7 @@ test("lists a card's rework commits once, under the newest", () => {
   const { repo, close } = fixture();
   try {
     git(repo, "merge", "-q", "--ff-only", "origin/main");
-    const updates = new Updates(repo, async () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => {}, () => {});
     git(repo, "checkout", "-q", "-b", "card");
     for (let attempt = 0; attempt < 3; attempt++) git(repo, "commit", "-q", "--allow-empty", "-m", "Topiary card: Reworked card");
     const newest = git(repo, "rev-parse", "--short", "HEAD");
@@ -145,13 +146,13 @@ function changeFixture(path: string) {
   return { repo, close: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-const fastForward = (repo: string) => async () => { git(repo, "merge", "-q", "--ff-only", "origin/main"); };
+const fastForward = (repo: string) => async (target: string) => { git(repo, "merge", "-q", "--ff-only", target); };
 
 test("an update that only touches the UI swaps it in without a restart", async () => {
   const { repo, close } = changeFixture("src/style.css");
   try {
     let restarted = 0, swapped = 0;
-    const updates = new Updates(repo, fastForward(repo), () => restarted++, () => swapped++);
+    const updates = new Updates(repo, "main", fastForward(repo), () => restarted++, () => swapped++);
     updates.refresh();
     const before = updates.state.ui;
     assert.equal(updates.state.restart, false);
@@ -168,7 +169,7 @@ for (const path of ["server/worker.ts", "src/shared.ts", "package.json", "script
     const { repo, close } = changeFixture(path);
     try {
       let restarted = 0, swapped = 0;
-      const updates = new Updates(repo, fastForward(repo), () => restarted++, () => swapped++);
+      const updates = new Updates(repo, "main", fastForward(repo), () => restarted++, () => swapped++);
       updates.refresh();
       assert.equal(updates.state.restart, true);
       await updates.apply();
@@ -181,7 +182,7 @@ test("a server change after a UI-only install still restarts", async () => {
   const { repo, close } = changeFixture("src/style.css");
   try {
     let restarted = 0;
-    const updates = new Updates(repo, fastForward(repo), () => restarted++, () => {});
+    const updates = new Updates(repo, "main", fastForward(repo), () => restarted++, () => {});
     await updates.apply();
     writeFileSync(join(repo, "server", "index.ts"), "export {};\n");
     git(repo, "commit", "-qam", "Topiary card: server change");
@@ -227,7 +228,7 @@ test("the timer installs UI-only updates on its own and restarts only while noth
     const { repo, close } = changeFixture(path);
     try {
       let restarted = 0, swapped = 0;
-      const updates = new Updates(repo, fastForward(repo), () => restarted++, () => swapped++);
+      const updates = new Updates(repo, "main", fastForward(repo), () => restarted++, () => swapped++);
       await updates.poll(idle);
       assert.deepEqual({ swapped, restarted, pending: updates.state.commits.length }, expected, `${path}, idle: ${idle}`);
     } finally { close(); }
@@ -238,7 +239,7 @@ test("a failed automatic UI install is not retried until something new lands", a
   const { repo, close } = changeFixture("src/style.css");
   try {
     let attempts = 0;
-    const updates = new Updates(repo, async () => { attempts++; throw new Error("vite build failed"); }, () => {}, () => {});
+    const updates = new Updates(repo, "main", async () => { attempts++; throw new Error("vite build failed"); }, () => {}, () => {});
     await updates.poll();
     await updates.poll();
     assert.equal(attempts, 1);

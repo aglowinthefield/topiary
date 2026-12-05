@@ -3,6 +3,7 @@
   "entry": [
     "scripts/dev-server.mjs",
     "scripts/pi-wrap-up.mjs",
+    "scripts/latest-release.mjs",
     "server/pi-shim.mjs",
     "public/sw.js",
     "desktop/connection.{js,css}",
