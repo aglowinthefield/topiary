@@ -44,7 +44,7 @@ Open http://127.0.0.1:5173.
 
 `npm run dev` runs the server under a supervisor that owns ports 4317 and 5173 (the server listens on 14317 and Vite on 15173) and reloads the server when code changes. While the server or Vite is down, page loads on either port get a static status page with elapsed and typical restart time, which reloads when the server is back.
 
-To run a single production server instead, run `npx vite build && TOPIARY_SERVE_UI=1 npm start` and open http://127.0.0.1:4317. It uses the same port and data directory as `npm run dev`, so run only one. To keep it running in the background, see [Running as a service](server.md#running-as-a-service).
+To run a single production server instead, run `npx vite build && npm start` and open http://127.0.0.1:4317. The server serves the built UI from `dist/` unless `TOPIARY_SERVE_UI=0`, which `npm run dev` sets because Vite serves the UI there. It uses the same port and data directory as `npm run dev`, so run only one. To keep it running in the background, see [Running as a service](server.md#running-as-a-service).
 
 `npm run dev` and the service don't work on Windows. Follow [Windows](server.md#windows) instead.
 

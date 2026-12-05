@@ -7,6 +7,7 @@ import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "../server/data-dir.ts";
+import { isCheckout } from "./version.mjs";
 
 export const ACTIONS = ["install", "uninstall", "start", "stop", "restart", "status", "logs"];
 const LABEL = "dev.topiary.server", UPDATE_LABEL = "dev.topiary.update";
@@ -50,7 +51,6 @@ export function servicePath(paths, env = process.env) {
 export function envFileText(host) {
   return `# Topiary server settings. The service reads this file when it starts; restart it after a change.
 # Every variable is described in docs/server.md.
-TOPIARY_SERVE_UI=1
 TOPIARY_HOST=${host}
 # TOPIARY_PORT=4317
 # Hostnames other than the bind address that may reach the server, comma-separated (for example a tailnet name).
@@ -242,6 +242,8 @@ export function service(action, { host, yes = false, env = process.env, platform
   if (platform !== "linux" && platform !== "darwin") throw new Error("topiary service supports Linux (systemd) and macOS (launchd). On Windows, start `npm start` from Task Scheduler at logon; see docs/server.md.");
   if ((action === "stop" || action === "uninstall") && !yes) throw new Error(`${ACTIVE_RUNS} Repeat with --yes to confirm.`);
   const paths = servicePaths(env, platform, userHome);
+  // The service runs npm start and updates with git, which the npm package has neither of.
+  if (action === "install" && !isCheckout(paths.root)) throw new Error("topiary service install runs a Git checkout of Topiary. The npm package runs in a terminal with topiary serve; for a background service, clone the repository as the README describes.");
   return platform === "linux" ? systemd(action, paths, { host, env, log }) : launchd(action, paths, { host, env, log });
 }
 
@@ -330,7 +332,7 @@ export function serviceCheck(env = process.env, platform = process.platform) {
   if (platform !== "linux" && platform !== "darwin") return null;
   const paths = servicePaths(env, platform);
   const file = paths.unitFile;
-  if (!existsSync(file)) return { status: "info", name: "service", detail: "not installed; topiary service install keeps the server running and up to date" };
+  if (!existsSync(file)) return { status: "info", name: "service", detail: isCheckout(paths.root) ? "not installed; topiary service install keeps the server running and up to date" : "not available from the npm package; topiary serve runs the server in a terminal" };
   const text = readFileSync(file, "utf8");
   // Units and plists from before paths were quoted or passed as arguments hold the older forms.
   let npm;

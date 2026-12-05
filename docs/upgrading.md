@@ -2,6 +2,8 @@
 
 Topiary runs from a Git checkout, so upgrading means moving that checkout forward on `main`, rebuilding the UI, and restarting the server. A service does this for you when you click **Update and restart**. Each release is a `v*` tag on `main`, and [CHANGELOG.md](../CHANGELOG.md) lists what each one changed.
 
+The npm package never updates itself. Stop its server, then run `npx @aglowinthefield/alice@latest`, or `npm install -g @aglowinthefield/alice@latest` and `topiary serve`. Its data directory is the same `~/.local/share/topiary`, so read the changelog and back up first, as below.
+
 ## Before you upgrade
 
 1. Read the changelog entries since your version for anything that needs you, such as a renamed setting or a higher minimum Pi version.
@@ -43,7 +45,7 @@ Use these steps to update a checkout without the service, to roll back, and to m
 1. [Stop every server](#stop-every-server), so none serves files you're about to replace.
 2. Move the checkout: `git pull --ff-only origin main` to update, or `git checkout <tag or commit>` for an older version.
 3. Run `npm install`.
-4. If the server serves the built UI (a service, Windows, or `TOPIARY_SERVE_UI=1 npm start`), delete `dist-next` if it exists, then run `npx vite build`. A server moves a leftover `dist-next` over `dist` when it starts, which would bring back another version's UI, and `npm install` doesn't rebuild `dist`.
+4. If the server serves the built UI (a service, Windows, or `npm start`), delete `dist-next` if it exists, then run `npx vite build`. A server moves a leftover `dist-next` over `dist` when it starts, which would bring back another version's UI, and `npm install` doesn't rebuild `dist`.
 5. Start the server again: `topiary service start`, `npm start`, `npm run dev`, or your Task Scheduler task.
 
 `npm run dev` serves the UI from the source and needs no build. While it runs, a `git pull` that changes the server's files makes its supervisor wait for agent reviews, chats and pull request work in progress and restart the server; card runs keep going through the restart. Stop `npm run dev` and start it again if `npm install` changed dependencies.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
@@ -12,6 +12,7 @@ import { renderBoard, renderRunning, runningLines, runningScreen } from "./cli-b
 import { agentApproved, approveAllOrder, approveInOrder, mergesLocally, runningView } from "../shared/card-state.ts";
 import { backupDatabase, restoreDatabase } from "../server/backup.ts";
 import { dataDir } from "../server/data-dir.ts";
+import { configuredPort } from "../shared/port.ts";
 import { ACTIONS as SERVICE_ACTIONS, service } from "./service.mjs";
 import { openUrl, runTui } from "./cli-tui.mjs";
 import { formatVersion, readVersion } from "./version.mjs";
@@ -45,7 +46,7 @@ function options(argv) {
 
 // TOPIARY_URL may omit the scheme (HTTPS is tried first, then HTTP) and the port (4317).
 async function serverUrl() {
-  const raw = (process.env.TOPIARY_URL ?? `http://127.0.0.1:${process.env.TOPIARY_PORT ?? "4317"}`).trim();
+  const raw = (process.env.TOPIARY_URL ?? `http://127.0.0.1:${configuredPort()}`).trim();
   const invalid = new Error("TOPIARY_URL must be a loopback server origin (for example 127.0.0.1:4317); set TOPIARY_ALLOW_REMOTE=1 to allow another host");
   const parse = text => {
     let url;
@@ -210,9 +211,31 @@ function unknown(name) {
   return Object.assign(new Error(`Unknown command: ${name}.${near ? ` Did you mean ${near}?` : ""} Run topiary help to see them all.`), { exitCode: 2 });
 }
 
+// The npm package bundles its server beside this CLI's bundle. A Git checkout has none and runs server/index.ts with tsx.
+const serverBundle = new URL("../server/index.mjs", import.meta.url);
+
+/** `topiary serve`: runs the package's server in this process, then opens the board once it answers. */
+async function serve() {
+  // Before any connection or browser: a malformed TOPIARY_PORT must not choose another host.
+  const origin = new URL(`http://127.0.0.1:${configuredPort()}`);
+  const answers = () => fetch(new URL("/api/status", origin), { signal: AbortSignal.timeout(2000) }).then(response => response.ok, () => false);
+  if (await answers()) console.log(`Topiary is already running at ${origin.href}`);
+  else {
+    if (!existsSync(serverBundle)) throw new Error("serve runs the npm package's server. In a Git checkout, run npm run dev, npm start or topiary service install.");
+    await import(serverBundle.href);
+    // The server binds its port just after its module finishes; wait for that before sending a browser there.
+    for (let tries = 0; tries < 50 && !(await answers()); tries++) await new Promise(done => setTimeout(done, 100));
+  }
+  const opened = process.stdout.isTTY && openUrl(origin.href);
+  console.log(opened ? `Opened ${origin.href} in your browser.` : `Open ${origin.href} in your browser.`);
+}
+
 async function main() {
   const opts = options(process.argv.slice(2));
-  const [command, ...args] = opts.positionals;
+  // Installed from npm, topiary alone on a terminal starts the board, which is what npx runs. Pipes and agents still get
+  // the overview, so a script never starts a server by accident.
+  const bare = !opts.positionals.length && !opts.help && process.stdout.isTTY && existsSync(serverBundle);
+  const [command, ...args] = bare ? ["serve"] : opts.positionals;
   if (opts.version) { console.log(`topiary ${formatVersion(readVersion())}`); return; }
   if (!command || command === "help" && !args.length) { console.log(overview(formatVersion(readVersion()))); return; }
   if (opts.help || command === "help") {
@@ -223,7 +246,7 @@ async function main() {
     return;
   }
   const variadic = ["start", "recover", "archive", "add", "purge-attachments", "attach"];
-  const expected = { "approve-approved": 0, service: 1, backup: 0, "restore-backup": 1, doctor: 0, open: 0, limits: 0, agents: 0, board: 0, "board-add": 0, pr: 1, boards: 0, cards: 0, running: 0, tui: 0, create: 0, ready: 1, triage: 1, "review-again": 1, runs: 1, conflicts: 0, show: 1, edit: 1, restore: 1, close: 1, stats: 0, depend: 1, undepend: 1 };
+  const expected = { "approve-approved": 0, serve: 0, service: 1, backup: 0, "restore-backup": 1, doctor: 0, open: 0, limits: 0, agents: 0, board: 0, "board-add": 0, pr: 1, boards: 0, cards: 0, running: 0, tui: 0, create: 0, ready: 1, triage: 1, "review-again": 1, runs: 1, conflicts: 0, show: 1, edit: 1, restore: 1, close: 1, stats: 0, depend: 1, undepend: 1 };
   if (!(command in expected) && command !== "pickup" && !variadic.includes(command)) throw unknown(command);
   if ((command === "board" || command === "board-add" || command === "open") && args.length > 1 || command === "pr" && args.length > 2) throw new Error(`Invalid arguments for ${command}\n${usageLine(command)}`);
   if (command === "attach" && args.length < 2) throw new Error(`attach needs a card ID and at least one file\n${usageLine(command)}`);
@@ -263,6 +286,11 @@ async function main() {
     if (opts.board || opts.json) throw new Error("--board and --json are not valid with service");
     // The server may not be running yet, so this never contacts it.
     service(args[0], { host: opts.host, yes: opts.yes });
+    return;
+  }
+  if (command === "serve") {
+    if (opts.board || opts.json) throw new Error("--board and --json are not valid with serve");
+    await serve();
     return;
   }
   if (command === "backup" || command === "restore-backup") {

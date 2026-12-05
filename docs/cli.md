@@ -2,9 +2,10 @@
 
 The CLI talks to the running server's HTTP API, so it goes through the same checks as the UI.
 
-To put `topiary` on your `PATH`, run `npm link` in the Topiary checkout. `npm run topiary -- COMMAND` works too, but npm runs it from the checkout, so board commands there need `--board ID|PATH`.
+The npm package puts `topiary` on your `PATH` (`npm install -g @aglowinthefield/alice`). From a checkout, run `npm link` there. `npm run topiary -- COMMAND` works too, but npm runs it from the checkout, so board commands there need `--board ID|PATH`.
 
 ```sh
+topiary serve
 topiary add fix the flaky login test [--priority 80]
 topiary doctor
 topiary backup
@@ -35,6 +36,7 @@ topiary board [--integration local|github-pr]
 topiary pr CARD_ID [URL|off]
 ```
 
+- `serve` runs the npm package's server in that terminal on http://127.0.0.1:4317 (`TOPIARY_PORT` changes the port) and, on a terminal, opens the board in your browser. Ctrl-C stops it. If a server already answers on that port, it opens that one and exits. From the npm package, `topiary` with no command on a terminal does the same, which is what `npx @aglowinthefield/alice` runs; piped, it prints the overview as before. A checkout has no bundled server, so `serve` there says to use `npm run dev`, `npm start` or `topiary service install`, and `service install` refuses to run from the npm package.
 - `doctor` runs setup checks and prints `PASS`, `WARN` or `FAIL` for each, then a count; it exits 1 if any check fails. A tool check that fails or warns ends with `fix:` and the command or step that fixes it. Each `WARN` and `FAIL` row also links its section of [Troubleshooting](troubleshooting.md) with `help:`. The setup screen, shown while there are no boards, runs the same tool checks on the server's machine (`GET /api/doctor`); requests share one run, reused for 3 seconds after it ends. It checks Node 24.10 or newer, git and its committer identity, `pi` (1.0.4 or newer; an older Pi fails) and its model list, with links to Pi's install and provider docs when either fails, Worktrunk (optional), `gh` sign-in (a failure only on boards using GitHub pull requests), the data directory and its lock, whether the server answers, and each board's repository and integration or pickup errors. The server line comes right after the versions and says which instance you reached and whether it's local or remote. Against a non-loopback `TOPIARY_URL` it checks only the server and boards, since tools and paths are on the server's machine, and names each board `<host>:<path>`. After the checks come `INFO` rows that never pass or fail: the CLI's path, every `TOPIARY_*` variable the CLI sees (names containing `TOKEN`, `SECRET`, `KEY`, `PASSWORD`, `WEBHOOK` or `ENDPOINT` print as `set (hidden)`), and what the server reports about itself: host, active runs, agent models, telemetry and whether a webhook is set, with its format. A remote server's own environment variables stay on its machine. `--json` prints the checks, with the link as `help`.
 - `add` is quick capture: the words after it become the title of a new Ready card. It takes the same `--body`, `--priority`, `--source` and `--triage` as `create`.
 - New cards start in Ready, since a card you type, a plan task you accept and a card an agent such as Hermes files are already decided. Follow-ups, which an agent suggests at the end of a run, start in Triage, and so do cards from an API caller that names no `source` or key prefix, since nothing says who decided them. `--triage` (`"triage": true` in the API) starts any card in Triage. Plan tasks wait on the tasks they depend on, and auto pickup's concurrency, daily start and budget limits still decide when a Ready card runs.

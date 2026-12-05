@@ -8,6 +8,10 @@ A local kanban board that hands coding tasks to [Pi](https://pi.dev) agents, one
 
 You need Node 24.10, Git, and [Pi](https://docs.pi.dev/latest/quickstart) 1.0.4 or newer as `pi` on your `PATH`, with a [model provider set up](https://docs.pi.dev/latest/providers).
 
+To try it, run `npx @aglowinthefield/alice`. It starts the server in that terminal and opens the board on http://127.0.0.1:4317; Ctrl-C stops it. The npm package keeps Topiary's earlier name, Alice, and installs the `topiary` command: after `npm install -g @aglowinthefield/alice`, `topiary serve` starts the board again.
+
+To keep Topiary running in the background and updating itself, run it from a checkout instead:
+
 ```sh
 git clone https://github.com/aglowinthefield/topiary.git && cd topiary
 npm install

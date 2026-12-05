@@ -22,6 +22,7 @@ What this domain refuses. Each id is written in full as `server/I1` elsewhere. I
 ## Proposed invariants
 
 - Binding beyond loopback requires a token (card 9fa8c13b).
+- Only a Git checkout updates itself or reports a commit. The npm package (no `.git` at its root) runs no `git` against its own directory, since that would find whatever repository holds the npm cache, and `topiary service install` refuses to run from it (card 78a6d1f8).
 - The CLI never follows a redirect from its server to another host. Today it checks only the configured URL, and fetch follows redirects.
 - Secrets never reach logs, transcripts or pull request bodies (card b1082f8b).
 - Each schema migration runs once, and a failed one stops startup (card ae5e6723, PR #116). A start copies the database to `backups/` and then runs every pending migration in one transaction, so a failure leaves the database as it was and the startup error names the copy (card acfb78cf).

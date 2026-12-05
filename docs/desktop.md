@@ -13,12 +13,11 @@ The client targets macOS, Windows, and Linux. The Linux native build and smoke t
 
 The client remembers the last validated address and reconnects to it on launch. The connection window stays hidden unless there is no saved address or the server is unreachable, and it hides again once you connect. Press `Cmd/Ctrl+,` to open Settings, where **Server > Change server…** switches servers. `Cmd/Ctrl+R` reloads Topiary after a server restart. On macOS and Linux the **Topiary** menu also has **Connect to another server…** and **Open Topiary in browser**. Windows has no menu bar: the page draws the title bar and its minimize, maximize and close buttons, and closing the window quits the app. External links, popup links, and HTTP(S) downloads open in your system browser. Custom URL schemes and blob downloads are not supported.
 
-The server must serve both the API and frontend at the same origin. On the server, build the web UI and run with `TOPIARY_SERVE_UI=1`. For example, after replacing the example Tailnet address and hostname:
+The server must serve both the API and frontend at the same origin. On the server, build the web UI, which the server then serves. For example, after replacing the example Tailnet address and hostname:
 
 ```sh
 npm run build
-TOPIARY_SERVE_UI=1 \
-  TOPIARY_HOST=100.64.0.10 \
+TOPIARY_HOST=100.64.0.10 \
   TOPIARY_ALLOWED_HOSTS=topiary.example.ts.net \
   npm start
 ```
@@ -27,7 +26,7 @@ On Windows, set the variables with `setx` and start the server as [Windows](serv
 
 Topiary has no application authentication. The desktop client does not add any. Keep the server behind Tailnet access controls or another trusted boundary, not on the public internet. The first version supports direct connections, not interactive proxy login redirects, client certificates, self-signed certificates, or subpath deployments. The native health check does not share browser cookies.
 
-If the server returns 403, add the hostname to `TOPIARY_ALLOWED_HOSTS`. If the API works but the UI does not, enable `TOPIARY_SERVE_UI=1` and build the frontend. A server going offline after connection can show the webview's error page. On macOS and Linux the native connection menu remains available; on Windows, close and reopen the app to get the connection window.
+If the server returns 403, add the hostname to `TOPIARY_ALLOWED_HOSTS`. If the API works but the UI does not, build the frontend and check that `TOPIARY_SERVE_UI` isn't `0`. A server going offline after connection can show the webview's error page. On macOS and Linux the native connection menu remains available; on Windows, close and reopen the app to get the connection window.
 
 ## Run and build
 

@@ -1,8 +1,6 @@
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
 import { constants, DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
 import { backupDatabase } from "./backup.js";
+import { migrationFiles } from "./migration-files.js";
 import { nodeTooOld } from "./platform.js";
 
 /**
@@ -33,9 +31,8 @@ export function migrationOrder(files: string[]): string[] {
   return sorted;
 }
 
-const dir = join(import.meta.dirname, "migrations");
-export const migrations: Migration[] = await Promise.all(migrationOrder(readdirSync(dir)).map(async file =>
-  ({ name: file.slice(0, -3), up: (await import(pathToFileURL(join(dir, file)).href)).default })));
+export const migrations: Migration[] = await Promise.all(migrationOrder(Object.keys(migrationFiles)).map(async file =>
+  ({ name: file.slice(0, -3), up: (await migrationFiles[file]()).default })));
 
 /**
  * Runs every migration the database hasn't recorded, together in one transaction, after copying the database to

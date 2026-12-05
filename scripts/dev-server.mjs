@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { watch, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
+import { configuredPort } from "../shared/port.ts";
 
 const entry = "server/index.ts";
 const watched = ["server", "src"];
@@ -28,7 +29,7 @@ let retryAt = 0;
 
 // The supervisor owns the public port and proxies to the server on an internal one, so a page load during a
 // restart gets a static status page with timing instead of a refused connection.
-const publicPort = Number(process.env.TOPIARY_PORT ?? 4317);
+const publicPort = configuredPort();
 const innerPort = Number(process.env.TOPIARY_INNER_PORT ?? publicPort + 10000);
 const page = () => readFileSync(new URL("./restart-page.html", import.meta.url), "utf8");
 
@@ -94,7 +95,8 @@ function log(message) { console.log(`[dev-server] ${message}`); }
 function start() {
   clearTimeout(retry); retry = null;
   draining = false; ready = false; retryAt = 0; startedAt = Date.now();
-  child = spawn(process.execPath, ["--import", "tsx", entry], { stdio: ["inherit", "inherit", "inherit", "ipc"], env: { ...process.env, TOPIARY_PORT: String(innerPort) } });
+  // Vite serves the UI in dev, so the server leaves a possibly stale dist alone unless TOPIARY_SERVE_UI says otherwise.
+  child = spawn(process.execPath, ["--import", "tsx", entry], { stdio: ["inherit", "inherit", "inherit", "ipc"], env: { TOPIARY_SERVE_UI: "0", ...process.env, TOPIARY_PORT: String(innerPort) } });
   child.on("message", message => {
     if (message?.type === "listening") { ready = true; bootMs = Date.now() - startedAt; }
     if (message?.type === "draining") activeRuns = message.activeRuns;

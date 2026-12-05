@@ -1,0 +1,3 @@
+- Topiary installs from npm: `npx @aglowinthefield/alice` starts the server and opens the board on http://127.0.0.1:4317, with the UI built and the server bundled, so it needs no tsx or Vite. `topiary serve` does the same from a global install. `npm run package` builds the package and never publishes it.
+- The server serves the built UI by default. `TOPIARY_SERVE_UI=1` is no longer needed; `TOPIARY_SERVE_UI=0` turns it off, and `npm run dev` sets that.
+- The server and CLI refuse a `TOPIARY_PORT` that isn't a port number, instead of building a URL from it. A relative `TOPIARY_DATA_DIR` is now resolved from the directory the command ran in.

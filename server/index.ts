@@ -1,4 +1,5 @@
 import { dataDir as defaultDataDir } from "./data-dir.js";
+import { configuredPort } from "../shared/port.js";
 import { Webhook, legacyWebhookVariables, webhookTarget } from "./webhook.js";
 import { readyFlags } from "../src/card-lint.js";
 import { command, finishTreeKills, runScope } from "./platform.js";
@@ -62,13 +63,21 @@ logs.captureConsole();
 const doctorChecks = sharedRun(() => machineChecks(process.env, board.listBoards()));
 
 const dataDir = defaultDataDir();
+// Checked before the lock: a malformed port must not leave a lock or a half-started server behind.
+const port = configuredPort();
+// This copy of Topiary's own files. A checkout runs from its own directory (the service's WorkingDirectory, npm start),
+// and tests start a server in a fake checkout that way. The npm package starts wherever npx ran, so it reads its UI and
+// version from beside its bundle, which sits in server/ like this file, and never runs git or updates itself.
+const codeRoot = join(import.meta.dirname, "..");
+const checkout = existsSync(join(codeRoot, ".git"));
+const root = checkout ? process.cwd() : codeRoot;
 logs.persist(join(dataDir, "logs", "topiary.log"));
 mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 chmodSync(dataDir, 0o700);
 // Exclusive ownership of the local board; a lock left by a dead server is taken over.
 const lockPath = join(dataDir, "server.lock");
 const lock = acquireLock(lockPath);
-if (promoteStagedUi(process.cwd())) console.log("Serving the UI built by the last update.");
+if (promoteStagedUi(root)) console.log("Serving the UI built by the last update.");
 let board: Board;
 try { board = new Board(join(dataDir, "topiary.sqlite")); board.recoverAutoReviews(); board.fileConflictHotspots(); sweepOrphanAttachments(dataDir, board.allAttachmentKeys()); }
 catch (error) { closeSync(lock); unlinkSync(lockPath); throw error; }
@@ -83,7 +92,6 @@ setInterval(() => staged.expire(), 3_600_000).unref();
 /** Cards whose discussion reply is being written; one at a time per card. */
 const discussing = new Set<string>();
 // Worktrunk hooks run in new card worktrees when `wt` is installed. Set TOPIARY_WT_BIN="" to turn them off.
-const port = Number(process.env.TOPIARY_PORT ?? 4317);
 const bindHost = process.env.TOPIARY_HOST || "127.0.0.1";
 // The chat agent drives the board through topiary, so it needs an address this server answers on.
 const cliHost = bindHost === "0.0.0.0" || bindHost === "::" ? "127.0.0.1" : bindHost;
@@ -170,12 +178,13 @@ const autoPullRequest = new AutoPullRequest(board, card => integration.reviewFin
 // Local boards: whether each Done card's merge is on origin/main, read from the last fetch.
 const originMain = new OriginMain(board);
 const autoPickup = new AutoPickup(board, worker);
-// Only a hosted server (npm start) updates itself. Under the dev supervisor the checkout is someone's working copy.
+// Only a hosted checkout (npm start) updates itself. Under the dev supervisor the checkout is someone's working copy,
+// and the npm package updates through npm.
 // What this process is running: package.json's version plus the commit it started on (null outside a git checkout).
 const version = (() => {
   let packageVersion = "unknown", commit: string | null = null, date: string | null = null;
-  try { packageVersion = JSON.parse(readFileSync(join(process.cwd(), "package.json"), "utf8")).version ?? packageVersion; } catch { /* keep unknown */ }
-  try { [commit, date] = execFileSync("index.version.log", "git", ["-C", process.cwd(), "log", "-1", "--format=%h%x09%cI"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\t"); } catch { /* not a checkout */ }
+  try { packageVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version ?? packageVersion; } catch { /* keep unknown */ }
+  if (checkout) try { [commit, date] = execFileSync("index.version.log", "git", ["-C", root, "log", "-1", "--format=%h%x09%cI"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim().split("\t"); } catch { /* not a checkout */ }
   return { version: packageVersion, commit, date };
 })();
 // Usage telemetry is off unless TOPIARY_TELEMETRY_ENDPOINT is set and the operator turns it on in Settings. See docs/telemetry.md.
@@ -186,7 +195,7 @@ board.onRun((event, run) => {
   if (outcome) telemetry.count(outcome);
 });
 integration.onDelivered = kind => telemetry.count(kind === "merge" ? "topiary.merges" : "topiary.pull_requests.opened");
-const updates = process.send ? null : new Updates(process.cwd(), installScript(process.cwd()), () => startDrain(() => shutdown("SIGTERM")));
+const updates = process.send || !checkout ? null : new Updates(root, installScript(root), () => startDrain(() => shutdown("SIGTERM")));
 let updateTimer: NodeJS.Timeout | undefined;
 // Browser notifications through Web Push, for browsers that turned them on in Settings. See server/push.ts.
 const push = new PushNotifications(board, board.sqlite, dataDir);
@@ -255,6 +264,8 @@ function listModels(): Promise<{ models: string[]; error?: string }> {
 /** Every error response is counted here, once: a caught exception by its class name, an explicit one by its status. */
 function send(res: ServerResponse, status: number, payload: unknown, errorClass?: string) {
   if (status >= 400) telemetry.count("topiary.server.errors", { "error.type": errorClass ?? `Http${status}` });
+  // A handler that failed after starting its response can't answer again; writing headers twice would throw here.
+  if (res.headersSent) { console.warn(`${status} after the response started: ${JSON.stringify(payload)}`); res.destroy(); return; }
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   res.end(JSON.stringify(payload));
 }
@@ -820,15 +831,18 @@ const server = createServer(async (req, res) => {
     if (matched) { await runRoute(matched, req, res); return; }
     if (path.startsWith("/api/")) { send(res, 404, { error: "Not found" }); return; }
     if (req.method !== "GET") { send(res, 405, { error: "Method not allowed" }); return; }
-    // Dev runs the UI on Vite (5173); a built dist here goes stale and looks like the app. Serve it only on request.
-    if (process.env.TOPIARY_SERVE_UI !== "1") { send(res, 404, { error: "This is the Topiary API. Open the UI on http://127.0.0.1:5173, or set TOPIARY_SERVE_UI=1 to serve the built dist here." }); return; }
-    const dist = resolve("dist");
+    // Dev runs the UI on Vite (5173) and sets TOPIARY_SERVE_UI=0, since a built dist here goes stale and looks like the app.
+    if (process.env.TOPIARY_SERVE_UI === "0") { send(res, 404, { error: "This is the Topiary API. Open the UI on http://127.0.0.1:5173, or unset TOPIARY_SERVE_UI to serve the built dist here." }); return; }
+    const dist = resolve(root, "dist");
     const file = resolve(dist, `.${path === "/" ? "/index.html" : path}`);
-    const target = file.startsWith(dist + sep) && existsSync(file) ? file : join(dist, "index.html");
-    if (!existsSync(target)) { send(res, 404, { error: "Run npm run dev or npm run build" }); return; }
-    const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+    // Only a regular file; a directory such as /assets, like any client route, gets the app.
+    const target = file.startsWith(dist + sep) && statSync(file, { throwIfNoEntry: false })?.isFile() ? file : join(dist, "index.html");
+    // Read before the 200 goes out, so a failed read can still answer with an error.
+    let content: Buffer;
+    try { content = readFileSync(target); } catch { send(res, 404, { error: "Run npm run dev or npm run build" }); return; }
+    const mime: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".woff": "font/woff", ".json": "application/json" };
     res.writeHead(200, { "Content-Type": mime[extname(target)] ?? "application/octet-stream", "X-Content-Type-Options": "nosniff" });
-    res.end(readFileSync(target));
+    res.end(content);
   } catch (error) {
     if (error instanceof HttpError) {
       if (!error.issues) { send(res, error.status, { error: error.message }); return; }
