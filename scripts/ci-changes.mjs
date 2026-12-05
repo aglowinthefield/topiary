@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Decides which `test` jobs a pull request needs. `.github/workflows/ci.yml` runs it on the PR's merge commit and
-// reads `test`, `os` and `windows_tree` from its output. Pushes to main skip it and run the full matrix.
+// reads `test` and `os` from its output. Pushes to main skip it and run the full matrix.
 //
 //   node scripts/ci-changes.mjs            compares HEAD with its first parent (the base branch)
 //   node scripts/ci-changes.mjs a.md b.ts  classifies the given paths
@@ -16,9 +16,16 @@ const testedDocs = ["docs/troubleshooting.md"];
 // These server modules spawn child processes or handle worktrees; a test file or test helper named after one
 // (`chat.test.ts`, `chat-images.test.ts`, `github-pr-fixture.ts`) counts with it.
 const processModules = [
-  "platform", "auto-review", "board", "chat", "discuss", "github", "index", "integration", "lock", "origin-main",
-  "origin", "pr-draft", "shared-cache-env",
+  "platform", "auto-review", "board", "catch-up", "chat", "discuss", "github", "index", "integration", "lock",
+  "origin-main", "origin", "pi-shim", "pr-draft", "shared-cache-env",
   "turbo-summary", "updates", "worker",
+];
+const processCode = [
+  new RegExp(`^server/(${processModules.join("|")})\\.(ts|mjs)$`),
+  new RegExp(`^tests/(${processModules.join("|")})(-[\\w-]+)?(\\.test)?\\.ts$`),
+  /^tests\/setup\.ts$/,
+  /^\.github\/workflows\/ci\.yml$/,
+  /^scripts\/ci-changes\.mjs$/,
 ];
 // Tests that launch Playwright without the `-ui.test.ts` suffix (grep -l playwright tests/*.ts).
 const browserTests = [
@@ -26,8 +33,7 @@ const browserTests = [
   "review-notification", "theme",
 ];
 const macosSensitive = [
-  new RegExp(`^server/(${processModules.join("|")})\\.ts$`),
-  new RegExp(`^tests/(${processModules.join("|")})(-[\\w-]+)?(\\.test)?\\.ts$`),
+  ...processCode,
   new RegExp(`^tests/(${browserTests.join("|")})\\.test\\.ts$`),
   /^src\//,
   /^shared\//,
@@ -35,25 +41,20 @@ const macosSensitive = [
   /^index\.html$/,
   /^vite\.config\.ts$/,
   /^tests\/[\w-]+-ui\.test\.ts$/,
-  /^tests\/setup\.ts$/,
   /^desktop\//,
   /^src-tauri\//,
-  /^\.github\/workflows\/ci\.yml$/,
-  /^scripts\/ci-changes\.mjs$/,
 ];
 
-// Code behind Stop and the run timeout ending a run's whole process tree, which Windows does with a job object.
-// Changes here run the focused process-tree tests on Windows, where they must pass, apart from the full Windows suite.
-const windowsTreePaths = [
-  /^server\/(platform|worker)\.ts$/,
-  /^tests\/(platform|kill-tree-callers)\.test\.ts$/,
-  /^tests\/setup\.ts$/,
-  /^\.github\/workflows\/ci\.yml$/,
-  /^scripts\/ci-changes\.mjs$/,
-];
+// Code that starts processes behaves differently on Windows too: child startup, job objects, Git's shell paths and
+// short path names. The full Windows suite runs for it, as it does on main, since a pull request that skipped it broke
+// main's Windows suite for two days. The process-tree and fresh-base tests count too.
+const windowsSensitive = [...processCode, /^tests\/(kill-tree-callers|fresh-base)\.test\.ts$/];
+// UI tests and their fixtures (`chat-ui.test.ts`, `chat-ui-fixture.ts`) drive the browser, not processes.
+const uiTests = /^tests\/[\w-]+-ui(-[\w-]+)?(\.test)?\.ts$/;
 
 const linux = "ubuntu-latest";
 const macos = "macos-latest";
+const windows = "windows-latest";
 
 /**
  * The paths HEAD changed against its first parent. Without rename detection a moved file lists its old path too, so
@@ -66,30 +67,11 @@ export function changedFiles(cwd = process.cwd()) {
 /** Whether `test` runs for these changed paths, and on which runners. */
 export function plan(files) {
   // No diff to go on means we can't tell what changed, so test everywhere.
-  if (!files.length) return { test: true, os: [linux, macos] };
+  if (!files.length) return { test: true, os: [linux, macos, windows] };
   if (files.every((file) => docsOnly.some((pattern) => pattern.test(file)) && !testedDocs.includes(file))) return { test: false, os: [] };
-  const needsMacos = files.some((file) => macosSensitive.some((pattern) => pattern.test(file)));
-  return { test: true, os: needsMacos ? [linux, macos] : [linux] };
-}
-
-/** Whether these changed paths need the process-tree tests on Windows. An empty diff counts, as in `plan`. */
-export function windowsTree(files) {
-  return !files.length || files.some((file) => windowsTreePaths.some((pattern) => pattern.test(file)));
-}
-
-// Bringing an attempt up to date starts Git and fake-Pi processes. Run its integration tests on Windows when this
-// boundary changes; a fast Linux/macOS pass cannot expose child-process startup time or Git's Windows shell paths.
-const windowsBasePaths = [
-  /^server\/(auto-review|catch-up|integration|origin-main|platform|worker)\.ts$/,
-  /^tests\/(fresh-base|github-pr|github-pr-sync)(\.test)?\.ts$/,
-  /^tests\/(github-pr-fixture|setup)\.ts$/,
-  /^\.github\/workflows\/ci\.yml$/,
-  /^scripts\/ci-changes\.mjs$/,
-];
-
-/** Whether these changed paths need the fresh-base integration tests on Windows. An empty diff counts, as in `plan`. */
-export function windowsBase(files) {
-  return !files.length || files.some((file) => windowsBasePaths.some((pattern) => pattern.test(file)));
+  const needs = (patterns, paths = files) => paths.some((file) => patterns.some((pattern) => pattern.test(file)));
+  const windowsNeeded = needs(windowsSensitive, files.filter((file) => !uiTests.test(file)));
+  return { test: true, os: [linux, ...(needs(macosSensitive) ? [macos] : []), ...(windowsNeeded ? [windows] : [])] };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -99,6 +81,4 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   console.error(`${files.length} changed file(s): ${result.test ? `test on ${result.os.join(", ")}` : "no tests needed"}`);
   console.log(`test=${result.test}`);
   console.log(`os=${JSON.stringify(result.os)}`);
-  console.log(`windows_tree=${windowsTree(files)}`);
-  console.log(`windows_base=${windowsBase(files)}`);
 }

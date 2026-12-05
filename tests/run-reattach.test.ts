@@ -2,10 +2,10 @@ import { generateKeyPairSync } from "node:crypto";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Board } from "../server/board.js";
 import { Worker } from "../server/worker.js";
 import { detectRunScope, processStartTime, type RunScope } from "../server/platform.js";
@@ -76,9 +76,9 @@ const wait = name => new Promise(resolve => { const timer = setInterval(() => { 
  * A board, a repository and a fake Pi running `body` (after `fakeHeader`), with workers that play successive servers
  * on one data directory.
  */
-function fixture(body: string, data = "data") {
+function fixture(body: string, data = "data", repoName = "repo") {
   const dir = mkdtempSync(join(tmpdir(), "topiary-reattach-"));
-  const repo = join(dir, "repo"), gates = join(dir, "gates"), fakePi = join(dir, "pi-fake"), script = join(dir, "pi-fake.cjs");
+  const repo = join(dir, repoName), gates = join(dir, "gates"), fakePi = join(dir, "pi-fake"), script = join(dir, "pi-fake.cjs");
   gitRepo(repo); mkdirSync(gates);
   writeFileSync(script, `${fakeHeader(gates)}(async () => {\n${body}\n})();\n`);
   writeFileSync(fakePi, `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`);
@@ -170,10 +170,12 @@ async function withServer(check: (f: {
       const boardId = (await request("/boards", "POST", { repo })).data.id;
       const cardId = (await request(`/boards/${boardId}/cards`, "POST", { title: "Long run", body: "" })).data.id;
       assert.equal((await request(`/boards/${boardId}/cards/${cardId}/status`, "POST", { status: "ready" })).status, 200);
-      assert.equal((await request(`/boards/${boardId}/cards/${cardId}/start`, "POST")).status, 202);
-      const run = async () => (await request(`/boards/${boardId}/cards/${cardId}/runs`)).data[0];
+      const started = await request(`/boards/${boardId}/cards/${cardId}/start`, "POST");
+      assert.equal(started.status, 202);
+      const runId: string = started.data.id;
+      const run = async () => (await request(`/boards/${boardId}/cards/${cardId}/runs`)).data.find((item: { id: string }) => item.id === runId);
       const card = async () => (await request(`/boards/${boardId}/cards`)).data.find((item: { id: string }) => item.id === cardId);
-      return { cardId, runId: (await run()).id, run, card };
+      return { cardId, runId, run, card };
     };
     await check({ launch, savedWebhook: async () => (await request("/settings")).data.webhookUrl, settings: async url => (await request("/settings", "PATCH", { webhookUrl: url })).status, stopServer, startRun, gate, runDir: runId => join(dataDir, "runs", runId), dataDir });
   } finally {
@@ -246,7 +248,9 @@ test("a run whose shim died while the server was down ends only once its Pi is e
     await until(() => !alive(shimPid), "the shim to die");
     assert.ok(alive(piPid), "Pi outlives its shim");
     await launch();
-    const interrupted = await until(async () => { const item = await run(); return item.status !== "running" && item; }, "the run to end");
+    await until(async () => (await card()).attempts === 2, "the interrupted attempt's retry to start");
+    const interrupted = await run();
+    assert.equal(interrupted.id, runId, "check the interrupted run, not its running retry");
     assert.equal(processStartTime(piPid), null, "Pi was ended before the run counted as over");
     assert.equal(interrupted.status, "interrupted");
     assert.equal(interrupted.error, "Server restarted while this run was active");
@@ -290,6 +294,47 @@ for (const exitRecord of [true, false]) test(`a reattached run whose shim's star
     const finished = await f.finished(run.id);
     assert.equal(finished.status, exitRecord ? "review" : "interrupted", finished.error ?? "");
   } finally { f.cleanup(); }
+});
+
+test("a run whose data and repository paths hold spaces gets its run directory as one shim argument, and outlives a restart", { skip }, async () => {
+  const f = fixture(`emit({ type: "agent_start" }); say("one\\n"); await wait("go"); settle("Done.");`, "data dir", "repo dir");
+  try {
+    const first = f.worker(), run = f.start(first);
+    await f.shim(run.id);
+    const shim = f.board.getRun(run.id)!.pid!;
+    if (process.platform === "linux") assert.deepEqual(readFileSync(`/proc/${shim}/cmdline`, "utf8").split("\0").slice(1, 3), [join(import.meta.dirname, "..", "server", "pi-shim.mjs"), f.runDir(run.id)]);
+    await until(() => f.board.getRun(run.id)!.output.includes("one"), "Pi's first line");
+    await first.shutdown("server received SIGTERM", true);
+    assert.ok(alive(shim), "the run's shim outlives the server");
+    f.worker().reattach();
+    f.gate("go");
+    const finished = await f.finished(run.id);
+    assert.equal(finished.status, "review", finished.error ?? "");
+    assert.equal(finished.report, "Done.");
+    assert.equal(count(finished.output, "one\n"), 1, finished.output);
+  } finally { f.cleanup(); }
+});
+
+test("a relative data directory with a space and a relative pi are taken from where the server started, and the shim gets one absolute run directory", { skip }, async () => {
+  await withServer(async ({ launch, stopServer, startRun, gate, dataDir }) => {
+    // Started in a directory of its own, so the relative settings resolve there and not in this checkout. Pi then runs
+    // in the card's worktree, where `./pi-fake` would not exist.
+    const home = dirname(dataDir), relative = { TOPIARY_DATA_DIR: "data dir", TOPIARY_PI_BIN: "./pi-fake" };
+    const first = await launch(relative, home);
+    const { runId, run } = await startRun();
+    await until(async () => lines((await run()).output).length === 5, "lines 1 to 5");
+    // The server resolves the setting from its working directory, which is a real path.
+    const runDir = join(realpathSync(home), "data dir", "runs", runId), shim = (await run()).pid;
+    assert.ok(existsSync(join(runDir, "events.jsonl")), "the run's log is under the server's starting directory");
+    if (process.platform === "linux") assert.deepEqual(readFileSync(`/proc/${shim}/cmdline`, "utf8").split("\0").slice(1, 3), [join(import.meta.dirname, "..", "server", "pi-shim.mjs"), runDir]);
+    await stopServer(first);
+    gate("go");
+    await launch(relative, home);
+    gate("go2");
+    const finished = await until(async () => { const item = await run(); return item.status !== "running" && item; }, "the run to finish");
+    assert.equal(finished.status, "review", finished.error ?? "");
+    assert.deepEqual(lines(finished.output), range(10));
+  });
 });
 
 test("with no server running, the shim sends the wrap-up and stops the run at its deadline, and the next server fails it as timed out", { skip }, async () => {
@@ -413,6 +458,27 @@ test("a held transcript tail that a Topiary notice flushed is not written again 
   } finally { mock.timers.reset(); f.cleanup(); }
 });
 
+test("a held transcript tail over 10,000 characters is kept whole through a restart", { skip }, async () => {
+  // A long secret (a private key, say) the shim doesn't know: the board holds back all of its first 11,000 characters.
+  const secret = "long-secret-" + "0123456789abcdef".repeat(750), start = secret.slice(0, 11_000);
+  const f = fixture(`emit({ type: "agent_start" }); await wait("go"); say("before " + ${JSON.stringify(start)}); await wait("go2"); say(" after\\n"); settle("Done.");`);
+  try {
+    const first = f.worker(), run = f.start(first);
+    await f.shim(run.id);
+    addSecret(secret);
+    f.gate("go");
+    await until(() => f.board.getRun(run.id)!.output.includes("before "), "the text before the held tail");
+    assert.equal(f.board.getRun(run.id)!.heldOutput, start.length, "the whole start is held back");
+    await first.shutdown("server received SIGTERM", true);
+    f.worker().reattach();
+    f.gate("go2");
+    const finished = await f.finished(run.id);
+    assert.equal(finished.status, "review", finished.error ?? "");
+    assert.ok(finished.output.includes(`before ${start} after\n`), "the held text is in the transcript once, whole");
+    assert.equal(count(finished.output, start), 1);
+  } finally { f.cleanup(); }
+});
+
 test("a run's log and replay keep out a token the restarted server no longer knows", { skip }, async () => {
   const token = "rotated-token-5f1c8a9e2b7d4c6a", half = token.slice(0, token.length / 2);
   // The token reaches Pi through its environment and comes back in split text, a tool call, the report and stderr.
@@ -489,8 +555,8 @@ const testScope = () => {
   return detectRunScope({ INVOCATION_ID: "x" }, () => `0::/user.slice/user-${uid}.slice/user@${uid}.service/topiary.slice/topiary-test.slice/topiary.service\n`, args => systemdRun(args.slice(4)));
 };
 
-test("under systemd a run's shim gets its own scope, with a literal dollar in the data path, and only then outlives a restart", { skip: noSystemd }, async () => {
-  const f = fixture(`emit({ type: "agent_start" }); await wait("go"); say("done\\n"); settle("Done.");`, "data$HOME");
+test("under systemd a run's shim gets its own scope, with a literal dollar and a space in the data path, and only then outlives a restart", { skip: noSystemd }, async () => {
+  const f = fixture(`emit({ type: "agent_start" }); await wait("go"); say("done\\n"); settle("Done.");`, "data $HOME", "repo dir");
   try {
     const scope = testScope();
     assert.equal(scope.slice, "topiary-test.slice");

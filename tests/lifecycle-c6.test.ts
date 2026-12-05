@@ -387,22 +387,22 @@ test("after Done: a published run that keeps the reviewer's handoff is the perso
   try {
     f.board.setIntegration(f.repoBoard.id, "local");
     const integration = new Integration(f.board, f.data);
-    const approve = (cardId: string) => {
+    const approve = async (cardId: string) => {
       const card = f.board.getCard(cardId)!;
-      assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+      assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
     };
     // The agent reviewer was out of send-backs and handed its findings to a person, who approved the run anyway.
     f.board.setAutoReview(f.repoBoard.id, true);
     const { card: handed, run } = await reviewed(f, "Handed off", t.signal);
     f.board.beginAutoReview(handed.id, run.id);
-    f.board.finishAutoReview(run.id, "needs_human", "Out of send-backs", "", [{ path: "feature.txt", comment: "Cover the empty case" }],
+    f.board.finishAutoReview(run.id, "needs_human", "Out of send-backs", "", [{ severity: "major", category: "testing", title: "Empty case untested", why: "Nothing covers it.", fix: "Cover the empty case", path: "feature.txt" }],
       "The agent reviewer asked for changes, and the card is out of send-backs.");
     f.board.setAutoReview(f.repoBoard.id, false);
-    approve(handed.id);
+    await approve(handed.id);
     // Linked to a pull request someone else owns while in Review, then approved locally. Its work builds on the first merge.
     const { card: linked } = await reviewed(f, "Linked", t.signal);
     f.board.setPullRequestOverride(linked.id, "https://github.com/acme/widgets/pull/55");
-    approve(linked.id);
+    await approve(linked.id);
     f.board.setIntegration(f.repoBoard.id, "github-pr");
 
     const calls = f.calls().length;
@@ -426,7 +426,7 @@ test("after Done: a local merge reopened, run again to Review and closed publish
     f.board.setIntegration(f.repoBoard.id, "local");
     const integration = new Integration(f.board, f.data);
     const { card, run: approved } = await reviewed(f, "Reopened after merging", t.signal);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
     const candidate = git(join(f.data, "worktrees", card.id), "rev-parse", "HEAD");
 
     // L71: integrated, so Ready. The merged approval stays, and a newer attempt reaches Review before the card is closed.

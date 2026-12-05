@@ -101,7 +101,7 @@ export function reducePiEvent(previous: PiStreamState, input: unknown, { now, wo
       // A repeated id replaces the earlier call in place, as a Map keyed by id would.
       const index = state.tools.findIndex(item => item.id === tool.id);
       if (index >= 0) state.tools[index] = tool; else state.tools.push(tool);
-      effects.push({ type: "live", activity: { tool: name, turn: state.turn || 1, since: new Date(now).toISOString() } });
+      effects.push({ type: "live", activity: { tool: name, detail: tool.detail, turn: state.turn || 1, since: new Date(now).toISOString() } });
       effects.push({ type: "toolStarted", name, args: event.args });
     }
     if (event.type === "tool_execution_end" && typeof event.toolCallId === "string") {

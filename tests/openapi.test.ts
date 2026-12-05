@@ -222,11 +222,6 @@ const bodies: Partial<Record<Key, Examples>> = {
     valid: [{ cardIds: [] }, { cardIds: ["c1"] }],
     invalid: [{}, { cardIds: "c1" }, { cardIds: ids(5001) }],
   },
-  "POST /api/boards/:board/conflict-hotspots/dismiss": {
-    // Zod's limits count code points, as JSON Schema's maxLength does.
-    valid: [{ file: "src/a.ts" }, { file: emoji.repeat(4096) }],
-    invalid: [{}, { file: "" }, { file: "a".repeat(4097) }, { file: emoji.repeat(4097) }],
-  },
   "POST /api/boards/:board/resolve-create": {
     valid: [{ idempotencyKey: "k1" }],
     invalid: [{}, { idempotencyKey: null }, { idempotencyKey: "" }, { idempotencyKey: "   " }, { idempotencyKey: "k".repeat(201) }],

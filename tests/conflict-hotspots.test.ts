@@ -44,18 +44,3 @@ test("only conflicts within the window count", () => withBoard((board, dir) => {
   assert.deepEqual(board.conflictHotspots(later(conflictHotspotDays + 1)), {});
   assert.deepEqual(board.conflictHotspots(later(-1)), {}, "conflicts after `at` are not counted");
 }));
-
-test("dismissing a hotspot hides it until the file conflicts again", () => withBoard((board, dir) => {
-  const [a, b, c] = ["A", "B", "C"].map(title => board.createCard({ title, body: "", repo: dir }));
-  for (const card of [a, b, c]) board.recordMergeFailure(card.id, ["allowlist.txt", "docs/agent-map/api.md"], "conflict");
-  board.dismissConflictHotspot(dir, "allowlist.txt");
-  assert.deepEqual(board.conflictHotspots()[dir].map(item => item.file), ["docs/agent-map/api.md"], "only the dismissed file is hidden");
-
-  board.recordMergeFailure(a.id, ["docs/agent-map/api.md"], "conflict");
-  assert.equal(board.conflictHotspots()[dir].some(item => item.file === "allowlist.txt"), false, "another file's conflict does not bring it back");
-
-  board.recordMergeFailure(b.id, ["allowlist.txt"], "conflict");
-  assert.equal(board.conflictHotspots()[dir].some(item => item.file === "allowlist.txt"), true, "a new conflict on the file shows it again");
-
-  assert.throws(() => board.dismissConflictHotspot(dir, "never-conflicted.txt"), /No conflicts recorded/);
-}));

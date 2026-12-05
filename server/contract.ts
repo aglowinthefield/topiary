@@ -80,9 +80,11 @@ import {
   reviewDiff,
   reviewFingerprint,
   runningItem,
+  runningView,
   serverStatus,
   settings,
   stagedUpload,
+  taskState,
   updateState,
 } from "../shared/api.js";
 
@@ -217,6 +219,7 @@ export const api = {
   "POST /api/boards": { body: repoPath, responses: { 201: repoBoard } },
   "GET /api/cards": { responses: { 200: z.array(card) } },
   "GET /api/running": { responses: { 200: z.array(runningItem) } },
+  "GET /api/running/view": { responses: { 200: runningView } },
   "GET /api/stats": {
     query: {
       days: z
@@ -275,15 +278,6 @@ export const api = {
   },
   "GET /api/boards/:board/conflicts": {
     responses: { 200: z.array(mergeFailure) },
-  },
-  "POST /api/boards/:board/conflict-hotspots/dismiss": {
-    body: z.object({
-      file: z
-        .string(rule("file must name the conflicting file"))
-        .min(1, rule("file must name the conflicting file"))
-        .max(4096, rule("file must name the conflicting file")),
-    }),
-    responses: { 200: ok },
   },
   "POST /api/boards/:board/resolve-create": {
     body: resolveCreate,
@@ -405,7 +399,18 @@ export const api = {
     },
     responses: { 200: { media: ["text/event-stream"], events: chatEvent } },
   },
-  "GET /api/boards/:board/cards": { responses: { 200: z.array(card) } },
+  // With ?key, the one card that key created, as a contract TaskState (docs/contract/), or 404 when no card has it.
+  "GET /api/boards/:board/cards": {
+    query: {
+      key: z
+        .string()
+        .optional()
+        .describe(
+          "The idempotency key a card was created with. Answers that card's TaskState instead of the list, or 404 when no card on this board has the key.",
+        ),
+    },
+    responses: { 200: z.union([z.array(card), taskState]) },
+  },
   // 200 when the idempotency key already made a card on this board, which comes back unchanged.
   "POST /api/boards/:board/cards": {
     body: newCard,

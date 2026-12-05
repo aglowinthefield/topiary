@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Board } from "../server/board.js";
@@ -40,16 +40,28 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 
  * A fake Pi written in JavaScript, so it runs on every platform: an npm-style `.cmd` shim on Windows, which Topiary
  * runs under node (server/platform.ts), and a shell wrapper elsewhere. `body` runs with these helpers: `until(file)`
  * waits for a gate file, `emit(...events)` prints Pi's JSON events and `settled` is the event that ends a clean run.
+ * Pi runs in its own process group, so a test process killed before its cleanup (a timeout, Ctrl-C) never opens the
+ * gate: `until` gives up and exits once the gate's directory is removed or Pi's parent has gone (its ppid changes).
+ * Every fake records its pid in `dir`, and one that starts after `endFakes` closed `dir` exits at once.
  */
-function fakePi(dir: string, name: string, body: string) {
-  const script = join(dir, `${name}.mjs`), bin = join(dir, name);
+function fakePi(dir: string, body: string) {
+  const script = fakeScript(dir), bin = join(dir, "pi-fake");
   writeFileSync(script, `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
-const until = async file => { while (!existsSync(file)) await new Promise(resolve => setTimeout(resolve, 20)); };
+import { dirname } from "node:path";
+appendFileSync(${JSON.stringify(join(dir, "fakes"))}, process.pid + "\\n");
+if (existsSync(${JSON.stringify(join(dir, "closed"))})) process.exit(1);
+const parent = process.ppid;
+const until = async file => {
+  while (!existsSync(file)) {
+    if (process.ppid !== parent || !existsSync(dirname(file))) process.exit(1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+};
 const emit = (...events) => { for (const event of events) process.stdout.write(JSON.stringify(event) + "\\n"); };
 const settled = { type: "agent_settled", aborted: false };
 ${body}
 `);
-  if (process.platform === "win32") writeFileSync(`${bin}.cmd`, `@"%~dp0\\${name}.mjs" %*\r\n`);
+  if (process.platform === "win32") writeFileSync(`${bin}.cmd`, `@"%~dp0\\pi-fake.mjs" %*\r\n`);
   else { writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`); chmodSync(bin, 0o755); }
   return bin;
 }
@@ -57,6 +69,76 @@ ${body}
 const workBody = `appendFileSync("feature.txt", "feature\\n"); emit(settled);`;
 /** Whether a process is still running. */
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** The pids in `file`, one per line; none before it exists. */
+const pidLines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "").split("\n").filter(Boolean).map(Number);
+
+/** The script every fake Pi in `dir` runs. */
+const fakeScript = (dir: string) => join(dir, "pi-fake.mjs");
+
+/**
+ * What became of recorded fake `pid`. "gone" is a confirmed exit, or a pid now held by a process whose full arguments
+ * don't name `script` (pid reuse). A check that fails gives its reason instead of a guess.
+ */
+function fakeState(script: string, pid: number): "running" | "gone" | `unknown: ${string}` {
+  try { process.kill(pid, 0); } catch (error) {
+    const { code, message } = error as NodeJS.ErrnoException;
+    // EPERM: a process this user may not signal, so never one of this test's fakes.
+    return code === "ESRCH" || code === "EPERM" ? "gone" : `unknown: probing it failed: ${message}`;
+  }
+  try {
+    // Untruncated: without -ww, ps cuts each line to COLUMNS characters, which can drop the script path.
+    const args = process.platform === "win32"
+      ? execFileSync("powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8" })
+      : execFileSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], { encoding: "utf8" });
+    return args.includes(script) ? "running" : "gone";
+  } catch (error) {
+    // ps exits 1 with no output once no process has the pid.
+    const { status, stdout, message } = error as { status?: number; stdout?: string; message: string };
+    return status === 1 && !stdout?.trim() ? "gone" : `unknown: reading its arguments failed: ${message}`;
+  }
+}
+
+/**
+ * Ends a fixture whose fake Pis run from `dir`. It closes `dir` so no fake registers from then on, runs `stop` (which
+ * opens the gates and stops whatever starts fakes), and gives every recorded fake `graceMs` to exit. A fake still
+ * running this fixture's script then gets SIGKILL. `dir` is removed only once every recorded fake is confirmed gone,
+ * and the fixture fails when stopping failed or any fake had to be killed, could not be signalled, or is not confirmed gone.
+ */
+async function endFakes(dir: string, stop: () => Promise<void>, graceMs = 5_000) {
+  const script = fakeScript(dir), problems: string[] = [];
+  writeFileSync(join(dir, "closed"), "");
+  // A failed stop still reaches the checks below, since it may be what left a fake running.
+  await stop().catch((error: Error) => { problems.push(`stopping the fixture failed: ${error.message}`); });
+  // A fake that records its pid after this read sees `closed` and exits, so this list is final.
+  const recorded = pidLines(join(dir, "fakes"));
+  await waitFor(() => !recorded.some(alive), graceMs).catch(() => {});
+  const killed: number[] = [];
+  for (const pid of recorded) {
+    // Checked right before the signal, so a pid another process took since is left alone.
+    if (fakeState(script, pid) !== "running") continue;
+    killed.push(pid);
+    try { process.kill(pid, "SIGKILL"); } catch (error) {
+      const { code, message } = error as NodeJS.ErrnoException;
+      if (code !== "ESRCH") problems.push(`SIGKILL to fake Pi ${pid} failed: ${message}`);
+    }
+  }
+  if (killed.length) problems.push(`fake Pi ${killed.join(", ")} outlived the test and got SIGKILL`);
+  await waitFor(() => !killed.some(alive), 5_000).catch(() => {});
+  const unconfirmed = recorded.map(pid => ({ pid, state: fakeState(script, pid) })).filter(({ state }) => state !== "gone");
+  for (const { pid, state } of unconfirmed) problems.push(`fake Pi ${pid} is ${state === "running" ? "still running" : state}`);
+  if (unconfirmed.length) problems.push(`${dir} is kept, since not every fake is confirmed gone`);
+  else rmSync(dir, { recursive: true, force: true });
+  if (problems.length) assert.fail(`Fake Pi processes outlived their fixture:\n${problems.join("\n")}`);
+}
+
+/** Runs `body`, then `cleanup` even when `body` failed, and fails with every error either raised so neither hides the other. */
+async function withCleanup(body: () => Promise<void>, cleanup: () => Promise<void>) {
+  const errors: unknown[] = [];
+  await body().catch(error => { errors.push(error); });
+  await cleanup().catch(error => { errors.push(error); });
+  if (errors.length > 1) throw new AggregateError(errors, "The test and its cleanup both failed");
+  if (errors.length) throw errors[0];
+}
 
 /** A repository with one commit on main, pushed to a local bare origin. */
 function gitRepo(dir: string, files: Record<string, string>) {
@@ -90,6 +172,26 @@ async function reviewCard(home: string, repo: string, pi: string, setUp: (board:
   } finally { board.close(); }
 }
 
+test("teardown kills a stuck fake Pi, found by its full arguments however narrow COLUMNS is, and reports it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-metrics-stuck-"));
+  // Ignores its gate and SIGTERM, so only SIGKILL ends it.
+  fakePi(dir, `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`);
+  const stuck = spawn(process.execPath, [fakeScript(dir)], { stdio: "ignore" }), columns = process.env.COLUMNS;
+  // A narrow terminal: ps without -ww would cut the script path off its arguments and miss the fake.
+  process.env.COLUMNS = "20";
+  try {
+    await waitFor(() => pidLines(join(dir, "fakes")).includes(stuck.pid!));
+    // No grace period, since this fake never exits by itself.
+    await assert.rejects(endFakes(dir, async () => {}, 0), new RegExp(`fake Pi ${stuck.pid} outlived the test and got SIGKILL`));
+    assert.equal(alive(stuck.pid!), false);
+    assert.equal(existsSync(dir), false);
+  } finally {
+    if (columns === undefined) delete process.env.COLUMNS; else process.env.COLUMNS = columns;
+    stuck.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a title is cut to 80 code points, keeping an emoji at the limit whole", () => {
   const title = `${"a".repeat(79)}🐈 and the rest is left out`;
   const text = renderMetrics({ runs: [], reviews: [], cards: [], closes: [] }, live({ work: [going({ title })] }), "1", blockingStats());
@@ -101,9 +203,9 @@ test("a run going now has one Running now series, gone once the run finishes", a
   const gate = join(dir, "gate");
   const repo = gitRepo(dir, { "README.md": "fixture\n" });
   // Pi stays running until the test opens the gate, then settles cleanly.
-  const pi = fakePi(dir, "pi-fake", `await until(${JSON.stringify(gate)}); emit({ type: "turn_start" }, { type: "turn_end", message: { stopReason: "stop" } }, settled);`);
+  const pi = fakePi(dir, `await until(${JSON.stringify(gate)}); emit({ type: "turn_start" }, { type: "turn_end", message: { stopReason: "stop" } }, settled);`);
   const board = new Board(join(dir, "board.sqlite")), worker = new Worker(board, join(dir, "data"), pi);
-  try {
+  await withCleanup(async () => {
     const title = "Show what Topiary is running in Grafana's Running now table, one row per run, review and draft";
     const card = board.createCard({ title, body: "", repo });
     board.setStatus(card.id, "ready");
@@ -115,20 +217,21 @@ test("a run going now has one Running now series, gone once the run finishes", a
     await waitFor(() => worker.activeCount === 0);
     assert.equal(board.getRun(run.id)?.status, "review", board.getRun(run.id)?.error ?? "");
     assert.deepEqual(series(), []);
-  } finally {
+  }, () => endFakes(dir, async () => {
     // Let Pi exit before its directory goes, even when an assertion failed.
     writeFileSync(gate, "");
     await worker.shutdown();
     board.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  }));
 });
 
 /** Starts Topiary's server with its data in `home`. */
 async function metricsServer(home: string, env: Record<string, string>) {
   const { child, url: origin } = await startServer({ HOME: home, TOPIARY_DATA_DIR: join(home, "data"), ...env });
   const url = (path: string) => `${origin}${path}`;
-  const stop = () => new Promise<void>(resolve => { if (child.exitCode !== null) return resolve(); child.once("close", () => resolve()); child.kill("SIGTERM"); });
+  // Tracked from the start: a server that a signal already ended has a null exitCode and may have closed already.
+  const exited = new Promise<void>(resolve => { if (child.exitCode !== null || child.signalCode !== null) resolve(); else child.once("exit", () => resolve()); });
+  const stop = () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); return exited; };
   return { url, stop, metrics: async () => (await fetch(url("/metrics"))).text() };
 }
 
@@ -146,10 +249,9 @@ async function withDrafting(name: string, slowStop: boolean, body: (drafting: Dr
   const reply = { type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ title: "Add the feature file", body: "Summary\n\nAdds feature.txt." }) }] } };
   // The SIGTERM handler is in place before the pid is recorded, so a recorded drafter always shows it.
   const onStop = slowStop ? `process.on("SIGTERM", async () => { appendFileSync(${JSON.stringify(stopped)}, process.pid + "\\n"); await until(${JSON.stringify(releaseFile)}); process.exit(0); });` : "";
-  const pi = fakePi(home, "pi-fake", `if (process.argv.includes("--no-tools")) { ${onStop} appendFileSync(${JSON.stringify(drafters)}, process.pid + "\\n"); await until(${JSON.stringify(gate)}); emit(${JSON.stringify(reply)}, settled); } else { ${workBody} }`);
-  const lines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "").split("\n").filter(Boolean).map(Number);
+  const pi = fakePi(home, `if (process.argv.includes("--no-tools")) { ${onStop} appendFileSync(${JSON.stringify(drafters)}, process.pid + "\\n"); await until(${JSON.stringify(gate)}); emit(${JSON.stringify(reply)}, settled); } else { ${workBody} }`);
   let server: Drafting["server"] | undefined;
-  try {
+  await withCleanup(async () => {
     const { boardId, cardId } = await reviewCard(home, repo, pi, (board, id) => {
       // Manual approval: new boards start with auto-review on.
       board.setAutoReview(id, false); board.setRemoteUrl(id, "https://github.com/acme/widgets"); board.setIntegration(id, "github-pr");
@@ -158,14 +260,13 @@ async function withDrafting(name: string, slowStop: boolean, body: (drafting: Dr
     // A slow-stopping drafter must outlast the SIGKILL that follows SIGTERM, however slow the machine.
     server = await metricsServer(home, { TOPIARY_METRICS: "1", TOPIARY_PI_BIN: pi, ...(slowStop && { TOPIARY_KILL_AFTER_MS: "60000" }) });
     await body({ server, boardId, cardId, startedAfter, labels: `repo="${repoLabel(repo)}",card="${cardId}",title="Add the feature file",kind="pr_draft"`,
-      pids: () => lines(drafters), stops: () => lines(stopped), release: () => writeFileSync(releaseFile, "") });
-  } finally {
+      pids: () => pidLines(drafters), stops: () => pidLines(stopped), release: () => writeFileSync(releaseFile, "") });
+  }, () => endFakes(home, async () => {
     // Let every drafter exit before the server stops, so nothing still runs in the directory being removed.
     writeFileSync(releaseFile, "");
     writeFileSync(gate, "");
     await server?.stop();
-    rmSync(home, { recursive: true, force: true });
-  }
+  }));
 }
 /** Starts the card's next attempt; it finishes at once and reaches Review. */
 async function startAttempt({ server, boardId, cardId }: Drafting) {
@@ -220,9 +321,9 @@ test("/metrics lists an agent review while it runs, and drops it once the review
   const gate = join(home, "gate");
   const repo = gitRepo(home, { "README.md": "fixture\n" });
   // The reviewer (a --print call) waits for the gate and gives no verdict, so the review settles as needing a person.
-  const pi = fakePi(home, "pi-fake", `if (process.argv.includes("--print")) { await until(${JSON.stringify(gate)}); emit(settled); } else { ${workBody} }`);
+  const pi = fakePi(home, `if (process.argv.includes("--print")) { await until(${JSON.stringify(gate)}); emit(settled); } else { ${workBody} }`);
   let server: Awaited<ReturnType<typeof metricsServer>> | undefined;
-  try {
+  await withCleanup(async () => {
     const { cardId } = await reviewCard(home, repo, pi, (board, id) => board.setAutoReview(id, true));
     const startedAfter = Date.now() / 1000;
     server = await metricsServer(home, { TOPIARY_METRICS: "1", TOPIARY_PI_BIN: pi });
@@ -237,9 +338,8 @@ test("/metrics lists an agent review while it runs, and drops it once the review
     writeFileSync(gate, "");
     await waitFor(async () => (await series()).length === 0);
     assert.equal(sample(await server.metrics(), "topiary_active_agent_reviews"), 0);
-  } finally {
+  }, () => endFakes(home, async () => {
     writeFileSync(gate, "");
     await server?.stop();
-    rmSync(home, { recursive: true, force: true });
-  }
+  }));
 });

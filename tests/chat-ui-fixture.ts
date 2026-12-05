@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import type { Page, Route } from "playwright";
 
 // Shared by chat-ui.test.ts and chat-pane-ui.test.ts, which are split by topic so CI's shards can run them in parallel.
@@ -75,14 +74,14 @@ export async function fontsLoaded(page: Page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
-export async function waitUntil(condition: () => boolean | Promise<boolean>, timeout = 10_000) {
-  for (const started = Date.now(); !(await condition()); await new Promise(resolve => setTimeout(resolve, 25)))
-    if (Date.now() - started > timeout) throw new Error("timed out waiting for the condition");
+/** Polls until `condition` holds; the test runner's per-test timeout ends a wait that never does. */
+export async function waitUntil(condition: () => boolean | Promise<boolean>) {
+  while (!(await condition())) await new Promise(resolve => setTimeout(resolve, 25));
 }
 
 export const fresh = { ...chat, id: "c2", title: "", createdAt: "2025-01-02T00:00:00Z", updatedAt: "2025-01-02T00:00:00Z" };
 
+/** Waits until `check` holds; the test runner's per-test timeout ends a wait that never does. */
 export async function expectEventually(check: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 50 && !(await check()); i++) await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(await check(), "condition was not met in time");
+  while (!(await check())) await new Promise(resolve => setTimeout(resolve, 100));
 }

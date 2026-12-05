@@ -161,7 +161,7 @@ test("a failed acknowledgment is retried during the same visit", async () => {
     async (page, state) => {
       await tile(page, "Made by the CLI")
         .locator("xpath=self::*[@data-new]")
-        .waitFor({ timeout: 8000 });
+        .waitFor();
       assert.ok(
         state.seenCalls.length >= 2,
         "the first request failed and a later one succeeded",

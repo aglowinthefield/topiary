@@ -904,10 +904,11 @@ test("running lists work on every board, then what waits for you, then the queue
     assert.ok(lines.every(line => line.split("\t").length === { running: 7, waiting: 5, queued: 6 }[line.split("\t")[0]]), "every record keeps its column count");
     assert.doesNotMatch(result.stdout, /\x1b/, "no colour or escape sequences in a pipe");
     assert.ok(!f.requests.some(item => item.path.includes("/api/boards/")), "one request per source covers every board");
+    assert.deepEqual(f.requests.filter(item => item.path.startsWith("/api/running")).map(item => item.path).slice(0, 2), ["/api/running/view", "/api/running"], "it asks for the view first and falls back on this older server's 404");
     const json = JSON.parse((await f.run("running", "--json")).stdout);
     assert.deepEqual([json.active.length, json.waiting.length, json.queued], [6, 4, { total: 7, runs: 4, reviews: 1, drafts: 1, prs: 1 }]);
     // Each queue rule on its own, so one mistake cannot hide behind another in the totals.
-    const { runningView } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+    const { runningView } = await import(new URL("../shared/card-state.ts", import.meta.url).href);
     const runs = (...ids: string[]) => runningView([], allCards.filter(card => ids.includes(card.id)), [board, boardTwo, boardThree]).queued.runs;
     assert.equal(runs("card-retry-blocked"), 0, "pickup holds a Ready card that ran before while its dependency is unfinished");
     assert.equal(runs("card-blocked"), 0, "and one that never ran");
@@ -941,7 +942,8 @@ test("a server error reaches the terminal on one line, in running and in the wat
 
 test("watch lays out its last data again when the pane shrinks during a server outage", async () => {
   const { watch, width } = await import(new URL("../scripts/cli-style.mjs", import.meta.url).href);
-  const { runningScreen, runningView } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+  const { runningScreen } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+  const { runningView } = await import(new URL("../shared/card-state.ts", import.meta.url).href);
   const before = process.env.FORCE_COLOR;
   process.env.FORCE_COLOR = "0";
   try {
@@ -975,7 +977,8 @@ test("watch reads every key in a chunk of terminal input", async () => {
 });
 
 test("running on a terminal fits a 40-column pane: two lines per item, coloured by kind", async () => {
-  const { renderRunning, runningView, runningScreen, elapsed } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+  const { renderRunning, runningScreen, elapsed } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+  const { runningView } = await import(new URL("../shared/card-state.ts", import.meta.url).href);
   const { frame, width } = await import(new URL("../scripts/cli-style.mjs", import.meta.url).href);
   const now = Date.parse("2026-11-24T10:00:00Z");
   assert.deepEqual(["2026-11-24T09:59:18Z", "2026-11-24T09:48:00Z", "2026-11-24T08:55:00Z", "soon"].map(at => elapsed(at, now)), ["42s", "12m", "1h 5m", ""]);

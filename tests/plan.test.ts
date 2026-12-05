@@ -19,9 +19,14 @@ test("no block means no plan; bad plans name the problem", () => {
   assert.equal(parsePlan("## Summary\nDone."), null);
   const error = (json: string) => { const plan = parsePlan(block(json)); return plan && "error" in plan ? plan.error : ""; };
   assert.match(error("nope"), /not valid JSON/);
-  assert.match(error("[]"), /non-empty/);
+  assert.match(error("{}"), /must be a list/);
   assert.match(error('[{"id":"a","title":"t","body":"b","dependsOn":["z"]}]'), /unknown id "z"/);
   assert.match(error('[{"id":"a","title":"t","body":"b"},{"id":"a","title":"t","body":"b"}]'), /used twice/);
   assert.match(error('[{"id":"a","title":"t","body":"b","dependsOn":["b"]},{"id":"b","title":"t","body":"b","dependsOn":["a"]}]'), /cycle/);
   assert.match(error('[{"id":"a","title":"","body":"b"}]'), /needs an id/);
+});
+
+test("an empty plan is a plan with nothing to do, as a hotspot card's all-churn report ends", () => {
+  const report = "`a.md`: ordinary churn, no fix.\n\n```topiary-plan\n[]\n```\n";
+  assert.deepEqual(parsePlan(report), { subtasks: [] });
 });

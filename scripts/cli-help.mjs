@@ -44,9 +44,10 @@ export const COMMANDS = [
   },
   {
     name: "show", group: "Cards", args: "CARD_ID", summary: "a card with its dependencies, attempts and review",
-    full: "CARD_ID [--board ID|PATH] [--json]",
-    details: "Prints the card with its dependencies, dependents, attempts and latest auto-review.",
-    options: [BOARD, JSON_OUT],
+    full: "CARD_ID|--key KEY [--board ID|PATH] [--json]",
+    details: "Prints the card with its dependencies, dependents, attempts and latest auto-review.\n--key KEY finds the card created with that key instead, and prints its state as unconscious-development's contract TaskState: status, the agent reviewer's latest verdict, the merge commit and the pull request. It exits 1 when no card on the board has the key.",
+    options: [["--key KEY", "the card created with this key, as a TaskState"], BOARD, JSON_OUT],
+    examples: [["topiary show --key gh-42/t1 --json", ""]],
   },
   {
     name: "edit", group: "Cards", args: "CARD_ID", summary: "change a card's title or description",

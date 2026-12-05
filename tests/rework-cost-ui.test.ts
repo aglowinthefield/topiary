@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./vite.js";
 
-test("card details split the cost by kind and the tile marks cards where rework is over half the cost", async () => {
+test("card details split the cost by kind and the tile marks the attempt count where rework is over half the cost", async () => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   const browser = await chromium.launch();
@@ -32,12 +32,13 @@ test("card details split the cost by kind and the tile marks cards where rework 
     });
     await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
     const churned = page.getByRole("button", { name: /churned card/ });
-    await churned.getByTestId("rework-cost").waitFor();
-    assert.equal((await churned.getByTestId("rework-cost").textContent())?.trim(), "67% rework");
-    assert.equal(await churned.getByTestId("rework-cost").getAttribute("title"), "Rework cost $1.50 of $2.25: runs after the first attempt");
+    const count = churned.getByTestId("attempt-count");
+    await count.waitFor();
+    assert.match(await count.getAttribute("class") ?? "", /text-status-warning/);
+    assert.equal(await count.getAttribute("title"), "2 attempts · 0 review rounds (Request changes)\nRework cost $1.50 of $2.25: runs after the first attempt");
     const cheap = page.getByRole("button", { name: /cheap card/ });
     await cheap.waitFor();
-    assert.equal(await cheap.getByTestId("rework-cost").count(), 0, "rework at a quarter of the cost shows no marker");
+    assert.doesNotMatch(await cheap.getByTestId("attempt-count").getAttribute("class") ?? "", /text-status-warning/, "rework at a quarter of the cost shows no marker");
     if (process.env.TOPIARY_EVIDENCE_DIR) await page.locator('section[data-status="review"]').screenshot({ path: `${process.env.TOPIARY_EVIDENCE_DIR}/rework-marker.png` });
 
     await churned.click();

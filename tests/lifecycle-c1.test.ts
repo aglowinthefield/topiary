@@ -612,10 +612,10 @@ test("Start intents: a local conflict repair is not started twice for the same w
       board.finish(run.id, "review");
     };
     const approveNow = () => { const fresh = board.getCard(card.id)! as Card; return integration.approve(fresh, integration.review(fresh).fingerprint); };
-    assert.throws(approveNow, IntegrationConflictError);
+    await assert.rejects(approveNow, IntegrationConflictError);
     assert.equal(repairs, 1);
     const key = board.getCard(card.id)!.conflictRepairKey;
-    assert.throws(approveNow, IntegrationConflictError);
+    await assert.rejects(approveNow, IntegrationConflictError);
     assert.equal(repairs, 1, "the same work's conflict is not sent to a second repair");
     assert.deepEqual([board.getCard(card.id)!.conflictRepairs, board.getCard(card.id)!.conflictRepairKey], [1, key]);
     assert.ok(1 < loopGuards.conflictRepairs, "repairs were left");

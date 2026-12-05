@@ -152,7 +152,7 @@ test("publish as PR: a card title that fails origin/main's title policy is refus
     f.board.setIntegration(f.repoBoard.id, "local");
     const card = await reviewed(f, "gh-7803/t2: Gate thread reads", "gh-7803/t2");
     const integration = new Integration(f.board, f.data);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
     f.board.setIntegration(f.repoBoard.id, "github-pr");
     // Landed after the local merge; Publish fetches before it checks the title.
     landOnOrigin(f, policy(null));

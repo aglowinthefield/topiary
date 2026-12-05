@@ -1,11 +1,23 @@
 import {
+  Fragment,
   createContext,
   useContext,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
+import {
+  Ban,
+  CircleCheck,
+  CornerDownRight,
+  Info,
+  ListOrdered,
+  Target,
+  TriangleAlert,
+  type LucideIcon,
+} from "lucide-react";
 import { parseMarkdown, type Block, type Inline } from "./markdown.js";
+import { criteriaWords } from "../shared/criteria.js";
 import { highlightDiffCode, languageForPath } from "./review-diff.js";
 import { AttachmentLightbox, type LightboxImage } from "./attachments.js";
 import { cn } from "./lib/utils";
@@ -249,15 +261,104 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
   );
 }
 
-function renderBlocks(blocks: Block[]): ReactNode[] {
+/** The kinds of section a card body is written in (Goal, Steps, Acceptance criteria and so on), each with its icon. */
+const sectionKinds: [string, RegExp, LucideIcon][] = [
+  ["goal", /^(?:goals?|summary|why)$/i, Target],
+  ["steps", /^(?:steps|changes|plan|tasks|approach)$/i, ListOrdered],
+  ["criteria", new RegExp(`^${criteriaWords}$`, "i"), CircleCheck],
+  ["context", /^(?:context|background|notes?)$/i, Info],
+  ["scope", /^(?:out\s+of\s+scope|non-?goals)$/i, Ban],
+  ["follow-ups", /^follow-?ups?$/i, CornerDownRight],
+  ["risks", /^risks?$/i, TriangleAlert],
+];
+
+const sectionKind = (label: string) =>
+  sectionKinds.find(([, words]) => words.test(label.trim().replace(/:$/, "")));
+
+function inlineText(nodes: Inline[]): string {
+  return nodes
+    .map((node) =>
+      node.type === "text" || node.type === "code"
+        ? node.text
+        : "children" in node
+          ? inlineText(node.children)
+          : "",
+    )
+    .join("");
+}
+
+/** A heading's or lead label's words in small print, with the icon for its kind of section. */
+function Label({ children }: { children: Inline[] }) {
+  const Icon = sectionKind(inlineText(children))?.[2];
+  return (
+    <>
+      {Icon && <Icon size={13} aria-hidden className="shrink-0" />}
+      <span>{renderInline(children)}</span>
+    </>
+  );
+}
+
+const labelWords = String.raw`[A-Z][A-Za-z-]*(?: [A-Za-z-]+){0,2}`;
+const plainLead = new RegExp(String.raw`^(${labelWords}):[ \t]+`);
+const boldLead = new RegExp(String.raw`^${labelWords}:?$`);
+
+/** A paragraph that opens with a short label ("Goal: …", "**Why:** …") split into that label and the rest. */
+function leadLabel(
+  nodes: Inline[],
+): { label: Inline[]; rest: Inline[] } | null {
+  const [first, ...rest] = nodes;
+  if (first?.type === "text") {
+    const match = plainLead.exec(first.text);
+    if (!match) return null;
+    const after = first.text.slice(match[0].length);
+    return {
+      label: [{ type: "text", text: match[1] }],
+      rest: after ? [{ type: "text", text: after }, ...rest] : rest,
+    };
+  }
+  if (first?.type !== "strong" || first.children.some((c) => c.type !== "text"))
+    return null;
+  const text = inlineText(first.children).trim();
+  const next = rest[0];
+  const colonAfter = next?.type === "text" && next.text.startsWith(":");
+  if (!boldLead.test(text) || (!text.endsWith(":") && !colonAfter)) return null;
+  return {
+    label: [{ type: "text", text: text.replace(/:$/, "") }],
+    rest:
+      colonAfter && next.type === "text"
+        ? [
+            { type: "text", text: next.text.slice(1).trimStart() },
+            ...rest.slice(1),
+          ]
+        : rest,
+  };
+}
+
+function renderBlocks(blocks: Block[], top = false): ReactNode[] {
   return blocks.map((block, index) => {
     switch (block.type) {
       case "heading": {
         const Heading = `h${block.level}` as "h1";
-        return <Heading key={index}>{renderInline(block.children)}</Heading>;
+        if (block.level > 2)
+          return <Heading key={index}>{renderInline(block.children)}</Heading>;
+        return (
+          <Heading key={index} className="markdown-head small-print">
+            <Label>{block.children}</Label>
+          </Heading>
+        );
       }
-      case "paragraph":
-        return <p key={index}>{renderInline(block.children)}</p>;
+      case "paragraph": {
+        const lead = top ? leadLabel(block.children) : null;
+        if (!lead) return <p key={index}>{renderInline(block.children)}</p>;
+        return (
+          <p key={index}>
+            <span className="markdown-lead small-print">
+              <Label>{lead.label}</Label>
+            </span>
+            {renderInline(lead.rest)}
+          </p>
+        );
+      }
       case "code":
         return <CodeBlock key={index} lang={block.lang} text={block.text} />;
       case "quote":
@@ -324,6 +425,29 @@ function renderBlocks(blocks: Block[]): ReactNode[] {
   });
 }
 
+/** Top-level blocks grouped into a section per `#` or `##` heading, marked with the section's kind so its lists can take that kind's shape. */
+function renderSections(blocks: Block[]): ReactNode[] {
+  const groups: Block[][] = [];
+  for (const block of blocks) {
+    if ((block.type === "heading" && block.level <= 2) || !groups.length)
+      groups.push([]);
+    groups[groups.length - 1].push(block);
+  }
+  return groups.map((group, index) => {
+    const [head] = group;
+    if (head.type !== "heading" || head.level > 2)
+      return <Fragment key={index}>{renderBlocks(group, true)}</Fragment>;
+    return (
+      <section
+        key={index}
+        data-section={sectionKind(inlineText(head.children))?.[0]}
+      >
+        {renderBlocks(group, true)}
+      </section>
+    );
+  });
+}
+
 /** Renders a card description written in markdown. Raw HTML is shown as text. */
 export function Markdown({
   source,
@@ -351,7 +475,7 @@ export function Markdown({
   return (
     <div className={cn("markdown", className)}>
       <MarkdownImages.Provider value={controls}>
-        {renderBlocks(blocks)}
+        {renderSections(blocks)}
       </MarkdownImages.Provider>
       <AttachmentLightbox
         boardId=""

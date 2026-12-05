@@ -1385,36 +1385,6 @@
                       "staleReviewDays": {
                         "type": "number"
                       },
-                      "conflictHotspots": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "file": {
-                              "type": "string"
-                            },
-                            "cards": {
-                              "type": "number"
-                            },
-                            "cardIds": {
-                              "type": "array",
-                              "items": {
-                                "type": "string"
-                              }
-                            },
-                            "lastAt": {
-                              "type": "string"
-                            }
-                          },
-                          "required": [
-                            "file",
-                            "cards",
-                            "cardIds",
-                            "lastAt"
-                          ],
-                          "additionalProperties": false
-                        }
-                      },
                       "cardCounts": {
                         "type": "object",
                         "propertyNames": {
@@ -1483,7 +1453,6 @@
                       "autoPullRequestEnabledAt",
                       "sharedCaches",
                       "staleReviewDays",
-                      "conflictHotspots",
                       "cardCounts",
                       "newCards",
                       "chatUnread"
@@ -1642,6 +1611,213 @@
                     ],
                     "additionalProperties": false
                   }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/running/view": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "active": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "run",
+                              "review",
+                              "draft",
+                              "pr"
+                            ]
+                          },
+                          "cardId": {
+                            "type": "string"
+                          },
+                          "boardId": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "startedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "tool": {
+                            "type": "string"
+                          },
+                          "queued": {
+                            "type": "boolean"
+                          },
+                          "continues": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "cardId",
+                          "boardId",
+                          "repo",
+                          "title",
+                          "startedAt",
+                          "tool",
+                          "queued",
+                          "continues"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "waiting": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "triage",
+                              "ready",
+                              "running",
+                              "review",
+                              "failed",
+                              "interrupted",
+                              "done",
+                              "archived"
+                            ]
+                          },
+                          "reviewWait": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "agent_review",
+                                  "ci_fix",
+                                  "github",
+                                  "rerun_queued"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reviewAction": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "pr_ready",
+                                  "accept_findings",
+                                  "agent_approved",
+                                  "needs_you"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "reviewSince": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "updatedAt": {
+                            "type": "string"
+                          },
+                          "failureSummary": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "repo",
+                          "status",
+                          "reviewWait",
+                          "reviewAction",
+                          "reviewSince",
+                          "updatedAt",
+                          "failureSummary"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "queued": {
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "number"
+                        },
+                        "runs": {
+                          "type": "number"
+                        },
+                        "reviews": {
+                          "type": "number"
+                        },
+                        "drafts": {
+                          "type": "number"
+                        },
+                        "prs": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "runs",
+                        "reviews",
+                        "drafts",
+                        "prs"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "active",
+                    "waiting",
+                    "queued"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }
@@ -3030,73 +3206,6 @@
                     ],
                     "additionalProperties": false
                   }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/boards/{board}/conflict-hotspots/dismiss": {
-      "post": {
-        "parameters": [
-          {
-            "name": "board",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[\\w-]+$"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "file": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 4096
-                  }
-                },
-                "required": [
-                  "file"
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "ok": {
-                      "type": "boolean",
-                      "const": true
-                    }
-                  },
-                  "required": [
-                    "ok"
-                  ],
-                  "additionalProperties": false
                 }
               }
             }
@@ -4697,6 +4806,15 @@
               "type": "string",
               "pattern": "^[\\w-]+$"
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "description": "The idempotency key a card was created with. Answers that card's TaskState instead of the list, or 404 when no card on this board has the key.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4705,10 +4823,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Card"
-                  }
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Card"
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/TaskState"
+                    }
+                  ]
                 }
               }
             }
@@ -4823,7 +4948,7 @@
                     "anyOf": [
                       {
                         "type": "string",
-                        "pattern": "^(?!(?:manual|plan|sentinel|pr-comment)$)[a-z0-9][a-z0-9._-]{0,39}$"
+                        "pattern": "^(?!(?:manual|plan|sentinel|pr-comment|conflict-hotspot)$)[a-z0-9][a-z0-9._-]{0,39}$"
                       },
                       {
                         "type": "null"
@@ -5576,7 +5701,10 @@
                                 "type": "string"
                               },
                               "patch": {
-                                "type": "string"
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               }
                             },
                             "required": [
@@ -7760,6 +7888,18 @@
           "followUpsIssued": {
             "type": "number"
           },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
+          },
           "reviewedWork": {
             "type": "string"
           },
@@ -7837,6 +7977,8 @@
           "followUps",
           "requests",
           "followUpsIssued",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -7929,6 +8071,18 @@
           "followUpsIssued": {
             "type": "number"
           },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
+          },
           "reviewedWork": {
             "type": "string"
           },
@@ -8003,6 +8157,8 @@
           "followUps",
           "requests",
           "followUpsIssued",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -8623,6 +8779,9 @@
                   "tool": {
                     "type": "string"
                   },
+                  "detail": {
+                    "type": "string"
+                  },
                   "turn": {
                     "type": "number"
                   },
@@ -8632,6 +8791,7 @@
                 },
                 "required": [
                   "tool",
+                  "detail",
                   "turn",
                   "since"
                 ],
@@ -10152,6 +10312,174 @@
           "cardStatus",
           "closeReasons",
           "churn"
+        ],
+        "additionalProperties": false
+      },
+      "TaskState": {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "number",
+            "const": 1
+          },
+          "key": {
+            "type": "string"
+          },
+          "cardId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "triage",
+              "ready",
+              "running",
+              "review",
+              "done",
+              "failed",
+              "archived"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "contract": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "request_changes",
+                      "needs_human"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "criteria": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "met",
+                            "unmet",
+                            "needs-run",
+                            "after-deploy"
+                          ]
+                        },
+                        "evidence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "verdict",
+                        "evidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "findings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "blocker",
+                            "major",
+                            "minor"
+                          ]
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "bug",
+                            "testing",
+                            "maintainability",
+                            "documentation",
+                            "security",
+                            "performance"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "fix": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "category",
+                        "title",
+                        "why",
+                        "fix",
+                        "path"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "contract",
+                  "verdict",
+                  "reason",
+                  "criteria",
+                  "findings"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergedSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contract",
+          "key",
+          "cardId",
+          "status",
+          "verdict",
+          "mergedSha",
+          "prUrl",
+          "updatedAt"
         ],
         "additionalProperties": false
       }

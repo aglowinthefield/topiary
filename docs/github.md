@@ -37,7 +37,7 @@ What changes in this mode:
 
 ## Keeping local main current
 
-In this mode the main checkout is never a workspace. Every card works in its own worktree, so local `main` should always be clean and at or behind `origin/main`. On each sync, and right after a card goes Done, Topiary runs `git fetch origin --prune` and then `git merge --ff-only origin/main` in the main checkout.
+In this mode the main checkout is never a workspace. Every card works in its own worktree, so local `main` should always be clean and at or behind `origin/main`. On each sync, and right after a card goes Done, Topiary runs `git fetch origin --prune` and then fast-forwards `refs/heads/main` by name, from the local tip it checked to the fetched tip.
 
 Main only ever fast-forwards. If it has uncommitted changes, has local commits, has diverged, or isn't checked out, Topiary doesn't reset, rebase, stash, or force anything. It shows the problem on the board and pauses automatic pickup there until a later sync succeeds. Untracked files don't block the sync unless the fast-forward would overwrite them.
 
@@ -47,7 +47,7 @@ A card approved while the board used local merge is Done, but its work may only 
 
 Publishing is refused when the approved commit sits on top of other local merges that `origin/main` lacks, since they would ride along in the PR. Publish the earlier card first, or rebase the card branch onto `origin/main` yourself. A plain push is used, so an existing `topiary/<card>` on GitHub with other commits is never overwritten.
 
-Publishing doesn't touch local `main`. Once every local commit on `main` is a Topiary card merge whose work is on `origin`, Topiary offers to reset `main` to `origin/main`. It saves the old tip as `topiary-recovery/<sha>` first and resets only after you confirm that tip. It won't offer the reset if `main` isn't checked out, has uncommitted changes, or holds any other commit, and `git reset --keep` refuses rather than overwrite untracked files.
+Publishing doesn't touch local `main`. Once every local commit on `main` is a Topiary card merge whose work is on `origin`, Topiary offers to reset `main` to `origin/main`. It saves the old tip as `topiary-recovery/<sha>` first and resets only after you confirm that tip. It won't offer the reset if `main` isn't checked out, has uncommitted changes, or holds any other commit, and the reset checks for local changes and untracked files, including ignored files, before updating the checkout.
 
 ## Not detected
 

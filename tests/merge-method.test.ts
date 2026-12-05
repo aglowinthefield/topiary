@@ -301,7 +301,7 @@ async function queuedLocalMerge(f: Fixture, { diverged = false } = {}) {
   f.board.setIntegration(f.repoBoard.id, "local");
   const card = await reviewedCard(f);
   const integration = new Integration(f.board, f.data);
-  assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+  assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
   f.board.setIntegration(f.repoBoard.id, "github-pr");
   const branch = `topiary/${card.id}`;
   let head = "c".repeat(40);

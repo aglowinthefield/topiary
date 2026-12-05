@@ -8,7 +8,6 @@ import type {
   ChatLive,
   ChatMessage,
   ChatPart,
-  ConflictHotspot,
   DiscussionMessage,
   DraftWithHooks,
   ListedBoard,
@@ -79,11 +78,6 @@ export type Board = Pick<
   | "autoPickupError"
 > &
   Partial<ListedBoard>;
-/** A file that conflicted on `cards` distinct cards within `conflictHotspotDays`. */
-export type { ConflictHotspot };
-/** A file conflicting on this many cards within `conflictHotspotDays` gets a board notice. */
-export const conflictHotspotCards = 3;
-export const conflictHotspotDays = 14;
 /** An agent review (shared/api.ts); the hand-off, human-check and follow-up fields are optional for reviews from older servers. */
 export type AutoReviewJob = Pick<
   AutoReviewJobWire,

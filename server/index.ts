@@ -13,7 +13,7 @@ import { blockingStats, execFileSync } from "./blocking.js";
 import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join, extname, resolve, sep } from "node:path";
-import { Board, CardChangedError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
+import { approvalInProgress, Board, CardChangedError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
 import { buildStats } from "./stats.js";
 import { renderMetrics } from "./metrics.js";
 import { turboCacheUsage } from "./turbo-summary.js";
@@ -21,6 +21,7 @@ import { PoisonedSessionError, Worker } from "./worker.js";
 import { CommitHookError, Integration, IntegrationConflictError, PushHookError } from "./integration.js";
 import { OriginMain } from "./origin-main.js";
 import { AutoReview, sendBackReason } from "./auto-review.js";
+import { taskState } from "./task-state.js";
 import { AutoPickup } from "./auto-pickup.js";
 import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
@@ -28,6 +29,7 @@ import { Chats, writeTopic } from "./chat.js";
 import { chatImagePath, publishChatImages, rasterType, rasterTypes } from "./chat-images.js";
 import { draftPullRequest } from "./pr-draft.js";
 import { runningWork } from "./running.js";
+import { runningView } from "../shared/card-state.js";
 import { Readiness } from "./readiness.js";
 import { createWithUploads, StagedUploads } from "./staged-uploads.js";
 import { attachmentPath, attachmentsPrompt, removeAttachmentFiles, removeCardAttachmentFiles, safeFileName, storeUpload, sweepOrphanAttachments } from "./attachments.js";
@@ -68,9 +70,13 @@ const lockPath = join(dataDir, "server.lock");
 const lock = acquireLock(lockPath);
 if (promoteStagedUi(process.cwd())) console.log("Serving the UI built by the last update.");
 let board: Board;
-try { board = new Board(join(dataDir, "topiary.sqlite")); board.recoverAutoReviews(); sweepOrphanAttachments(dataDir, board.allAttachmentKeys()); }
+try { board = new Board(join(dataDir, "topiary.sqlite")); board.recoverAutoReviews(); board.fileConflictHotspots(); sweepOrphanAttachments(dataDir, board.allAttachmentKeys()); }
 catch (error) { closeSync(lock); unlinkSync(lockPath); throw error; }
-const piBin = process.env.TOPIARY_PI_BIN ?? "pi";
+// A relative path in a binary setting is one from where the server started, as with TOPIARY_DATA_DIR (dataDir); agents,
+// hooks and gh run elsewhere. A bare name still resolves from PATH.
+const binSetting = (value: string) => /[\\/]/.test(value) ? resolve(value) : value;
+const piBin = binSetting(process.env.TOPIARY_PI_BIN ?? "pi");
+const wtBin = binSetting(process.env.TOPIARY_WT_BIN ?? "wt");
 const staged = new StagedUploads(join(dataDir, "attachments", "uploads"));
 // An upload nobody claims within a day was abandoned (its dialog closed). This frees its disk without waiting for a restart.
 setInterval(() => staged.expire(), 3_600_000).unref();
@@ -92,7 +98,7 @@ const chats = new Chats(board, {
   topic: (repoBoard, message) => drained(writeTopic(piBin, repoBoard.repo, piModelArgs(board.agentModelFor(repoBoard.repo, "draft")), message)),
 });
 // Work agents save screenshots and other evidence as card attachments through the CLI, which finds this server through its environment.
-const worker = new Worker(board, dataDir, piBin, process.env.TOPIARY_WT_BIN ?? "wt", {
+const worker = new Worker(board, dataDir, piBin, wtBin, {
   cli: join(import.meta.dirname, "..", "scripts", "topiary.mjs"),
   env: workEnv,
 });
@@ -185,9 +191,9 @@ let updateTimer: NodeJS.Timeout | undefined;
 // Browser notifications through Web Push, for browsers that turned them on in Settings. See server/push.ts.
 const push = new PushNotifications(board, board.sqlite, dataDir);
 // github-pr boards: `gh` resolves from PATH unless TOPIARY_GH_BIN names it. TOPIARY_GITHUB_SYNC_MS sets the per-board interval.
-const github = new GitHub(process.env.TOPIARY_GH_BIN || "gh");
+const github = new GitHub(binSetting(process.env.TOPIARY_GH_BIN || "gh"));
 const pullFeed = new PullRequestFeed(board, github);
-const githubSync = new GitHubSync(board, dataDir, github, process.env.TOPIARY_WT_BIN ?? "wt", Number(process.env.TOPIARY_GITHUB_SYNC_MS) || 60_000,
+const githubSync = new GitHubSync(board, dataDir, github, wtBin, Number(process.env.TOPIARY_GITHUB_SYNC_MS) || 60_000,
   card => worker.start(card, "manual", board.getCiFeedback(card.id)?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request"),
   // A CI fix's push counts toward a restart drain. Once one has begun no push starts, and the sync leaves the card for
   // the next server's, which pushes it.
@@ -293,6 +299,13 @@ function attachmentOf(params: { board: string; card: string; attachment: string 
   if (!attachment) throw new HttpError(404, "Attachment not found");
   return attachment;
 }
+/** Every visible board's cards, as Today lists them: removed boards and archived cards stay out. */
+function visibleCards(boards = board.listBoards()) {
+  const repos = new Set(boards.map(item => item.repo));
+  return board.listCards().filter(card => repos.has(card.repo) && card.status !== "archived");
+}
+/** The scheduler's work on every board: what runs now and what waits for a slot. */
+const running = () => runningWork(board, { runs: worker.activeRuns(), reviews: autoReview.inProgress, drafts: readiness.drafts(), opening: autoPullRequest.inProgress, pushing });
 /** Title, body and an optional priority, as a card create or edit takes them. */
 function cardInput({ title, body: text, priority }: z.output<typeof cardFields>) {
   return { title, body: text, ...(priority !== undefined ? { priority } : {}) };
@@ -379,8 +392,8 @@ const routes = routeTable([
     send(res, 200, { root, hasCommit });
   }),
   route("GET", "/api/boards", {}, ({ res }) => {
-    const counts = board.cardCounts(), fresh = board.newCardCounts(), unread = board.chatUnreadCounts(), hotspots = board.conflictHotspots();
-    send(res, 200, board.listBoards().map(item => ({ ...item, conflictHotspots: hotspots[item.repo] ?? [], cardCounts: counts[item.repo] ?? {}, newCards: fresh[item.repo] ?? 0, chatUnread: unread[item.id] ?? 0 })));
+    const counts = board.cardCounts(), fresh = board.newCardCounts(), unread = board.chatUnreadCounts();
+    send(res, 200, board.listBoards().map(item => ({ ...item, cardCounts: counts[item.repo] ?? {}, newCards: fresh[item.repo] ?? 0, chatUnread: unread[item.id] ?? 0 })));
   }),
   route("POST", "/api/boards", {}, async ({ res, body }) => {
     const root = repoRoot((await body()).repo);
@@ -388,13 +401,11 @@ const routes = routeTable([
     const added = board.addRepo(root);
     send(res, 201, (await detectGithubIntegration(board, added.id, github, true)) ?? added);
   }),
-  route("GET", "/api/cards", {}, ({ res }) => {
-    // Every visible board's cards, for the Today view. Removed boards and archived cards stay out.
-    const repos = new Set(board.listBoards().map(item => item.repo));
-    send(res, 200, worker.withLive(board.listCards().filter(card => repos.has(card.repo) && card.status !== "archived")));
-  }),
-  route("GET", "/api/running", {}, ({ res }) => {
-    send(res, 200, runningWork(board, { runs: worker.activeRuns(), reviews: autoReview.inProgress, drafts: readiness.drafts(), opening: autoPullRequest.inProgress, pushing }));
+  route("GET", "/api/cards", {}, ({ res }) => { send(res, 200, worker.withLive(visibleCards())); }),
+  route("GET", "/api/running", {}, ({ res }) => { send(res, 200, running()); }),
+  route("GET", "/api/running/view", {}, ({ res }) => {
+    const boards = board.listBoards();
+    send(res, 200, runningView(running(), visibleCards(boards), boards));
   }),
   route("GET", "/api/stats", {}, ({ res, query }) => {
     const days = statsRange(query.get("days"));
@@ -493,11 +504,6 @@ const routes = routeTable([
     send(res, 200, { cardIds: board.markCardsSeen(repoBoard.id, (await body()).cardIds) });
   }),
   route("GET", "/api/boards/:board/conflicts", {}, ({ res, params }) => send(res, 200, board.listMergeFailures(boardOf(params.board).repo))),
-  route("POST", "/api/boards/:board/conflict-hotspots/dismiss", {}, async ({ res, params, body }) => {
-    const repoBoard = boardOf(params.board);
-    board.dismissConflictHotspot(repoBoard.repo, (await body()).file);
-    send(res, 200, { ok: true });
-  }),
   // A client whose create reply was lost settles that create before it sends an edited draft: { card } is the card the
   // key made, or null once the key is closed, so a late request under it makes no card (409 card_changed).
   route("POST", "/api/boards/:board/resolve-create", {}, async ({ res, params, body }) => {
@@ -605,7 +611,13 @@ const routes = routeTable([
     write({ type: "live", live: chats.live(chatId) });
     if (viewing && !res.destroyed) chats.watch(chatId, viewing, query.get("looking") === "1");
   }),
-  route("GET", "/api/boards/:board/cards", {}, ({ res, params }) => { const repoBoard = boardOf(params.board); send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo)))); }),
+  route("GET", "/api/boards/:board/cards", {}, ({ res, params, query }) => {
+    const repoBoard = boardOf(params.board), key = query.get("key");
+    if (key === null) return send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo))));
+    const state = taskState(board, repoBoard.repo, key);
+    if (!state) throw new HttpError(404, `No card on this board has the key ${JSON.stringify(key)}`);
+    send(res, 200, state);
+  }),
   route("POST", "/api/boards/:board/cards", {}, async ({ res, params, body, check }) => {
     boardOf(params.board);
     const input = await body(), key = input.idempotencyKey ?? null;
@@ -640,9 +652,10 @@ const routes = routeTable([
   }),
   route("GET", "/api/boards/:board/cards/:card/history", {}, ({ res, params }) => { const { item } = cardOf(params); send(res, 200, cardHistory(item, board.listCardEvents(item.id), board.listRuns(item.id), board.listAutoReviewJobs(item.id))); }),
   route("GET", "/api/boards/:board/cards/:card/push-progress", {}, ({ res, params }) => send(res, 200, integration.pushProgress(cardOf(params).item.id))),
-  route("GET", "/api/boards/:board/cards/:card/approval", {}, ({ res, params }) => send(res, 200, { pending: !!board.getApproval(cardOf(params).item.id) })),
+  route("GET", "/api/boards/:board/cards/:card/approval", {}, ({ res, params }) => send(res, 200, { pending: board.approvalPending(cardOf(params).item.id) })),
   route("GET", "/api/boards/:board/cards/:card/review", {}, ({ res, params, query }) => {
     const { item } = cardOf(params);
+    if (board.held(item.id)) throw new Error(approvalInProgress);
     if (query.has("fingerprint")) { send(res, 200, { fingerprint: integration.reviewFingerprint(item) }); return; }
     const reviewed = integration.review(item);
     const reviewedRun = board.listRuns(item.id)[0];
@@ -673,6 +686,8 @@ const routes = routeTable([
   route("GET", "/api/boards/:board/cards/:card/comments", {}, ({ res, params }) => send(res, 200, board.listReviewComments(cardOf(params).item.id))),
   route("POST", "/api/boards/:board/cards/:card/comments", {}, async ({ res, params, body }) => {
     const { item } = cardOf(params), id = item.id, input = await body();
+    // Refused before the snapshot: it runs `git add`, and Approve may be running this card's clean filters right now.
+    if (board.approvalPending(id)) throw new Error(approvalInProgress);
     const diff = integration.review(item);
     if (diff.fingerprint !== input.fingerprint) throw new Error("Work changed since review; refresh the diff before commenting");
     if (input.path === "") { send(res, 201, board.addReviewComment(id, board.listRuns(id)[0].id, diff.fingerprint, "", 0, "context", "", input.body)); return; }
@@ -684,6 +699,7 @@ const routes = routeTable([
   route("POST", "/api/boards/:board/cards/:card/request-changes", {}, async ({ res, params, body }) => {
     const { fingerprint } = await body();
     const { item } = cardOf(params), id = item.id;
+    if (board.approvalPending(id)) throw new Error(approvalInProgress);
     if (integration.reviewFingerprint(item) !== fingerprint) throw new Error("Work changed since review; refresh the diff before requesting changes");
     const comments = board.requestChanges(id, board.listRuns(id)[0].id, fingerprint);
     // Start the next attempt now so the feedback reaches Pi without a separate Run again.
@@ -723,6 +739,7 @@ const routes = routeTable([
     if (repoBoard.integration !== "github-pr") throw new Error("This board merges locally; it opens no pull request");
     // The body is read before the fingerprint is taken, so work that changes while the request arrives is still caught.
     const { fingerprint } = check("github", input);
+    if (board.approvalPending(item.id)) throw new Error(approvalInProgress);
     if (integration.reviewFingerprint(item) !== fingerprint) throw new Error("Work changed since review; refresh the diff before approving");
     refuseWhileDraining();
     const draft = await drained(readiness.draft(item));
@@ -737,7 +754,7 @@ const routes = routeTable([
     const request = approveRequest(repoBoard.integration, input, { review: value => check("review", value), pullRequest: value => check("pullRequest", value) });
     if ("agentApproved" in request) {
       if (!board.getBoard(repoBoard.id) || board.getCard(item.id)?.repo !== repoBoard.repo) { send(res, 404, { error: "Card not found on this board" }); return; }
-      send(res, 200, integration.approveAgentApproved(item.id)); return;
+      send(res, 200, await integration.approveAgentApproved(item.id)); return;
     }
     const { fingerprint, draft } = request;
     if (repoBoard.integration === "github-pr") {
@@ -746,7 +763,7 @@ const routes = routeTable([
       void githubSync.syncBoard(repoBoard.id);
       send(res, 200, card); return;
     }
-    send(res, 200, integration.approve(item, fingerprint));
+    send(res, 200, await integration.approve(item, fingerprint));
   }),
   route("POST", "/api/boards/:board/cards/:card/create-plan", {}, ({ res, params }) => send(res, 201, board.createPlanCards(cardOf(params).item.id))),
   route("POST", "/api/boards/:board/cards/:card/accept-findings", {}, async ({ res, params, body }) => {
@@ -888,7 +905,7 @@ function refuseWhileDraining() {
   if (draining.on) throw new Error("Topiary is restarting to load code changes; try again after the restart");
 }
 /** Work a planned restart waits for. Card runs whose shim outlives the server are not among it. */
-function drainCount() { return worker.blockingCount + autoReview.activeCount + autoPullRequest.activeCount + chats.active + readiness.activeCount + inFlight.size; }
+function drainCount() { return worker.blockingCount + autoReview.activeCount + autoPullRequest.activeCount + chats.active + readiness.activeCount + integration.activeApproves + inFlight.size; }
 let shuttingDown = false;
 const shutdown = (signal: "SIGINT" | "SIGTERM" | "SIGBREAK" | "SIGHUP") => {
   // A second signal (systemctl restart after an update already began shutdown) must not close the database twice.
@@ -897,7 +914,7 @@ const shutdown = (signal: "SIGINT" | "SIGTERM" | "SIGBREAK" | "SIGHUP") => {
   // Open keep-alive and event-stream connections would keep the process alive, and their requests would hit a closed database.
   server.close(); server.closeAllConnections(); clearInterval(updateTimer); push.stop(); autoPickup.shutdown(); pullFeed.shutdown(); chats.shutdown();
   // No new runs from here on: a push refused by a hook would otherwise start a fix run after the workers were stopped. The refusal stays recorded for the next start.
-  worker.stopStarts(); void Promise.all([githubSync.shutdown(), autoReview.shutdown(), autoPullRequest.drain()]).then(() => worker.shutdown(`server received ${signal}`, true)).then(finishTreeKills).then(() => telemetry.shutdown()).then(() => { board.close(); closeSync(lock); unlinkSync(lockPath); if (process.connected) process.disconnect(); process.exit(); }); };
+  worker.stopStarts(); void Promise.all([githubSync.shutdown(), autoReview.shutdown(), autoPullRequest.drain(), integration.drain()]).then(() => worker.shutdown(`server received ${signal}`, true)).then(finishTreeKills).then(() => telemetry.shutdown()).then(() => { board.close(); closeSync(lock); unlinkSync(lockPath); if (process.connected) process.disconnect(); process.exit(); }); };
 // The dev supervisor (scripts/dev-server.mjs) asks for a drain before reloading code, so integrating one card into
 // this checkout does not kill other work. Card runs outlive the restart in their own shims and the next server
 // reattaches to them, so the drain waits for agent reviews, automatic and operator pull request work, chat and
@@ -909,7 +926,8 @@ const startDrain = (onDrained: () => void) => {
   autoPickup.shutdown();
   process.send?.({ type: "draining", activeRuns: drainCount() });
   // New work of each kind is refused from here on, so each settles once.
-  void Promise.all([worker.drain(), autoReview.drain(), autoPullRequest.drain(), chats.drain(), readiness.drain(), Promise.allSettled(inFlight)]).then(onDrained);
+  // GitHub can still read PRs during a drain. Shutdown above waits for worktree removals before releasing the lock.
+  void Promise.all([integration.drain(), worker.drain(), autoReview.drain(), autoPullRequest.drain(), chats.drain(), readiness.drain(), Promise.allSettled(inFlight)]).then(onDrained);
 };
 process.on("message", (message: unknown) => {
   const type = (message as { type?: unknown } | null)?.type;

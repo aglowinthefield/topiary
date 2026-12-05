@@ -11,7 +11,7 @@ import { GitHub, GitHubSync, detectGithubIntegration } from "../server/github.js
 import { draftPrompt, draftPullRequest, maxDraftSummaryChars, readPullRequestRules, type PullRequestRules } from "../server/pr-draft.js";
 import type { Card, Run } from "../server/board.js";
 import { semanticTitleProblem } from "../src/pr-title.js";
-import { addWebhookSecret } from "../server/secrets.js";
+import { addSecret, addWebhookSecret } from "../server/secrets.js";
 import { fixture, type Fixture, git, commitArgs, waitFor, reviewedCard, approve, externalRow } from "./github-pr-fixture.js";
 
 // Drafting and pushing the PR: drafts from the repository's PR rules, refused pushes and gh errors, pre-push hooks and
@@ -149,14 +149,14 @@ test("github-pr: with a PR template and a semantic-PR check, Approve drafts from
   } finally { f.cleanup(); }
 });
 
-test("github-pr: a diff past the diff viewer's 200-file cap still gets a drafted pull request", async () => {
+test("github-pr: a diff of more than 200 files shows in the viewer and gets a drafted pull request", async () => {
   const f = fixture();
   try {
     landPullRequestRules(f);
     const card = await reviewedCard(f, "Add many files");
     const worktree = join(f.data, "worktrees", card.id);
     for (let i = 0; i < 250; i++) writeFileSync(join(worktree, `generated-${i}.txt`), `line ${i}\n`);
-    assert.throws(() => new Integration(f.board, f.data).review(card), /more than 200 changed files/, "the viewer keeps its cap");
+    assert.equal(new Integration(f.board, f.data).review(card).files.filter(file => file.patch !== null).length, 251, "the viewer has no file cap");
     const drafter = fakeDrafter(f, JSON.stringify({ title: "feat(web): add many files", body: "Summary\n\n- Adds files." }));
     const draft = await draftFor(f, card.id, drafter.path);
     assert.equal(draft.problem, "");
@@ -266,6 +266,25 @@ test("github-pr: a pre-push hook that prints the Discord webhook and fails leave
   } finally { f.cleanup(); }
 });
 
+test("github-pr: a secret a failing pre-push hook prints across the 8,000-character line cut stays hidden", async () => {
+  const f = fixture(), secret = "cut_secret_value_for_the_push_test";
+  try {
+    addSecret(secret);
+    const card = await reviewedCard(f);
+    // A finished line longer than the cap with the secret across the cut, then an unfinished one the same way.
+    writeFileSync(join(f.repo, ".git", "hooks", "pre-push"), `#!/bin/sh\nprintf '%7990s' '' | tr ' ' x\nprintf '${secret.slice(0, 8)}\\033[32m${secret.slice(8)}'\nprintf '%100s\\n' '' | tr ' ' y\nprintf '%7995s' '' | tr ' ' x\nprintf '${secret}'\nexit 1\n`);
+    chmodSync(join(f.repo, ".git", "hooks", "pre-push"), 0o755);
+    const integration = new Integration(f.board, f.data);
+    const error = await integration.openPullRequest(f.board.getCard(card.id)!, integration.review(f.board.getCard(card.id)!).fingerprint, f.github).catch((e: unknown) => e);
+    assert.ok(error instanceof PushHookError);
+    const progress = integration.pushProgress(card.id)!;
+    assert.ok(progress.log.every(line => line.length <= 8000), "a finished line is capped too");
+    assert.ok(progress.log[0].endsWith("[redacted]"), "the secret is replaced before the line is cut");
+    for (const text of [progress.log.join("\n"), progress.error ?? "", error.message, error.output])
+      for (const part of [secret.slice(0, 10), secret.slice(10)]) assert.ok(!text.includes(part), `${part} in ${text.slice(-300)}`);
+  } finally { f.cleanup(); }
+});
+
 test("github-pr: without gh, or when gh is signed out, the board shows an error and does nothing", async () => {
   const f = fixture();
   try {
@@ -337,7 +356,7 @@ test("GitHub remote: a main that accepts direct pushes stays local", async () =>
     // Local Approve works as before.
     const card = await reviewedCard(f);
     const integration = new Integration(f.board, f.data);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
   } finally { f.cleanup(); }
 });
 
@@ -353,7 +372,7 @@ test("GitHub remote: local Approve on a protected main refuses until the operato
     const card = await reviewedCard(f);
     const integration = new Integration(f.board, f.data);
     const before = git(f.repo, "rev-parse", "main");
-    assert.throws(() => integration.approve(card, integration.review(card).fingerprint), /acme\/widgets only accepts pull requests.*Integration.*board's settings/s);
+    await assert.rejects(integration.approve(card, integration.review(card).fingerprint), /acme\/widgets only accepts pull requests.*Integration.*board's settings/s);
     assert.equal(git(f.repo, "rev-parse", "main"), before, "local main was not touched");
 
     f.board.setIntegration(f.repoBoard.id, "local");
@@ -361,7 +380,7 @@ test("GitHub remote: local Approve on a protected main refuses until the operato
     detected = await detectGithubIntegration(f.board, f.repoBoard.id, f.github, true);
     assert.equal(detected?.integration, "local", "an explicit local choice is never overridden");
     assert.match(detected!.integrationNote, /stays Local merge because you chose it/);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
   } finally { f.cleanup(); }
 });
 
@@ -391,7 +410,7 @@ test("GitHub remote: when gh is missing, signed out, or GitHub cannot say, the m
     // Unknown protection does not block local Approve: behavior is as before the check existed.
     const card = await reviewedCard(f);
     const integration = new Integration(f.board, f.data);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
   } finally { f.cleanup(); }
 });
 
@@ -418,7 +437,7 @@ test("publish as PR: a card merged into local main goes back to Review, opens a 
     const integration = new Integration(f.board, f.data);
     const delivered: string[] = [];
     integration.onDelivered = kind => { delivered.push(kind); };
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
     const candidate = git(worktree, "rev-parse", "HEAD");
     const mergedTip = git(f.repo, "rev-parse", "main");
     assert.equal(f.board.getCard(card.id)?.locallyMerged, true);
@@ -482,10 +501,10 @@ test("publish as PR: refused on a local board and for a branch carrying other lo
     f.board.setIntegration(f.repoBoard.id, "local");
     const integration = new Integration(f.board, f.data);
     const first = await reviewedCard(f, "First");
-    integration.approve(first, integration.review(first).fingerprint);
+    await integration.approve(first, integration.review(first).fingerprint);
     // Started from local main after the first merge, so its branch contains that merge.
     const second = await reviewedCard(f, "Second");
-    integration.approve(second, integration.review(second).fingerprint);
+    await integration.approve(second, integration.review(second).fingerprint);
     await assert.rejects(integration.publishLocalMerge(f.board.getCard(first.id)!, f.github), /Switch this board to GitHub pull requests/);
 
     f.board.setIntegration(f.repoBoard.id, "github-pr");
@@ -543,7 +562,7 @@ async function locallyMergedCard(f: Fixture, remoteFile: string, remoteContent: 
   f.board.setIntegration(f.repoBoard.id, "local");
   const card = await reviewedCard(f);
   const integration = new Integration(f.board, f.data);
-  integration.approve(card, integration.review(card).fingerprint);
+  await integration.approve(card, integration.review(card).fingerprint);
   const candidate = git(join(f.data, "worktrees", card.id), "rev-parse", "HEAD");
   f.board.setIntegration(f.repoBoard.id, "github-pr");
   const branch = `topiary/${card.id}`;

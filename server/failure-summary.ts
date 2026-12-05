@@ -49,6 +49,25 @@ export function isRunTimeout(error: string | null | undefined): boolean {
 }
 
 /**
+ * `message` with `advice` added to its first line. A push error's later lines are the hook's output, which the card
+ * shows as output, so advice appended at the end would land inside it.
+ */
+export function adviseOnFirstLine(message: string, advice: string): string {
+  const [first, ...rest] = message.split("\n");
+  return [`${first.replace(/\.$/, "")}. ${advice}`, ...rest].join("\n");
+}
+
+/**
+ * Fits `text` in `max` characters by cutting its middle: the first line says what failed, and a command's output ends
+ * with the failing check.
+ */
+export function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const first = text.split("\n", 1)[0].slice(0, Math.floor(max / 4));
+  return `${first}\n…${text.slice(first.length - max + 2)}`;
+}
+
+/**
  * A few words on why a Failed card failed, for its board tile. Reads the latest run's error text (see the worker's
  * `finish` calls) and the PR state; the full text stays on the card's details. Null when nothing explains it.
  */

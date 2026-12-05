@@ -157,17 +157,8 @@ export const repoBoard = z
   })
   .meta({ id: "Board" });
 export type RepoBoard = z.infer<typeof repoBoard>;
-/** A file that conflicted on `cards` distinct cards within `conflictHotspotDays` (src/model.ts). */
-const conflictHotspot = z.strictObject({
-  file: z.string(),
-  cards: z.number(),
-  cardIds: z.array(z.string()),
-  lastAt: z.string(),
-});
-export type ConflictHotspot = z.infer<typeof conflictHotspot>;
 /** A board in the board list, with its lanes' counts and what is new on it. */
 export const listedBoard = repoBoard.extend({
-  conflictHotspots: z.array(conflictHotspot),
   cardCounts: z.partialRecord(
     z.enum([...cardStatus.options, "reviewWaiting"]),
     z.number(),
@@ -391,6 +382,9 @@ export const autoReviewJob = z
     followUps: z.string(),
     requests: z.string(),
     followUpsIssued: z.number(),
+    /** What the last verdict on this run said, and its reason; empty for a run no verdict has judged, and on older reviews whose record doesn't show which verdict they reached. */
+    verdict: z.enum(["", "approve", "request_changes", "needs_human"]),
+    verdictReason: z.string(),
     /** JSON `{ base, tree, text }`: the merge base, tree and card text a reviewer hand-off judged (see `AutoReview`); empty for every other outcome. */
     reviewedWork: z.string(),
     /** The run whose hand-off this row repeats for a later attempt, without an agent review; empty for a real review. */
@@ -415,6 +409,65 @@ export const autoReviewEntry = autoReviewJob
   })
   .meta({ id: "AutoReviewEntry" });
 export type AutoReviewEntry = z.infer<typeof autoReviewEntry>;
+/**
+ * Where a card stands, as unconscious-development's contract TaskState (docs/contract/task-state.schema.json, which
+ * tests/task-state.test.ts checks it against). See docs/contract/README.md for how Topiary fills each field.
+ */
+export const taskState = z
+  .strictObject({
+    contract: z.literal(1),
+    key: z.string(),
+    cardId: z.string(),
+    status: z.enum([
+      "triage",
+      "ready",
+      "running",
+      "review",
+      "done",
+      "failed",
+      "archived",
+    ]),
+    /** The agent reviewer's latest verdict, as a contract Verdict; null before the first. */
+    verdict: z
+      .strictObject({
+        contract: z.literal(1),
+        verdict: z.enum(["approve", "request_changes", "needs_human"]),
+        reason: z.string(),
+        criteria: z.array(
+          z.strictObject({
+            id: z.string(),
+            verdict: z.enum(["met", "unmet", "needs-run", "after-deploy"]),
+            evidence: z.string(),
+          }),
+        ),
+        findings: z.array(
+          z.strictObject({
+            severity: z.enum(["blocker", "major", "minor"]),
+            category: z.enum([
+              "bug",
+              "testing",
+              "maintainability",
+              "documentation",
+              "security",
+              "performance",
+            ]),
+            title: z.string(),
+            why: z.string(),
+            fix: z.string(),
+            path: z.string(),
+            line: z.number().optional(),
+          }),
+        ),
+      })
+      .nullable(),
+    /** The commit that brought the card into main, or null. */
+    mergedSha: z.string().nullable(),
+    /** The card's pull request, or null. */
+    prUrl: z.string().nullable(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: "TaskState" });
+export type TaskState = z.infer<typeof taskState>;
 export const mergeFailure = z.strictObject({
   cardId: z.string(),
   files: z.array(z.string()),
@@ -467,10 +520,15 @@ const readyFlag = z.strictObject({
 export type ReadyFlag = z.infer<typeof readyFlag>;
 export const readyCheck = z.strictObject({ flags: z.array(readyFlag) });
 
-/** A run's changes against main, one patch per file. `fingerprint` is what Approve and comments must send back. */
+/**
+ * A run's changes against main: every changed file, with its patch. `fingerprint` is what Approve and comments must
+ * send back. Past a 2 MB display budget, the remaining files have a null `patch`; line comments can't go on them.
+ */
 export const reviewDiff = z.strictObject({
   fingerprint: z.string(),
-  files: z.array(z.strictObject({ path: z.string(), patch: z.string() })),
+  files: z.array(
+    z.strictObject({ path: z.string(), patch: z.string().nullable() }),
+  ),
 });
 export type ReviewDiff = z.infer<typeof reviewDiff>;
 /**
@@ -532,6 +590,32 @@ export const runningItem = z.strictObject({
   continues: z.boolean(),
 });
 export type RunningItem = z.infer<typeof runningItem>;
+/** Every board's running view (`runningView` in shared/card-state.ts), for `topiary running` and the Herdr sidebar. */
+export const runningView = z.strictObject({
+  active: z.array(runningItem),
+  /** The cards waiting for you, trimmed to what a pane shows. */
+  waiting: z.array(
+    card.pick({
+      id: true,
+      title: true,
+      repo: true,
+      status: true,
+      reviewWait: true,
+      reviewAction: true,
+      reviewSince: true,
+      updatedAt: true,
+      failureSummary: true,
+    }),
+  ),
+  /** How many will start without you, by kind. */
+  queued: z.strictObject({
+    total: z.number(),
+    runs: z.number(),
+    reviews: z.number(),
+    drafts: z.number(),
+    prs: z.number(),
+  }),
+});
 
 /** One open pull request as gh lists it for the Pull requests page. Nested GitHub objects keep the fields gh sends. */
 const repoPullRequest = z.strictObject({

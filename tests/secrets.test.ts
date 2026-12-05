@@ -15,7 +15,7 @@ import type { Integration } from "../server/integration.js";
 import { LogBuffer } from "../server/logs.js";
 import { parseDraftReply } from "../server/pr-draft.js";
 import { Readiness } from "../server/readiness.js";
-import { addSecret, addWebhookSecret, redact } from "../server/secrets.js";
+import { addSecret, addWebhookSecret, redact, redactingStream } from "../server/secrets.js";
 import { startServer } from "./server.js";
 
 async function until<T>(read: () => Promise<T | undefined | false>, what: string): Promise<T> {
@@ -45,6 +45,20 @@ const script = (path: string, body: string) => { writeFileSync(path, `#!/bin/sh\
 const emit = (event: unknown) => `printf '%s\\n' '${JSON.stringify(event)}'`;
 /** A fake process waits here until the test creates `file`, so the test can look at what was stored mid-stream. */
 const waitFor = (file: string) => `while [ ! -f "${file}" ]; do sleep 0.05; done`;
+
+test("a stream redacted on its own hides a secret written in parts, though another stream's output came between them", () => {
+  const secret = "interleaved_secret_value_for_the_test";
+  addSecret(secret);
+  const stdout = redactingStream(), stderr = redactingStream();
+  // How a reader that mixes the two streams sees the chunks arrive.
+  const mixed = [stdout.write(`token ${secret.slice(0, 12)}`), stderr.write("checking\n"), stdout.write(`${secret.slice(12)} is set\n`), stdout.end(), stderr.end()].join("");
+  assert.equal(mixed, "token checking\n[redacted] is set\n");
+  // A stream that ends on most of a secret replaces it; a short tail that only might start one is kept.
+  const cut = redactingStream();
+  assert.equal(cut.write(`end ${secret.slice(0, 20)}`) + cut.end(), "end [redacted]");
+  const short = redactingStream();
+  assert.equal(short.write(`end ${secret.slice(0, 3)}`) + short.end(), `end ${secret.slice(0, 3)}`);
+});
 
 test("a run with the Discord webhook set leaves no copy of it in the logs or the database", async () => {
   const home = mkdtempSync(join(tmpdir(), "topiary-secrets-"));
@@ -374,7 +388,7 @@ test("a finished agent review stores its details, requested changes, handoff and
     board.setStatus(card.id, "ready");
     const run = board.claim(card.id); board.finish(run.id, "review");
     board.beginAutoReview(card.id, run.id);
-    board.finishAutoReview(run.id, "needs_human", `Saw ${token}`, "", [{ path: "a.ts", comment: `Drop ${token}` }], `Handoff ${token}`, { humanChecks: [`Rotate ${token}`] });
+    board.finishAutoReview(run.id, "needs_human", `Saw ${token}`, "", [{ severity: "blocker", category: "security", title: `Leaks ${token}`, why: `Logs ${token}`, fix: `Drop ${token}`, path: "a.ts" }], `Handoff ${token}`, { humanChecks: [`Rotate ${token}`] });
     const job = board.getAutoReviewJob(run.id)!;
     assert.deepEqual(JSON.parse(job.humanChecks), ["Rotate [redacted]"]);
     assert.ok(!JSON.stringify(job).includes(token), JSON.stringify(job));

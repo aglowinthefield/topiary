@@ -92,7 +92,7 @@ test("a reply on a card waiting on dependencies is saved without promising a run
       "This card waits on unfinished cards, so Topiary saves your reply without starting a run. Run again once they are Done to send it to Pi.");
     await reply.fill("Call it parse");
     await page.getByRole("button", { name: "Save reply" }).click();
-    for (let i = 0; i < 50 && posts.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    while (posts.length < 2) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(posts.map(([path]) => path), ["/api/boards/board/cards/card/comments", "/api/boards/board/cards/card/request-changes"], "the reply is saved as requested changes");
   } finally { await browser.close(); await server.close(); }
 });

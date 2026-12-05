@@ -43,7 +43,7 @@ test("a blocked Ready card shows a waiting badge, and details list, link, add an
     const child = ready.getByRole("button", { name: /child card/ });
     await child.waitFor();
     // A blocked card stays in Ready; only one of its two dependencies is unfinished.
-    assert.equal((await child.getByTestId("waiting-badge").textContent())?.trim(), "Waiting on 1");
+    assert.equal((await child.getByTestId("waiting-badge").textContent())?.trim(), "After parent card");
     assert.equal(await child.getByTestId("waiting-badge").getAttribute("title"), "Starts after parent card is Done");
     assert.equal(await ready.getByRole("button", { name: /free card/ }).getByTestId("waiting-badge").count(), 0);
 
@@ -53,12 +53,12 @@ test("a blocked Ready card shows a waiting badge, and details list, link, add an
     await details.waitFor();
     assert.deepEqual(await details.getByTestId("dependency").evaluateAll(items => items.map(item => item.textContent)), ["parent cardrunningRemove", "merged cardfinishedRemove"]);
     await details.getByRole("button", { name: "Remove dependency on parent card" }).click();
-    for (let i = 0; i < 50 && !changes.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    while (!changes.length) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(changes, [{ method: "DELETE", path: "/api/boards/board/cards/child/dependencies/parent", input: null }]);
     const add = details.getByLabel("Add dependency");
     assert.deepEqual(await add.locator("option").allTextContents(), ["Add dependency…", "free card"], "offers cards it does not already depend on");
     await add.selectOption({ label: "free card" });
-    for (let i = 0; i < 50 && changes.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    while (changes.length < 2) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(changes[1], { method: "POST", path: "/api/boards/board/cards/child/dependencies", input: { dependsOn: "free" } });
 
     // Each dependency links to its card; that card names the cards waiting on it.

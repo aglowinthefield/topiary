@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/aglowinthefield/unconscious-development/docs/contract/verdict.schema.json",
+  "title": "Verdict",
+  "description": "A review of one task's change against its criteria, with findings outside them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "verdict",
+    "reason",
+    "criteria",
+    "findings"
+  ],
+  "properties": {
+    "contract": {
+      "const": 1
+    },
+    "verdict": {
+      "enum": [
+        "approve",
+        "request_changes",
+        "needs_human"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict",
+          "evidence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A criterion id like AC3, or an invariant id like billing/I2."
+          },
+          "verdict": {
+            "enum": [
+              "met",
+              "unmet",
+              "needs-run",
+              "after-deploy"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          }
+        },
+        "allOf": [
+          {
+            "description": "met, unmet and needs-run carry evidence; only after-deploy may leave it empty",
+            "if": {
+              "properties": {
+                "verdict": {
+                  "enum": [
+                    "met",
+                    "unmet",
+                    "needs-run"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "evidence": {
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "category",
+          "title",
+          "why",
+          "fix",
+          "path"
+        ],
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ]
+          },
+          "category": {
+            "enum": [
+              "bug",
+              "testing",
+              "maintainability",
+              "documentation",
+              "security",
+              "performance"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "why": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fix": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "description": "an unmet criterion rules out approve",
+      "if": {
+        "properties": {
+          "criteria": {
+            "contains": {
+              "properties": {
+                "verdict": {
+                  "const": "unmet"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "not": {
+              "const": "approve"
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "a blocker finding rules out approve",
+      "if": {
+        "properties": {
+          "findings": {
+            "contains": {
+              "properties": {
+                "severity": {
+                  "const": "blocker"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "not": {
+              "const": "approve"
+            }
+          }
+        }
+      }
+    },
+    {
+      "description": "a needs-run criterion nobody has run means needs_human",
+      "if": {
+        "properties": {
+          "criteria": {
+            "contains": {
+              "properties": {
+                "verdict": {
+                  "const": "needs-run"
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "verdict": {
+            "const": "needs_human"
+          }
+        }
+      }
+    }
+  ]
+}

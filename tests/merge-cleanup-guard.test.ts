@@ -101,13 +101,21 @@ test("a merge with a newer unpushed attempt keeps the worktree and branch, with 
   } finally { f.cleanup(); }
 });
 
-test("a merge of the latest pushed run removes the worktree and branch, and the card can be reopened after", async () => {
+test("a merge of the latest pushed run waits for a pending local approval, then cleans up and allows reopen", async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f);
     await approve(f, card.id);
     const [pr] = f.prs();
     f.setPrs([{ ...pr, headRefOid: git(f.origin, "rev-parse", `topiary/${card.id}`), ...merged(f.squashMerge(`topiary/${card.id}`)) }]);
+    // A local approval recorded before a restart survives its in-memory hold.
+    const [run] = f.board.listRuns(card.id), tip = branchTip(f, card.id)!;
+    f.board.recordApproval(card.id, run.id, tip);
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.equal(f.board.getCard(card.id)?.status, "review");
+    assert.equal(branchTip(f, card.id), tip);
+    assert.ok(existsSync(join(f.data, "worktrees", card.id)));
+    f.board.cancelApproval(card.id, run.id);
     await f.sync.syncBoard(f.repoBoard.id);
     assert.equal(f.board.getCard(card.id)?.status, "done");
     assert.equal(existsSync(join(f.data, "worktrees", card.id)), false, "the worktree is removed");

@@ -1,7 +1,7 @@
 // The board as a terminal sees it: the web board's lanes and card badges, as text. The badge rules come from
 // shared/card-state.ts, which the web app uses too (Node 24 strips its types), so the terminal and the browser
 // cannot disagree on "Your turn".
-import { cardActivity, needsYouStatuses, needsYourReview, reviewActionText, reviewWaitText, waitingOn } from "../shared/card-state.ts";
+import { cardActivity, needsYourReview, reviewActionText, reviewWaitText, waitingOn } from "../shared/card-state.ts";
 import { repoName } from "../src/repo-appearance.ts";
 import { c, clip, paint, plain, width } from "./cli-style.mjs";
 
@@ -82,33 +82,6 @@ const yourStep = card => card.status === "review" ? { label: reviewActionText(ca
 const plural = (count, word) => count ? `${count} ${word}${count === 1 ? "" : "s"}` : "";
 
 /**
- * Every board at once, for `running`. `work` is `/api/running`, the server's scheduler state: the runs, agent reviews,
- * PR drafts and automatic PR openings going now, shown longest first, and those it has queued (hook fixes waiting for a
- * run slot, drafts waiting for a drafting slot, cards waiting to have their PR opened). Then the cards waiting for you,
- * as Today lists them, leaving out cards Topiary carries on with (`continues`: all of `work` but a PR draft written at
- * Review for the Approve dialog) and cards whose start is queued; and how many will start without you: those queued
- * items, Ready cards pickup will choose (on boards with pickup on and no integration error, not waiting on a
- * dependency), queued starts and agent reviews in line. A card counts once per kind, so a
- * draft still running from an earlier attempt does not hide its queued run or review.
- */
-export function runningView(work, cards, boards) {
-  const handled = new Set(work.filter(item => item.continues).map(item => item.cardId));
-  const doing = kind => new Set(work.filter(item => !item.queued && item.kind === kind).map(item => item.cardId));
-  const running = doing("run"), reviewing = doing("review");
-  const pickup = new Set(boards.filter(item => item.autoPickupEnabled && !item.integrationError).map(item => item.repo));
-  const waiting = cards.filter(card => needsYouStatuses.includes(card.status) && !handled.has(card.id) && !card.startQueued && (card.status !== "review" || needsYourReview(card)))
-    .sort((a, b) => needsYouStatuses.indexOf(a.status) - needsYouStatuses.indexOf(b.status) || (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""));
-  const queued = kind => work.filter(item => item.queued && item.kind === kind).length;
-  const runs = cards.filter(card => !running.has(card.id) && (card.startQueued || (card.status === "ready" && !card.blocked && pickup.has(card.repo)))).length + queued("run");
-  const reviews = cards.filter(card => !reviewing.has(card.id) && card.reviewWait === "agent_review" && card.reviewQueue).length;
-  const drafts = queued("draft"), prs = queued("pr");
-  return {
-    active: work.filter(item => !item.queued).sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "")),
-    waiting, queued: { total: runs + reviews + drafts + prs, runs, reviews, drafts, prs },
-  };
-}
-
-/**
  * An item's second line in `room` columns: the tag and the short `fixed` fields in full, then the repository and the
  * free `text` sharing what is left, the repository taking at most half unless the text is shorter. So a long
  * repository name cannot push the time or the tool off the line.
@@ -121,7 +94,7 @@ function detail(tag, repo, fixed, text, room) {
   return `  ${tag.color(tag.label)}${c.dim(fields.map(field => ` · ${field}`).join(""))}`;
 }
 
-/** {@link runningView} for a narrow pane: two lines per item, the card's title and then what it is doing. */
+/** `runningView` (shared/card-state.ts) for a narrow pane: two lines per item, the card's title and then what it is doing. */
 export function renderRunning({ active, waiting, queued }, { width: cols = 40, now = Date.now() } = {}) {
   const room = Math.max(10, cols - 2);
   const heading = (label, color, count) => `${color("▍")}${c.bold(color(label))} ${c.dim(String(count))}`;
@@ -149,7 +122,7 @@ export function runningScreen(view, { rows = 24, ...options } = {}) {
   return { head: [[count("Running", c.warn, view.active.length), count("Waiting", blue, view.waiting.length), count("Queued", c.info, view.queued.total)].join(c.dim(" · "))], body };
 }
 
-/** {@link runningView} as tab-separated lines for a pipe, each led by its section, with every field on one line. */
+/** `runningView` (shared/card-state.ts) as tab-separated lines for a pipe, each led by its section, with every field on one line. */
 export const runningLines = ({ active, waiting, queued }, now = Date.now()) => [
   ...active.map(work => ["running", work.kind, work.cardId, work.repo, elapsed(work.startedAt, now) || "-", work.tool || "-", work.title].map(plain).join("\t")),
   ...waiting.map(card => ["waiting", card.id, card.repo, yourStep(card).label, card.title].map(plain).join("\t")),

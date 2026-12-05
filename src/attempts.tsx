@@ -12,6 +12,7 @@ import {
   type Run,
 } from "./model.js";
 import { costByKind, runKindLabels } from "./run-kinds.js";
+import { ErrorMessage } from "./error-message.js";
 import { formatCost, usageTitle, type UsageFields } from "./usage.js";
 
 // Cost of one attempt or review. Older attempts without a usage record show "—", never $0.
@@ -49,9 +50,12 @@ export function reworkSummary(
 export function SendBackBadge({
   card,
   jobs,
+  short = false,
 }: {
   card: Pick<Card, "status" | "reviewerSendBacks">;
   jobs?: AutoReviewJob[];
+  /** The count alone in plain small print, for a board tile; what happens next stays in the hover. */
+  short?: boolean;
 }) {
   const text = sendBackText(card);
   if (!text) return null;
@@ -69,13 +73,19 @@ export function SendBackBadge({
     : atLimit
       ? " The agent still reviews the next attempt and can approve it, but if it asks for changes again, the card comes to you."
       : ` After ${maxReviewerSendBacks} send-backs, the reviewer's next request for changes comes to you.`;
+  const props = {
+    "data-testid": "send-back-count",
+    title: `The agent reviewer sent this card back to its implementer.${limit}\n${reasons.length ? reasons.join("\n") : "Open the card for the reviewer's reasons."}`,
+    className: "tabular-nums",
+  };
+  if (short)
+    return (
+      <span {...props}>
+        Sent back {card.reviewerSendBacks}/{maxReviewerSendBacks}
+      </span>
+    );
   return (
-    <Badge
-      tone={atLimit ? "success" : "warning"}
-      data-testid="send-back-count"
-      title={`The agent reviewer sent this card back to its implementer.${limit}\n${reasons.length ? reasons.join("\n") : "Open the card for the reviewer's reasons."}`}
-      className="tabular-nums"
-    >
+    <Badge tone={atLimit ? "success" : "warning"} {...props}>
       {text}
     </Badge>
   );
@@ -330,9 +340,9 @@ export function AttemptList({
                     </div>
                   )}
                   {run.error && (
-                    <p className="px-4 pt-3 text-xs text-destructive">
-                      {run.error}
-                    </p>
+                    <div className="px-4 pt-3 text-xs text-destructive">
+                      <ErrorMessage error={run.error} />
+                    </div>
                   )}
                   <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words p-4 font-mono text-[11px] leading-5 text-foreground/75">
                     {run.output ||

@@ -20,12 +20,28 @@ Then start one server. Both of these use port 4317 and the same data directory:
 - `topiary service install` runs it in the background on http://127.0.0.1:4317 and updates it.
 - On Windows, neither works yet: follow [Windows](docs/server.md#windows).
 
-## Your first card
+## Your first ten minutes
 
-1. **Add a repository** on the setup screen, which runs the `topiary doctor` checks and shows each fix.
-2. **Create a card**: take setup's small first card, or run `topiary add fix the flaky login test` in the repo.
-3. Move the setup card from **Triage** to **Ready** (the CLI card is already Ready), then **Start** it. A run uses paid model tokens.
-4. **Review the diff** when Pi finishes, then **Approve and merge into local main** or **Request changes**.
+Try Topiary on a throwaway repository first, so your first card can't change real code. Pi still runs as you and can reach your other files, so the [trust model](docs/security.md) applies here too.
+
+1. Make the repository. Its README has two typos for Pi to fix:
+
+   ```sh
+   mkdir ~/topiary-sandbox && cd ~/topiary-sandbox
+   git init -b main
+   echo "This repositry is a sandbox for trying Topiary. It holds nothing you would mind loosing." > README.md
+   git add README.md && git commit -m "Add a README with two typos"
+   ```
+
+2. Open the board and enter `~/topiary-sandbox` as the repository. The setup screen first runs the `topiary doctor` checks and shows a fix for each failure.
+3. Create setup's first card, **Fix typos in the README**, then click **Move to Ready** and **Start**. The run costs about $0.10 to $0.50 in model tokens.
+4. When Pi finishes, the card moves to **Review**. A second Pi agent reviews it, using more tokens, and then the card waits for you.
+5. Read the diff, which should change only `README.md`, and click **Approve and merge into local main**. To see a retry instead, comment on a line and click **Request changes**.
+6. Check that it landed: `git -C ~/topiary-sandbox log --oneline` shows the card's commit and its merge on `main`, and `README.md` now says "repository" and "losing".
+
+If you already have a board, the setup screen doesn't appear. Run `topiary board-add` and then `topiary add fix the typos in README.md` in `~/topiary-sandbox`, and start the card from **Ready**.
+
+To clean up, open the repository's edit (pencil) dialog, click **Remove repository from Topiary**, and delete `~/topiary-sandbox`. Then add a real repository with **Add repository**, or `topiary board-add` inside it, and capture work with `topiary add fix the flaky login test`.
 
 Docs: [Reference](docs/reference.md) · [CLI](docs/cli.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Trust model](docs/security.md) · [Contributing](CONTRIBUTING.md) · [Hermes comparison](docs/hermes.md)
 

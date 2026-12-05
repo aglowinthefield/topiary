@@ -117,12 +117,24 @@ test("a manual retry of a local conflict repair waits for human Approve", async 
   assert.equal(item.board.repairMergeRun(card.id), null);
 });
 
+test("Review again waits for the local approval hold, even before an approval is recorded", async t => {
+  const item = fixture(t), { card, run } = item.reviewedCard();
+  item.reply("no verdict");
+  await item.auto.tick();
+  item.board.hold(card.id);
+  try {
+    assert.equal(await item.offered(card.id), undefined);
+    await assert.rejects(() => item.integration.reviewAgain(card), /stopped without a verdict/);
+  } finally { item.board.release(card.id); }
+  assert.equal(await item.offered(card.id), run.id);
+});
+
 test("a local Approve clears the retry while it waits for a reviewer", async t => {
   const item = fixture(t), { card, run } = item.reviewedCard();
   item.reply("no verdict");
   await item.auto.tick();
   await item.integration.reviewAgain(card);
-  assert.equal(item.integration.approve(card, item.integration.reviewFingerprint(card)).status, "done");
+  assert.equal((await item.integration.approve(card, item.integration.reviewFingerprint(card))).status, "done");
   assert.equal(item.board.queuedRetry(run.id), undefined);
   assert.equal(item.board.getAutoReviewJob(run.id)?.requeued, 0);
   await item.integration.dependentUpdatesSettled();
@@ -133,7 +145,7 @@ test("a review that ended with a verdict does not offer Review again", async t =
   for (const verdict of [
     '{"verdict":"approve","reason":"Fine"}',
     '{"verdict":"needs_human","reason":"Needs a product call"}',
-    '{"verdict":"request_changes","reason":"Typo","changes":[{"path":"README.md","comment":"Fix the typo"}]}',
+    '{"verdict":"request_changes","reason":"Typo","changes":[{"path":"README.md","severity":"minor","category":"documentation","title":"Typo","why":"Typo.","fix":"Fix the typo"}]}',
   ]) {
     item.reply(verdict);
     const { card, run } = item.reviewedCard(verdict);

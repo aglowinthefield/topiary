@@ -672,11 +672,6 @@ test("every route answers what the contract says", async () => {
       { params: { board: L } },
       200,
     );
-    await hit(
-      "POST /api/boards/:board/conflict-hotspots/dismiss",
-      { params: { board: L }, json: { file: "feature.txt" } },
-      200,
-    );
     await hit("DELETE /api/boards/:board/cards/:card/conflict", on(L, F2), 200);
     // Feature merged into local main only: publishing it opens a pull request, and then local main can go back to origin's.
     await hit(
@@ -805,6 +800,7 @@ test("every route answers what the contract says", async () => {
     const H = await create(L, "HANG-ME", { source: "contract" });
     await hit("POST /api/boards/:board/cards/:card/start", on(L, H), 202);
     await hit("GET /api/running", {}, 200);
+    await hit("GET /api/running/view", {}, 200);
     await hit("GET /api/cards", {}, 200);
     await hit("GET /metrics", {}, 200);
     await hit("POST /api/boards/:board/cards/:card/stop", on(L, H), 202);
@@ -1026,6 +1022,18 @@ test("every route answers what the contract says", async () => {
 
     // Board-wide reads, now that the boards hold cards, runs and chats.
     const all = await hit("GET /api/boards/:board/cards", cards(L), 200);
+    // With a key, the card it made as a contract TaskState.
+    const feature = await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=contract-feature" },
+      200,
+    );
+    assert.equal(feature.cardId, F);
+    await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=no-such-key" },
+      404,
+    );
     await hit(
       "POST /api/boards/:board/cards-seen",
       {
@@ -1038,6 +1046,7 @@ test("every route answers what the contract says", async () => {
     await hit("GET /api/cards", {}, 200);
     await hit("GET /api/stats", { query: "?days=all" }, 200);
     await hit("GET /api/running", {}, 200);
+    await hit("GET /api/running/view", {}, 200);
 
     // Every route was called, and all but the ones listed above answered a success.
     const missing = Object.keys(api).filter((key) => !answered.has(key as Key));

@@ -108,3 +108,43 @@ export function splitPending(text: string): { safe: string; pending: string } {
 export function settlePending(pending: string): string {
   return pending.length < minLength ? pending : redacted;
 }
+
+/**
+ * One output stream, redacted as it arrives: `write` returns the text that is safe to keep and holds back a tail that
+ * could be a secret's start, and `end` returns that tail settled. Redact each stream on its own before cutting it into
+ * lines, capping it or mixing it with another stream: any of those can split a secret so `redact` no longer sees it.
+ */
+export function redactingStream() {
+  let pending = "";
+  return {
+    write(chunk: string): string {
+      const split = splitPending(pending + chunk);
+      pending = split.pending;
+      return split.safe;
+    },
+    end(): string { const rest = settlePending(pending); pending = ""; return rest; },
+  };
+}
+
+/** Redact both the original stream and the text after removing terminal color sequences. */
+export function gitOutputStream() {
+  const raw = redactingStream(), rendered = redactingStream();
+  let state: "text" | "escape" | "csi" = "text";
+  const strip = (chunk: string) => {
+    let text = "";
+    for (const char of chunk) {
+      if (char === "\x1b") { state = "escape"; continue; }
+      if (state === "escape" && char === "[") { state = "csi"; continue; }
+      if (state === "csi") { if (char >= "@" && char <= "~") state = "text"; continue; }
+      state = "text";
+      text += char;
+    }
+    return rendered.write(text);
+  };
+  return { write: (chunk: string) => strip(raw.write(chunk)), end: () => strip(raw.end()) + rendered.end() };
+}
+
+export function safeGitOutput(text: string): string {
+  const stream = gitOutputStream();
+  return stream.write(text) + stream.end();
+}

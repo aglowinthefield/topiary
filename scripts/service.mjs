@@ -5,7 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { delimiter, dirname, join, win32 } from "node:path";
+import { delimiter, dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir } from "../server/data-dir.ts";
 
@@ -14,9 +14,10 @@ const LABEL = "dev.topiary.server", UPDATE_LABEL = "dev.topiary.update";
 const NAMES = { service: "topiary.service", update: "topiary-update.service", timer: "topiary-update.timer", label: LABEL, updateLabel: UPDATE_LABEL, logs: "topiary", task: "Topiary" };
 
 /**
- * Every path the service uses, from the environment, so tests can point them at a temporary home.
+ * Every path the service uses, from the environment, so tests can point them at a temporary home. `userHome` is the
+ * account's home in the user database, which no caller's HOME or XDG_CONFIG_HOME changes.
  */
-export function servicePaths(env = process.env, platform = process.platform) {
+export function servicePaths(env = process.env, platform = process.platform, userHome = userInfo().homedir) {
   const home = env.HOME || homedir();
   const config = env.XDG_CONFIG_HOME || join(home, ".config");
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -26,6 +27,8 @@ export function servicePaths(env = process.env, platform = process.platform) {
   return {
     root, node, npm: join(dirname(node), platform === "win32" ? "npm.cmd" : "npm"),
     envFile: join(config, "topiary", "topiary.env"),
+    // Written by the launchd server agent at each start; see LOAD_ENV_RECORD.
+    dataDirRecord: join(userHome, "Library", "Application Support", "Topiary", "service-data-dir"),
     units, unitFile: join(units, unit), names: NAMES,
     logs: join(home, "Library", "Logs", NAMES.logs),
     home,
@@ -57,6 +60,11 @@ TOPIARY_HOST=${host}
 `;
 }
 
+// Unit values expand `%` specifiers, and ExecStart= and Environment= split on spaces outside quotes. systemd takes a
+// `$` in the executable path literally, and refuses one holding a quote however it is escaped.
+const unitText = text => text.replace(/%/g, "%%");
+const unitWord = text => `"${unitText(text).replace(/[\\"]/g, "\\$&")}"`;
+
 /** systemd user units: the server, and a timer that fetches updates every 2 minutes. */
 export function systemdUnits(paths, path) {
   const service = `# Written by topiary service install; it rewrites this file. Put your own changes in topiary.service.d/.
@@ -66,10 +74,10 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-WorkingDirectory=${paths.root}
-Environment=PATH=${path}
-EnvironmentFile=-${paths.envFile}
-ExecStart=${paths.npm} start
+WorkingDirectory=${unitText(paths.root)}
+Environment=${unitWord(`PATH=${path}`)}
+EnvironmentFile=-${unitText(paths.envFile)}
+ExecStart=${unitWord(paths.npm)} start
 Restart=always
 RestartSec=5
 
@@ -82,10 +90,10 @@ Description=Check for Topiary updates
 
 [Service]
 Type=oneshot
-WorkingDirectory=${paths.root}
-Environment=PATH=${path}
-EnvironmentFile=-${paths.envFile}
-ExecStart=${join(paths.root, "scripts", "update.sh")}
+WorkingDirectory=${unitText(paths.root)}
+Environment=${unitWord(`PATH=${path}`)}
+EnvironmentFile=-${unitText(paths.envFile)}
+ExecStart=${unitWord(join(paths.root, "scripts", "update.sh"))}
 `;
   const timer = `# Written by topiary service install.
 [Unit]
@@ -102,9 +110,15 @@ WantedBy=timers.target
 }
 
 const xml = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-// launchd has no EnvironmentFile, so a shell loads the env file and then becomes the command.
-const withEnv = command => `set -a; [ -f "$0" ] && . "$0"; set +a; exec ${command}`;
+// launchd has no EnvironmentFile, so a shell loads the env file ($0) and then becomes the command ("$@"). Both are
+// arguments rather than script text, so a path keeps its spaces, quotes and dollars.
+const LOAD_ENV = 'set -a; [ -f "$0" ] && . "$0"; set +a; exec "$@"';
+// The server's shell also records the data directory the server will use (server/data-dir.ts: TOPIARY_DATA_DIR from its
+// working directory, else under its HOME) in the file named by $1, since `ps` shows a process's environment only joined
+// by spaces. Stop and uninstall end that directory's runs (serviceDataDir).
+const LOAD_ENV_RECORD = 'set -a; [ -f "$0" ] && . "$0"; set +a; d=${TOPIARY_DATA_DIR:-$HOME/.local/share/topiary}; case $d in /*) ;; *) d=$PWD/$d ;; esac; printf %s "$d" > "$1" || rm -f "$1"; shift; exec "$@"';
 
+/** `command` is what follows `/bin/sh -c`: the script, then its arguments. */
 function plist(label, paths, path, command, extra) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -112,7 +126,7 @@ function plist(label, paths, path, command, extra) {
 <dict>
   <key>Label</key><string>${label}</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/sh</string><string>-c</string><string>${xml(withEnv(command))}</string><string>${xml(paths.envFile)}</string></array>
+  <array>${["/bin/sh", "-c", ...command].map(arg => `<string>${xml(arg)}</string>`).join("")}</array>
   <key>WorkingDirectory</key><string>${xml(paths.root)}</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(path)}</string></dict>
 ${extra}
@@ -126,8 +140,8 @@ ${extra}
 /** launchd agents: the server, kept alive, and the update check every 2 minutes. */
 export function launchdAgents(paths, path) {
   return {
-    [`${LABEL}.plist`]: plist(LABEL, paths, path, `"${paths.npm}" start`, "  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>"),
-    [`${UPDATE_LABEL}.plist`]: plist(UPDATE_LABEL, paths, path, `"${join(paths.root, "scripts", "update.sh")}"`, "  <key>StartInterval</key><integer>120</integer>"),
+    [`${LABEL}.plist`]: plist(LABEL, paths, path, [LOAD_ENV_RECORD, paths.envFile, paths.dataDirRecord, paths.npm, "start"], "  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>"),
+    [`${UPDATE_LABEL}.plist`]: plist(UPDATE_LABEL, paths, path, [LOAD_ENV, paths.envFile, join(paths.root, "scripts", "update.sh")], "  <key>StartInterval</key><integer>120</integer>"),
   };
 }
 
@@ -196,23 +210,20 @@ const WINDOWS_RESTART = "On Windows, a restart ends any active runs at once, car
 const RESTARTING = "Topiary restarts once agent reviews, chats and pull request work in progress finish; card runs keep going through the restart. The board shows it draining until then.";
 
 /**
- * The data directory of the service running as `pid` (its main process, whose environment the service manager set
- * from the env file when it started), else what the env file says now, else the default under the home directory.
+ * The data directory of the service as it last started, which the env file may no longer say: on Linux from the
+ * environment of its main process `pid`, on macOS from the record its shell wrote (`LOAD_ENV_RECORD`). Else what the
+ * env file says now, else the default under the home directory. Relative to the checkout, where the server runs.
  */
-function serviceDataDir(paths, pid) {
-  const env = pid ? processEnv(pid) : {};
-  if (env.TOPIARY_DATA_DIR || env.HOME) return env.TOPIARY_DATA_DIR || join(env.HOME, ".local", "share", "topiary");
-  let set;
-  try { set = /^TOPIARY_DATA_DIR=(.*)$/m.exec(readFileSync(paths.envFile, "utf8"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2"); } catch { /* No env file. */ }
-  return set || join(paths.home, ".local", "share", "topiary");
-}
-
-/** TOPIARY_DATA_DIR and HOME from a running process's environment: /proc on Linux, `ps eww` on macOS. */
-function processEnv(pid) {
-  let text;
-  try { text = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").join("\n"); }
-  catch { text = (exec("ps", ["eww", "-o", "command=", "-p", String(pid)], { allowFail: true }).stdout ?? "").split(/\s+/).join("\n"); }
-  return Object.fromEntries([...text.matchAll(/^(TOPIARY_DATA_DIR|HOME)=(.+)$/gm)].map(match => [match[1], match[2]]));
+function serviceDataDir(paths, platform, pid) {
+  const fallback = home => join(home, ".local", "share", "topiary");
+  let found;
+  if (platform === "linux") {
+    let env = {};
+    try { env = Object.fromEntries(readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").map(entry => /^(TOPIARY_DATA_DIR|HOME)=(.*)$/s.exec(entry)?.slice(1)).filter(Boolean)); } catch { /* Not running. */ }
+    if (env.TOPIARY_DATA_DIR || env.HOME) found = env.TOPIARY_DATA_DIR || fallback(env.HOME);
+  } else try { found = readFileSync(paths.dataDirRecord, "utf8"); } catch { /* Installed before the record, or never started. */ }
+  if (!found) try { found = /^TOPIARY_DATA_DIR=(.*)$/m.exec(readFileSync(paths.envFile, "utf8"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2"); } catch { /* No env file. */ }
+  return resolve(paths.root, found || fallback(paths.home));
 }
 
 /**
@@ -261,12 +272,12 @@ function drain(env, log) {
   log(RESTARTING);
 }
 
-/** Runs one `topiary service` action. `log` prints one line. */
-export function service(action, { host, yes = false, env = process.env, platform = process.platform, log = console.log } = {}) {
+/** Runs one `topiary service` action. `log` prints one line; `userHome` stands in for the account's home in tests. */
+export function service(action, { host, yes = false, env = process.env, platform = process.platform, log = console.log, userHome } = {}) {
   if (platform !== "linux" && platform !== "darwin" && platform !== "win32") throw new Error("topiary service supports Linux (systemd), macOS (launchd) and Windows (Task Scheduler).");
   if ((action === "stop" || action === "uninstall") && !yes) throw new Error(`${ACTIVE_RUNS} Repeat with --yes to confirm.`);
   if (action === "restart" && platform === "win32" && !yes) throw new Error(`${WINDOWS_RESTART} Repeat with --yes to confirm.`);
-  const paths = servicePaths(env, platform);
+  const paths = servicePaths(env, platform, userHome);
   const run = { linux: systemd, darwin: launchd, win32: windows }[platform];
   return run(action, paths, { host, env, log });
 }
@@ -288,7 +299,7 @@ function systemd(action, paths, { host, env, log }) {
     const linger = exec("loginctl", ["show-user", userInfo().username, "-p", "Linger", "--value"], { allowFail: true });
     if (linger.stdout?.trim() === "no") log("Topiary starts when you log in. To start it at boot and keep it running after logout, run: loginctl enable-linger");
   } else if (action === "uninstall") {
-    const dataDir = serviceDataDir(paths, mainPid());
+    const dataDir = serviceDataDir(paths, "linux", mainPid());
     exec("systemctl", ["--user", "disable", "--now", service, timer], { allowFail: true });
     endCardRuns(dataDir, log);
     for (const name of [service, update, timer]) rmSync(join(paths.units, name), { force: true });
@@ -296,7 +307,7 @@ function systemd(action, paths, { host, env, log }) {
     log(`Removed the Topiary units. Settings stay in ${paths.envFile}, and data in the data directory.`);
   } else if (action === "start") { ctl("start", service); log("Started Topiary."); }
   else if (action === "stop") {
-    const dataDir = serviceDataDir(paths, mainPid());
+    const dataDir = serviceDataDir(paths, "linux", mainPid());
     ctl("stop", service);
     endCardRuns(dataDir, log);
     log("Stopped Topiary. It starts again at your next login unless you uninstall it.");
@@ -313,29 +324,29 @@ function launchd(action, paths, { host, env, log }) {
   const { label: serverLabel, updateLabel } = paths.names;
   const domain = `gui/${process.getuid?.() ?? userInfo().uid}`;
   const loaded = label => exec("launchctl", ["print", `${domain}/${label}`], { allowFail: true }).status === 0;
-  const mainPid = () => Number(/\bpid = (\d+)/.exec(exec("launchctl", ["print", `${domain}/${serverLabel}`], { allowFail: true }).stdout ?? "")?.[1]) || null;
   const agents = launchdAgents(paths, servicePath(paths, env));
   const plistPath = label => join(paths.units, `${label}.plist`);
   if (action === "install") {
     ensureEnvFile(paths, host, log);
     buildUi(paths, log);
-    mkdirSync(paths.logs, { recursive: true });
+    for (const dir of [paths.logs, dirname(paths.dataDirRecord)]) mkdirSync(dir, { recursive: true });
     for (const file of writeFiles(paths.units, agents)) log(`Wrote ${file}.`);
     exec("launchctl", ["bootout", `${domain}/${updateLabel}`], { allowFail: true });
     exec("launchctl", ["bootstrap", domain, plistPath(updateLabel)]);
     if (loaded(serverLabel)) log("Topiary is already running. To load the new plist, wait for active runs to finish, then run topiary service stop --yes and topiary service start.");
     else { exec("launchctl", ["bootstrap", domain, plistPath(serverLabel)]); log("Started Topiary."); }
   } else if (action === "uninstall") {
-    const dataDir = serviceDataDir(paths, mainPid());
+    const dataDir = serviceDataDir(paths, "darwin");
     for (const label of [serverLabel, updateLabel]) { exec("launchctl", ["bootout", `${domain}/${label}`], { allowFail: true }); rmSync(plistPath(label), { force: true }); }
     endCardRuns(dataDir, log);
+    rmSync(paths.dataDirRecord, { force: true });
     log(`Removed the Topiary agents. Settings stay in ${paths.envFile}, and data in the data directory.`);
   } else if (action === "start") {
     if (loaded(serverLabel)) exec("launchctl", ["kickstart", `${domain}/${serverLabel}`]);
     else exec("launchctl", ["bootstrap", domain, plistPath(serverLabel)]);
     log("Started Topiary.");
   } else if (action === "stop") {
-    const dataDir = serviceDataDir(paths, mainPid());
+    const dataDir = serviceDataDir(paths, "darwin");
     exec("launchctl", ["bootout", `${domain}/${serverLabel}`]);
     endCardRuns(dataDir, log);
     log("Stopped Topiary. It starts again at your next login unless you uninstall it.");
@@ -403,7 +414,16 @@ export function serviceCheck(env = process.env, platform = process.platform) {
   const file = paths.unitFile;
   if (!existsSync(file)) return { status: "info", name: "service", detail: "not installed; topiary service install keeps the server running and up to date" };
   const text = readFileSync(file, platform === "win32" ? "utf16le" : "utf8");
-  const npm = { linux: /^ExecStart=(\S+) start$/m, darwin: /exec "([^"]+)" start/, win32: /-Npm "([^"]+)"/ }[platform].exec(text)?.[1];
+  // Units and plists from before paths were quoted or passed as arguments hold the older forms.
+  let npm;
+  if (platform === "win32") npm = /-Npm "([^"]+)"/.exec(text)?.[1];
+  else if (platform === "linux") {
+    const [, quoted, old] = /^ExecStart=(?:"((?:[^"\\]|\\.)*)"|(\S+)) start$/m.exec(text) ?? [];
+    npm = old ?? quoted?.replace(/\\(.)|%(%)/g, "$1$2");
+  } else {
+    const [, argument, old] = /<string>([^<]*)<\/string><string>start<\/string>|exec "([^"]+)" start/.exec(text) ?? [];
+    npm = old ?? argument?.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  }
   if (npm && !existsSync(npm)) return { status: "fail", name: "service", detail: `${file} runs ${npm}, which no longer exists; wait for active runs to finish, then run topiary service stop --yes followed by topiary service install` };
   return { status: "pass", name: "service", detail: file };
 }

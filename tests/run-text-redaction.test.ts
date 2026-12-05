@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describeToolCall } from "../server/failure-summary.js";
 import { reviewerVerdict } from "../server/auto-review.js";
 import { parseDraftReply } from "../server/pr-draft.js";
-import { fetchOriginBestEffort } from "../server/origin.js";
+import { fetchOriginBestEffortAsync } from "../server/origin.js";
 import { initialPiStreamState, reducePiEvent } from "../server/pi-events.js";
 import { addSecret, redact } from "../server/secrets.js";
 
@@ -53,19 +53,20 @@ test("a reply's provider error is redacted before each caller cuts it", () => {
     const error = (() => { try { parse(settle); } catch (caught) { return (caught as Error).message; } return ""; })();
     assertNoPart(error);
   }
-  // A reply that is not JSON is quoted, cut at 300 characters, in the agent review's error.
+  // A reply that is not JSON is never quoted in the agent review's error, so no cut can keep part of a secret in it.
   const notJson = `${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `${"t".repeat(290)}${token}` }] } })}\n${JSON.stringify({ type: "agent_settled", aborted: false })}\n`;
-  assert.throws(() => reviewerVerdict(notJson), (error: Error) => { assertNoPart(error.message); return true; });
+  assert.throws(() => reviewerVerdict(notJson), /^Error: Agent review reply was not a JSON object$/);
 });
 
-test("a failed fetch's warning is redacted before it is cut", () => {
+test("a failed fetch's warning is redacted before it is cut", async () => {
   const repo = mkdtempSync(join(tmpdir(), "topiary-cut-"));
   try {
     execFileSync("git", ["init", "-q", repo]);
     // Git prints "fatal: '<remote>'". A relative remote puts the token at byte 490 regardless of TMPDIR.
     const remote = `${"a".repeat(200)}/${"b".repeat(200)}/${"c".repeat(80)}${token}`;
     execFileSync("git", ["-C", repo, "remote", "add", "origin", remote]);
-    const warning = fetchOriginBestEffort(repo)!;
+    const warning = await fetchOriginBestEffortAsync(repo);
+    assert.ok(warning);
     assertNoPart(warning);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
