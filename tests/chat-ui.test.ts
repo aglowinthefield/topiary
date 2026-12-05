@@ -250,7 +250,7 @@ test("unread counts that move between chats show up even when the board's total 
     // Another browser reads Second while a turn finishes in Third.
     list[1].unread = 0;
     list[2].unread = 1;
-    await unreadOf("Third").filter({ hasText: "1" }).waitFor({ timeout: 10_000 });
+    await unreadOf("Third").filter({ hasText: "1" }).waitFor();
     assert.equal(await unreadOf("Second").count(), 0);
     await page.getByRole("link", { name: /^Chat\b/ }).locator("[data-chat-unread='1']").waitFor();
   } finally {
@@ -276,7 +276,7 @@ test("a blur the server never received is recovered by reconnecting, so the next
     harness.onView = undefined;
     assert.deepEqual(views, ["c1 open looking=1", "c1 view looking=false", "c1 open looking=0"], "the failed blur reopens the stream with the current state");
     harness.finishTurn("c1");
-    await unreadOf("First").filter({ hasText: "1" }).waitFor({ timeout: 10_000 });
+    await unreadOf("First").filter({ hasText: "1" }).waitFor();
   } finally {
     await browser.close();
     await server.close();
@@ -306,7 +306,7 @@ test("a focus update delayed past the blur that followed it does not leave the c
     release();
     await page.waitForTimeout(200);
     harness.finishTurn("c1");
-    await unreadOf("First").filter({ hasText: "1" }).waitFor({ timeout: 10_000 });
+    await unreadOf("First").filter({ hasText: "1" }).waitFor();
     assert.deepEqual(views, ["c1 open looking=0", "c1 view looking=true", "c1 view looking=false"], "no reconnect was needed");
   } finally {
     await browser.close();

@@ -407,6 +407,15 @@ test("repository boards expand home paths, inherit roots, and isolate cards", as
     assert.deepEqual([staleText.status, staleText.data.code], [409, "card_changed"]);
     assert.match((await request(`/boards/${first.id}/cards/${followUp.id}`, "PATCH", { title: "Plan", body: "", checked: "Follow-up" })).data.error, /checked must hold the title and body/);
     assert.equal((await request(`/boards/${first.id}/cards/${followUp.id}`, "PATCH", { title: "Plan", body: "", checked: { title: "Follow-up", body: "" } })).data.title, "Plan");
+    const db = new DatabaseSync(join(home, "data", "topiary.sqlite"));
+    try {
+      for (const attempt of [1, 2]) {
+        db.prepare("INSERT INTO runs(id,cardId,attempt,status,sessionId) VALUES (?,?,?,'review','session')").run(`run-${attempt}`, followUp.id, attempt);
+        await request(`/boards/${first.id}/cards`, "POST", { title: `Later ${attempt}`, body: "", source: "follow-up", idempotencyKey: `follow-up:run-${attempt}:0` });
+      }
+    } finally { db.close(); }
+    const found = await request(`/boards/${first.id}/cards/${followUp.id}/follow-ups?runId=run-2&runId=run-1`);
+    assert.deepEqual(found.data.map((item: { title: string }) => item.title), ["Later 2", "Later 1"]);
     assert.match((await request(`/boards/${first.id}/cards/${followUp.id}/follow-ups?runId=nope`)).data.error, /runId must name one of this card's runs/);
   } catch (error) {
     // A reset connection says nothing about why the server went away, so keep what it printed and how it ended.
@@ -586,6 +595,8 @@ echo '${JSON.stringify({ type: "agent_settled", aborted: false })}'
       return { status: response.status, data: await response.json() };
     }
     const board = (await request("/boards", "POST", { repo })).data;
+    // An agent review claiming attempt 1 first would refuse the next attempt; this test is about a person's request.
+    assert.equal((await request(`/boards/${board.id}/settings`, "PATCH", { autoReviewEnabled: false })).status, 200);
     const card = (await request(`/boards/${board.id}/cards`, "POST", { title: "Rework", body: "" })).data;
     const base = `/boards/${board.id}/cards/${card.id}`;
     await request(`${base}/status`, "POST", { status: "ready" });

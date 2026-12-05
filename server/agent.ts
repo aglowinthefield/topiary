@@ -82,7 +82,8 @@ export function settledReply(stream: string, { toolUse = false }: { toolUse?: bo
   if (!settled) throw new Error("Pi never reported agent_settled");
   if (aborted) throw new Error("the run was aborted");
   if (toolUse ? messages < 1 : messages !== 1) throw new Error(`expected ${toolUse ? "an" : "1"} assistant message, got ${messages}`);
-  if (stopReason !== "stop") throw new Error(`stop reason was ${JSON.stringify(stopReason ?? null)}${errorMessage ? ` (${errorMessage.slice(0, 500)})` : ""}`);
+  // The provider's message is kept whole: callers redact it before they cut it (secrets.ts redactedHead).
+  if (stopReason !== "stop") throw new Error(`stop reason was ${JSON.stringify(stopReason ?? null)}${errorMessage ? ` (${errorMessage})` : ""}`);
   if (!text?.trim()) throw new Error("the reply had no text");
   return text;
 }

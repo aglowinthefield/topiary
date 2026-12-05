@@ -108,7 +108,7 @@ test("a failed automatic push is recorded for a person and not retried for the s
 });
 
 test("an automatic pull request shows once in its phase: queued for a draft slot, drafting, then opening; a failed open asks for you", async () => {
-  const { runningView } = await import(new URL("../scripts/cli-board.mjs", import.meta.url).href);
+  const { runningView } = await import("../shared/card-state.ts");
   const item = fixture();
   try {
     item.board.setAutoPullRequest(item.repoBoard.id, true);
@@ -209,7 +209,7 @@ test("with auto-review on, a card the reviewer sent back or approved is not open
     await later();
     const sent = item.reviewedCard(), sentRun = item.board.listRuns(sent.id)[0];
     item.board.beginAutoReview(sent.id, sentRun.id);
-    item.board.finishAutoReview(sentRun.id, "needs_human", "Sent back", "f".repeat(64), [{ path: "a", comment: "fix" }]);
+    item.board.finishAutoReview(sentRun.id, "needs_human", "Sent back", "f".repeat(64), [{ severity: "blocker", category: "bug", title: "Broken", why: "It breaks.", fix: "fix", path: "a" }]);
     const approved = item.reviewedCard(), approvedRun = item.board.listRuns(approved.id)[0];
     item.board.beginAutoReview(approved.id, approvedRun.id);
     item.board.finishAutoReview(approvedRun.id, "pull_request", "ok", "f".repeat(64));

@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { doctor, report } from "./doctor.mjs";
 import { commandHelp, overview, suggest, usageLine } from "./cli-help.mjs";
 import { c, columns, layout, paint, plain, pretty, watch } from "./cli-style.mjs";
-import { renderBoard, renderRunning, runningLines, runningScreen, runningView } from "./cli-board.mjs";
-import { agentApproved, approveAllOrder, approveInOrder, mergesLocally } from "../shared/card-state.ts";
+import { renderBoard, renderRunning, runningLines, runningScreen } from "./cli-board.mjs";
+import { agentApproved, approveAllOrder, approveInOrder, mergesLocally, runningView } from "../shared/card-state.ts";
 import { backupDatabase, restoreDatabase } from "../server/backup.ts";
 import { dataDir } from "../server/data-dir.ts";
 import { configuredPort } from "../shared/port.ts";
@@ -85,7 +85,7 @@ async function request(origin, path, method = "GET", input, timeoutMs = 10000) {
   }
   const data = await response.json().catch(() => null);
   // The server's text goes to a terminal, so it loses escape sequences and line breaks on the way.
-  if (!response.ok) throw new Error(`Topiary ${response.status}: ${plain(data?.error ?? response.statusText)}`);
+  if (!response.ok) throw Object.assign(new Error(`Topiary ${response.status}: ${plain(data?.error ?? response.statusText)}`), { status: response.status });
   return data;
 }
 
@@ -250,10 +250,11 @@ async function main() {
   if (!(command in expected) && command !== "pickup" && !variadic.includes(command)) throw unknown(command);
   if ((command === "board" || command === "board-add" || command === "open") && args.length > 1 || command === "pr" && args.length > 2) throw new Error(`Invalid arguments for ${command}\n${usageLine(command)}`);
   if (command === "attach" && args.length < 2) throw new Error(`attach needs a card ID and at least one file\n${usageLine(command)}`);
-  if (command === "board" || command === "board-add" || command === "open" ? false : command === "pr" ? !args.length : command === "pickup" ? args.length > 1 || (args.length === 1 && !["on", "off", "reset"].includes(args[0])) : command === "limits" ? args.length > 1 || (args.length === 1 && !["on", "off"].includes(args[0])) : command === "agents" ? args.length > 1 || (args.length === 1 && !/^(auto|\d{1,2})$/.test(args[0])) : variadic.includes(command) ? !args.length && command !== "add" : args.length !== expected[command]) throw new Error(`Invalid arguments for ${command}\n${usageLine(command)}`);
+  if (command === "board" || command === "board-add" || command === "open" ? false : command === "pr" ? !args.length : command === "pickup" ? args.length > 1 || (args.length === 1 && !["on", "off", "reset"].includes(args[0])) : command === "limits" ? args.length > 1 || (args.length === 1 && !["on", "off"].includes(args[0])) : command === "agents" ? args.length > 1 || (args.length === 1 && !/^(auto|\d{1,2})$/.test(args[0])) : variadic.includes(command) ? !args.length && command !== "add" : args.length !== (command === "show" && opts.key !== undefined ? 0 : expected[command])) throw new Error(`Invalid arguments for ${command}\n${usageLine(command)}`);
   if (command === "add" && opts.title !== undefined) throw new Error("add takes its title as words, not --title");
   if (!["create", "edit", "add"].includes(command) && (opts.title !== undefined || opts.body !== undefined)) throw new Error("--title and --body are only valid with create, add or edit");
-  if (command !== "create" && command !== "add" && (opts.key !== undefined || opts.priority !== undefined || opts.source !== undefined || opts.triage)) throw new Error("--key, --priority, --source and --triage are only valid with create or add");
+  if (command !== "create" && command !== "add" && command !== "show" && opts.key !== undefined) throw new Error("--key is only valid with create, add or show");
+  if (command !== "create" && command !== "add" && (opts.priority !== undefined || opts.source !== undefined || opts.triage)) throw new Error("--priority, --source and --triage are only valid with create or add");
   if (opts.priority !== undefined && priorityValue(opts.priority) === null) throw new Error("Priority must be a whole number from -100 to 100, or low, normal, high, or urgent");
   if (command !== "close" && (opts.reason !== undefined || opts.note !== undefined)) throw new Error("--reason and --note are only valid with close");
   if (opts.note !== undefined && opts.reason === undefined) throw new Error("--note needs --reason; use --reason other for free text");
@@ -340,7 +341,11 @@ async function main() {
   }
   if (command === "running") {
     if (opts.board) throw new Error("--board is not valid with running; it covers every board");
-    const load = async () => runningView(...await Promise.all(["/api/running", "/api/cards", "/api/boards"].map(route => request(origin, route))));
+    // One small request; a server older than /api/running/view answers 404, so build the same view from the three lists.
+    const load = () => request(origin, "/api/running/view").catch(async error => {
+      if (error.status !== 404) throw error;
+      return runningView(...await Promise.all(["/api/running", "/api/cards", "/api/boards"].map(route => request(origin, route))));
+    });
     if (opts.watch) return watch(load, (view, { rows, cols }) => runningScreen(view, { width: cols, rows }));
     const view = await load();
     if (opts.json) console.log(JSON.stringify(view, null, 2));
@@ -442,6 +447,11 @@ async function main() {
       ...reviews.map(job => `review ${job.runId}\t${job.state}\t${job.agent || "-"}\t${usageText(job)}`),
       `total\t${total.cost === null ? "—" : usageText(total)}${total.incomplete && total.cost !== null ? "\t(older attempts not recorded)" : ""}`,
     ]);
+  } else if (command === "show" && opts.key !== undefined) {
+    // The card's state as UD's contract TaskState (docs/contract/); the server answers 404 for a key no card has.
+    const state = await request(origin, `${path}/cards?key=${encodeURIComponent(opts.key)}`);
+    const verdict = state.verdict ? `${state.verdict.verdict}\t${oneRow(state.verdict.reason)}` : "none";
+    print(state, opts.json, [`key\t${oneRow(state.key)}`, `id\t${state.cardId}`, `status\t${state.status}`, `verdict\t${verdict}`, `merged\t${state.mergedSha ?? "no"}`, `pull request\t${state.prUrl ?? "none"}`, `updated\t${state.updatedAt}`]);
   } else if (command === "show") {
     const id = args[0];
     const card = await findCard(origin, path, id);

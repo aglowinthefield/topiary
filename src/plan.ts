@@ -5,14 +5,15 @@ export type Subtask = { id: string; title: string; body: string; dependsOn: stri
  * Reads the last fenced `topiary-plan` block in an agent report: a JSON array of
  * `{ id, title, body, dependsOn? }`. Returns the subtasks in an order where every one follows its dependencies,
  * or an error naming what is wrong (bad JSON, duplicate or unknown ids, a cycle).
- * A report without the block has no plan.
+ * A report without the block has no plan. An empty list is a plan with nothing to do, such as a conflict hotspot card
+ * whose files are all ordinary churn.
  */
 export function parsePlan(report: string): { subtasks: Subtask[] } | { error: string } | null {
   const blocks = [...report.matchAll(/^```topiary-plan[ \t]*\n([\s\S]*?)^```[ \t]*$/gm)];
   if (!blocks.length) return null;
   let data: unknown;
   try { data = JSON.parse(blocks[blocks.length - 1][1]); } catch { return { error: "The plan is not valid JSON." }; }
-  if (!Array.isArray(data) || !data.length) return { error: "The plan must be a non-empty list." };
+  if (!Array.isArray(data)) return { error: "The plan must be a list." };
   const subtasks: Subtask[] = [];
   for (const raw of data) {
     const item = raw as Record<string, unknown> | null;

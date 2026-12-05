@@ -4,7 +4,7 @@ import { createHistogram } from "node:perf_hooks";
 /**
  * Measures whether blocking child processes stall the server. Server modules import `execFileSync` from here
  * instead of node:child_process. It takes a call-site label first, `<file>.<function>.<step>` such as
- * `integration.approve.fast-forward`, unique to one call in the source, and records how long the call blocked under it.
+ * `integration.snapshot.add`, unique to one call in the source, and records how long the call blocked under it.
  * Helpers like `git()` take the label from their caller. A call that blocks longer than `warnAfterMs` logs a warning.
  * The event-loop delay is sampled alongside. Both start empty on every restart; /metrics shows them (docs/metrics.md).
  */

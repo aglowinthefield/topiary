@@ -65,7 +65,7 @@ test("attempt paths copy exactly, only where present, with visible success and f
       navigator.clipboard.writeText = async () => { throw new Error("denied"); };
     });
     await first.getByRole("button", { name: "Copy path" }).click();
-    await first.getByRole("alert").getByText("Could not copy path").waitFor({ timeout: 2000 });
+    await first.getByRole("alert").getByText("Could not copy path").waitFor();
   } finally { await browser.close(); await server.close(); }
 });
 

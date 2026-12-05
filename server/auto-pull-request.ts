@@ -1,4 +1,5 @@
 import type { Board, Card } from "./board.js";
+import { adviseOnFirstLine } from "./failure-summary.js";
 
 /**
  * Opens the pull request for Review cards on github-pr boards that turned on automatic pull requests (see
@@ -66,7 +67,7 @@ export class AutoPullRequest {
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.board.recordPullRequestError(card.id, `Topiary could not open the pull request automatically: ${message}. Review it and Approve to open it yourself.`);
+      this.board.recordPullRequestError(card.id, adviseOnFirstLine(`Topiary could not open the pull request automatically: ${message}`, "Review it and Approve to open it yourself."));
       this.board.noteCard(card.id, `Topiary could not open the pull request automatically: ${message}`);
       console.error(`Could not open a pull request automatically for card ${card.id}: ${message}`);
     }

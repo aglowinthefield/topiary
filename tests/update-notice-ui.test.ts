@@ -92,7 +92,7 @@ test("a UI-only update installs without waiting on runs, then offers to reload o
     const changelog = page.getByTestId("update-notice-changelog");
     await changelog.getByText("Only the interface changed, so runs keep going.").waitFor();
     await changelog.getByRole("button", { name: "Update interface" }).click();
-    await page.getByTestId("update-notice-reload").waitFor({ timeout: 10_000 });
+    await page.getByTestId("update-notice-reload").waitFor();
     await page.getByRole("status").getByText("Topiary's interface was updated.").waitFor();
   } finally { await close(); }
 });

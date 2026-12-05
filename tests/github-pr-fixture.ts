@@ -33,7 +33,8 @@ if (fs.existsSync(path.join(dir, "auth-fail"))) { console.error("You are not log
 if (args[0] === "auth" && args[1] === "status") { console.log("Logged in to github.com"); process.exit(0); }
 if (args[0] === "pr" && args[1] === "list") {
   const head = flag("--head");
-  console.log(JSON.stringify(prs.filter(pr => !head || pr.headRefName === head).reverse().slice(0, Number(flag("--limit") ?? 30)).map(pick)));
+  if (!head && fs.existsSync(path.join(dir, "list-fail"))) { console.error("HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)"); process.exit(1); }
+  console.log(JSON.stringify(prs.filter(pr => (!pr.repo || pr.repo === flag("--repo")) && (!head || pr.headRefName === head) && (flag("--state") !== "open" || pr.state === "OPEN")).reverse().slice(0, Number(flag("--limit") ?? 30)).map(pick)));
   process.exit(0);
 }
 if (args[0] === "pr" && args[1] === "view") {
@@ -62,7 +63,7 @@ if (args[0] === "pr" && args[1] === "ready") {
 if (args[0] === "pr" && args[1] === "merge") {
   if (fs.existsSync(path.join(dir, "merge-error"))) { process.stderr.write(fs.readFileSync(path.join(dir, "merge-error"), "utf8")); process.exit(1); }
   const pr = prs.find(item => item.number === Number(args[2]));
-  if (!pr || flag("--match-head-commit") !== pr.headRefOid) { console.error("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"); process.exit(1); }
+  if (!pr || !flag("--match-head-commit") || flag("--match-head-commit") !== pr.headRefOid) { console.error("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)"); process.exit(1); }
   const outcome = fs.existsSync(path.join(dir, "merge-outcome")) ? fs.readFileSync(path.join(dir, "merge-outcome"), "utf8").trim() : "";
   if (outcome === "queue") pr.isInMergeQueue = true;
   else if (outcome === "already") { Object.assign(pr, { state: "MERGED", mergedAt: new Date().toISOString(), mergedBy: { login: "topiary-bot" }, mergeCommit: { oid: "e".repeat(40) } }); console.error("! Pull request acme/widgets#" + pr.number + " was already merged"); }
@@ -81,17 +82,38 @@ if (args[0] === "run" && args[1] === "view") {
 }
 // A commit's combined checks come from commit-checks.json, a map of sha to state; a commit not in it has no checks.
 const rollup = sha => { const store = path.join(dir, "commit-checks.json"), state = (fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, "utf8")) : {})[sha]; return state ? { state } : null; };
+// main's merge queue config: each object(expression: "refs/heads/main:<path>") the query asks for, read from origin's main
+// (FAKE_GH_ORIGIN); an expression naming any other ref finds nothing. config-fail fails the read, and config-override.json
+// replaces fields of the answer, as GitHub would for a binary or truncated blob.
+function readConfig() {
+  const query = args.find(arg => arg.startsWith("query=")), repository = { ref: { name: "main" } };
+  for (const [, alias, expression] of query.matchAll(/(\\w+): object\\(expression: "([^"]+)"\\)/g)) {
+    const file = expression.startsWith("refs/heads/main:") ? expression.slice("refs/heads/main:".length) : null;
+    let text = null;
+    try { if (file && process.env.FAKE_GH_ORIGIN) text = require("node:child_process").execFileSync("git", ["-C", process.env.FAKE_GH_ORIGIN, "show", "main:" + file], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch {}
+    repository[alias] = text === null ? null : { oid: "blob", text, isTruncated: false };
+  }
+  const override = path.join(dir, "config-override.json");
+  if (fs.existsSync(override)) Object.assign(repository, JSON.parse(fs.readFileSync(override, "utf8")));
+  return repository;
+}
+if (args.some(arg => arg.includes("mergify0")) && !args.some(arg => arg.includes("fragment CardPr"))) {
+  if (fs.existsSync(path.join(dir, "config-fail"))) { console.error("HTTP 502: Bad Gateway"); process.exit(1); }
+  console.log(JSON.stringify({ data: { repository: readConfig() } }));
+  process.exit(0);
+}
 // main's tip is origin's (FAKE_GH_ORIGIN), as GitHub would report it.
-if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes("qualifiedName"))) {
+if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes("qualifiedName")) && !args.some(arg => arg.includes("fragment CardPr"))) {
   const oid = require("node:child_process").execFileSync("git", ["-C", process.env.FAKE_GH_ORIGIN, "rev-parse", "main"], { encoding: "utf8" }).trim();
   console.log(JSON.stringify({ data: { repository: { ref: { target: { oid, statusCheckRollup: rollup(oid) } } } } }));
   process.exit(0);
 }
 // One PR's live merge state, from prs.json. baseRefName falls back to the --base it was created with.
 if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes("isMergeQueueEnabled"))) {
-  const pr = prs.find(item => item.number === Number((args.find(arg => arg.startsWith("number=")) ?? "").slice(7)));
+  const repo = args.find(arg => arg.startsWith("owner=")).slice(6) + "/" + args.find(arg => arg.startsWith("name=")).slice(5);
+  const pr = prs.find(item => (!item.repo || item.repo === repo) && item.number === Number((args.find(arg => arg.startsWith("number=")) ?? "").slice(7)));
   console.log(JSON.stringify({ data: { viewer: { login: "topiary-bot" }, repository: { pullRequest: pr && {
-    state: pr.state, isDraft: !!pr.isDraft, baseRefName: pr.baseRefName ?? pr.base ?? "main", headRefOid: pr.headRefOid, mergeable: pr.mergeable ?? "UNKNOWN",
+    headRepository: { nameWithOwner: pr.headRepo ?? repo }, headRefName: pr.headRefName, state: pr.state, isDraft: !!pr.isDraft, baseRefName: pr.baseRefName ?? pr.base ?? "main", headRefOid: pr.headRefOid, mergeable: pr.mergeable ?? "UNKNOWN",
     isMergeQueueEnabled: !!pr.isMergeQueueEnabled, isInMergeQueue: !!pr.isInMergeQueue, autoMergeRequest: pr.autoMergeRequest ?? null, mergedBy: pr.mergedBy ?? null,
     mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit.oid, parents: { totalCount: pr.mergeParents ?? 1 } } : null,
     commits: { nodes: [{ commit: { oid: pr.headRefOid, statusCheckRollup: rollup(pr.headRefOid) } }] },
@@ -149,7 +171,9 @@ if (args[0] === "api" && args[1] === "graphql") {
     repository[alias] = pr ? node(pr, ["repository", alias]) : null;
     if (!pr) errors.push({ path: ["repository", alias], message: "Could not resolve to a PullRequest with the number of " + lookup + "." });
   }
-  reply({ repository });
+  const config = query.includes("mergify0") ? readConfig() : undefined;
+  if (config && fs.existsSync(path.join(dir, "config-fail"))) errors.push({ path: ["config"], message: "HTTP 502: Bad Gateway" });
+  reply({ repository, config });
 }
 // Issue comments made through the REST API (Topiary's status comment) live in issue-comments.json; comment-error fails them too.
 if (args[0] === "api" && /\\/issues\\/(\\d+\\/comments|comments\\/\\d+)$/.test(args.find(arg => arg.startsWith("repos/")) ?? "")) {

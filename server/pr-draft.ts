@@ -5,7 +5,7 @@ import type { Card, Run } from "./board.js";
 import { settledReply } from "./agent.js";
 import { githubMarkdown } from "./github-markdown.js";
 import { defaultSemanticTypes, semanticTitleProblem, type SemanticTitleRules } from "../src/pr-title.js";
-import { redact, redactedTail, redactValue } from "./secrets.js";
+import { redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
 import { execFileSync } from "./blocking.js";
 
 /** What a repository requires of a pull request title and body, read from its own files. */
@@ -167,7 +167,7 @@ export function draftPrompt(card: Card, run: Run, rules: PullRequestRules, diff:
 export function parseDraftReply(stream: string): { title: string; body: string } {
   let text: string;
   try { text = settledReply(stream, { toolUse: true }); }
-  catch (error) { throw new Error(`The drafting agent did not finish: ${(error as Error).message}`); }
+  catch (error) { throw new Error(`The drafting agent did not finish: ${redactedHead((error as Error).message, 600)}`); }
   const json = text.trim().replace(/^```(?:json)?\s*\n([\s\S]*)\n```$/, "$1");
   let answer: unknown;
   try { answer = JSON.parse(json); }
@@ -183,7 +183,7 @@ export function parseDraftReply(stream: string): { title: string; body: string }
 function progressLine(line: string): string {
   let event: { type?: string; toolName?: string; args?: { path?: string }; message?: { role?: string } };
   try { event = JSON.parse(line); } catch { return ""; }
-  if (event.type === "tool_execution_start") return `Reading ${event.args?.path ?? event.toolName ?? "a file"}`;
+  if (event.type === "tool_execution_start") return redact(`Reading ${event.args?.path ?? event.toolName ?? "a file"}`);
   if (event.type === "turn_start") return "Model is thinking";
   if (event.type === "message_end" && event.message?.role === "assistant") return "Model replied";
   return "";

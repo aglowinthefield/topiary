@@ -81,6 +81,7 @@ type Described = { value: unknown; server: boolean; rule: RegExp };
  * functions. It refuses by throwing or by returning false.
  */
 type Examples = { valid: unknown[]; invalid: unknown[]; described?: Described[]; alsoChecks?: (parsed: any) => unknown };
+const shown = { url: "https://github.com/example/repo/pull/7", head: "b".repeat(40), method: "direct" };
 const fingerprint = "a".repeat(64);
 const icon = repoIcons[0],
   color = Object.keys(repoColors)[0];
@@ -164,6 +165,10 @@ const bodies: Partial<Record<Key, Examples>> = {
   "POST /api/telemetry/doctor": { valid: [{}, ...emptyOptions, { checks: "pi" }, { checks: ["pi", 1, "other"] }, { checks: Array(51).fill("pi") }], invalid: [null] },
   "POST /api/boards": repoPath,
   "PATCH /api/boards/:board": repoPath,
+  "POST /api/boards/:board/pull-requests/:number/merge": {
+    valid: [shown, { ...shown, method: "mergify" }, { ...shown, method: "trunk" }],
+    invalid: [{ method: "direct", head: shown.head }, { url: shown.url, head: shown.head }, { url: shown.url, method: "direct" }, { ...shown, head: "abc123" }, { ...shown, method: "squash" }],
+  },
   "PATCH /api/boards/:board/settings": {
     valid: [
       { icon, color },
@@ -176,6 +181,8 @@ const bodies: Partial<Record<Key, Examples>> = {
       { autoReviewEnabled: true, verificationCommand: "npm test" },
       { staleReviewDays: 0 },
       { integration: "github-pr" },
+      { mergeMethod: "trunk" },
+      { mergeMethod: null },
       { remoteUrl: "" },
       { remoteUrl: "   " },
       { remoteUrl: "https://github.com/example/repo" },
@@ -192,6 +199,8 @@ const bodies: Partial<Record<Key, Examples>> = {
       { autoPickupEnabled: true, autoPickupToggle: false },
       { pickupConcurrency: 9 },
       { integration: "svn" },
+      { mergeMethod: "squash" },
+      { mergeMethod: "direct", autoMergeEnabled: true },
       { verificationCommand: "npm test" },
       { nonsense: 1 },
       { remoteUrl: 7 },
@@ -212,11 +221,6 @@ const bodies: Partial<Record<Key, Examples>> = {
   "POST /api/boards/:board/cards-seen": {
     valid: [{ cardIds: [] }, { cardIds: ["c1"] }],
     invalid: [{}, { cardIds: "c1" }, { cardIds: ids(5001) }],
-  },
-  "POST /api/boards/:board/conflict-hotspots/dismiss": {
-    // Zod's limits count code points, as JSON Schema's maxLength does.
-    valid: [{ file: "src/a.ts" }, { file: emoji.repeat(4096) }],
-    invalid: [{}, { file: "" }, { file: "a".repeat(4097) }, { file: emoji.repeat(4097) }],
   },
   "POST /api/boards/:board/resolve-create": {
     valid: [{ idempotencyKey: "k1" }],

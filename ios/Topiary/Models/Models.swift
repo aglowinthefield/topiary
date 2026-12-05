@@ -230,7 +230,8 @@ struct AutoReviewJob: Codable, Hashable {
     var cost: Double?
 }
 
-struct ReviewFile: Codable, Hashable { let path: String; let patch: String }
+/// `patch` is nil for a file past the server's 2 MB display budget: it changed, but its patch is left out.
+struct ReviewFile: Codable, Hashable { let path: String; let patch: String? }
 struct ReviewDiff: Codable, Hashable { let fingerprint: String; let files: [ReviewFile] }
 struct Fingerprint: Codable { let fingerprint: String }
 

@@ -1,0 +1,548 @@
+// The lifecycle owner, server/lifecycle.ts: its stage derivation, its operation slot, and the model check of
+// docs/lifecycle.md ("Rules" and "Model check"). c5 checks `deriveStage` against Board through every review row.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Board } from "../server/board.js";
+import { deriveStage, Lifecycle, LifecycleRefusal, readFacts, releaseSlot, slotDecision, slotPolicy, transitions, type Facts, type LifecycleEvent, type Operation, type OperationKind, type Slot } from "../server/lifecycle.js";
+
+const kinds = Object.keys(slotPolicy) as OperationKind[];
+
+// ---- Stage derivation ----
+
+const review: Facts = {
+  now: "2026-01-01T00:00:00.000Z", status: "review", autoRetryAt: null,
+  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null },
+  board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null },
+  run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1 },
+  approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, queued: null, hold: null, approvingPullRequest: false,
+};
+
+test("deriveStage: the top-level stage comes from the card status alone", () => {
+  const rows: [Partial<Facts>, string][] = [
+    [{ status: "triage" }, "triage"],
+    [{ status: "ready" }, "ready"],
+    [{ status: "ready", autoRetryAt: "2025-12-31T23:00:00.000Z" }, "ready"],
+    [{ status: "ready", autoRetryAt: "2026-01-01T01:00:00.000Z" }, "ready.backoff"],
+    [{ status: "running" }, "running"],
+    [{ status: "interrupted" }, "interrupted"],
+    // The latest run still in review does not override a Failed card.
+    [{ status: "failed" }, "failed"],
+    [{ status: "done", approval: "merged" }, "done.merged_local"],
+    [{ status: "done", approval: "merged", externalIntegration: true }, "done.merged_external"],
+    [{ status: "done", externalIntegration: true }, "done.merged_external"],
+    [{ status: "done" }, "done.closed"],
+    [{ status: "archived", approval: "merged" }, "archived"],
+  ];
+  assert.deepEqual(rows.map(([facts]) => deriveStage({ ...review, ...facts }).stage), rows.map(([, stage]) => stage));
+});
+
+test("deriveStage: review sub-stages and the refinements of no wait", () => {
+  const enabled = { integration: "local" as const, autoReviewEnabled: true, autoReviewEnabledAt: "2025-01-01T00:00:00.000Z" };
+  const rows: [Partial<Facts>, string][] = [
+    [{ job: { state: "running", changes: "", handoff: "", requeued: 0, retry: "" } }, "review.agent_reviewing"],
+    [{ board: enabled }, "review.agent_review_queued"],
+    // A person's PR Approve in progress takes the card out of the review queue.
+    [{ board: enabled, approvingPullRequest: true }, "review.person"],
+    // A person's Review again on the pushed hand-off PR queues the agent review again.
+    [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, job: { state: "needs_human", changes: "", handoff: "Check", requeued: 1, retry: "{}" } }, "review.agent_review_queued"],
+    [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, job: { state: "needs_human", changes: "", handoff: "Check", requeued: 1, retry: "" } }, "review.person"],
+    [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "MERGED" } }, "review.github"],
+    [{ board: { ...enabled, integration: "github-pr", autoReviewEnabled: false }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, feedback: "conflict" }, "review.ci_fix"],
+    [{ requestedChanges: true, queued: { untilSlot: true } }, "review.rerun_queued"],
+    [{ approval: "pending", mergeFailure: true }, "review.approving"],
+    // Approve holds the card before it records its approval.
+    [{ hold: "approve", mergeFailure: true }, "review.approving"],
+    [{ board: enabled, hold: "approve" }, "review.approving"],
+    [{ hold: "push", feedback: "push" }, "review.pushing"],
+    [{ feedback: "commit", mergeFailure: true }, "review.hook_fix_queued"],
+    [{ mergeFailure: true }, "review.merge_conflict"],
+    [{}, "review.person"],
+    // A Review card whose latest run is not in review gets no wait, so it is the person's turn.
+    [{ run: { ...review.run!, status: "failed" }, board: enabled }, "review.person"],
+  ];
+  assert.deepEqual(rows.map(([facts]) => deriveStage({ ...review, ...facts }).stage), rows.map(([, stage]) => stage));
+});
+
+/** A board with one card, closed when `use` returns. */
+async function withCard(use: (board: Board, cardId: string) => void | Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-lifecycle-")), board = new Board(join(dir, "board.sqlite"));
+  try {
+    board.addRepo("/lifecycle", false);
+    await use(board, board.createCard({ repo: "/lifecycle", title: "lifecycle", body: "" }).id);
+  } finally {
+    board.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("readFacts: tells the Done stages apart from stored merges", () => withCard((board, cardId) => {
+  const stage = () => deriveStage(readFacts(board.sqlite, cardId)!).stage;
+  assert.equal(stage(), "triage");
+  board.setStatus(cardId, "ready");
+  const run = board.claim(cardId, "manual", "", false, null, true);
+  board.finish(run.id, "review");
+  assert.equal(stage(), "review.person");
+  board.sqlite.prepare("UPDATE cards SET status='done' WHERE id=?").run(cardId);
+  assert.equal(stage(), "done.closed");
+  board.sqlite.prepare("INSERT INTO approvals(cardId, runId, candidate, merged) VALUES (?, ?, 'sha', 1)").run(cardId, run.id);
+  assert.equal(stage(), "done.merged_local");
+  board.sqlite.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, 'sha', 'merge', 'now')").run(cardId, run.id);
+  assert.equal(stage(), "done.merged_external");
+  assert.equal(readFacts(board.sqlite, "no-such-card"), undefined);
+}));
+
+// ---- The operation slot ----
+
+type Row = NonNullable<ConstructorParameters<typeof Lifecycle>[1]>[number];
+/** A transition from the test card's stage that records each write. */
+const recording = (event: Row["event"], written: string[], extra: Partial<Row> = {}): Row => ({ id: event, from: ["triage"], event, write: () => { written.push(event); }, ...extra });
+
+test("slot: a held card refuses a second operation and the actions its policy row names", () => withCard((board, cardId) => {
+  board.setStatus(cardId, "ready");
+  const lifecycle = new Lifecycle(board.sqlite), op = lifecycle.begin(cardId, "push");
+  assert.equal(lifecycle.facts(cardId)!.hold, "push");
+  assert.equal(op.facts.hold, "push");
+  // A start the policy row leaves out is still refused: a card has one slot (N3).
+  assert.throws(() => lifecycle.begin(cardId, "cleanup"), LifecycleRefusal);
+  assert.throws(() => lifecycle.apply(cardId, { type: "claim" }), /push is in progress on this card, so claim is refused/);
+  // An action the row leaves out reaches the transition table, which is empty.
+  assert.throws(() => lifecycle.apply(cardId, { type: "request-changes" }), /No request-changes from ready/);
+  assert.equal(lifecycle.end(op), true);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+}));
+
+test("slot: every operation's start and outcome go through the transition table, and its end frees the slot", () => withCard((board, cardId) => {
+  for (const kind of kinds) {
+    // No row: the start and outcome write nothing, and the slot still turns over.
+    const plain = new Lifecycle(board.sqlite);
+    assert.equal(plain.end(plain.begin(cardId, kind)), true);
+    assert.equal(plain.facts(cardId)!.hold, null, kind);
+    const written: string[] = [];
+    const rows = new Lifecycle(board.sqlite, [recording(kind, written), recording(`${kind}.end`, written)]);
+    rows.end(rows.begin(cardId, kind));
+    assert.deepEqual(written, [kind, `${kind}.end`]);
+    // A refused start leaves the slot free.
+    const refusedStart = new Lifecycle(board.sqlite, [recording(kind, written, { guard: () => "Refused start" })]);
+    assert.throws(() => refusedStart.begin(cardId, kind), /Refused start/);
+    assert.equal(refusedStart.facts(cardId)!.hold, null, kind);
+    // A refused outcome writes nothing, still frees the slot, and the refusal reaches the caller.
+    const refusedOutcome = new Lifecycle(board.sqlite, [recording(`${kind}.end`, written, { guard: () => "Refused outcome" })]);
+    const op = refusedOutcome.begin(cardId, kind);
+    assert.throws(() => refusedOutcome.end(op), /Refused outcome/);
+    assert.equal(refusedOutcome.facts(cardId)!.hold, null, kind);
+    // The freed slot takes the next operation.
+    assert.throws(() => refusedOutcome.end(refusedOutcome.begin(cardId, kind)), /Refused outcome/);
+    assert.equal(refusedOutcome.facts(cardId)!.hold, null, kind);
+    assert.deepEqual(written, [kind, `${kind}.end`]);
+  }
+}));
+
+/** Lets every settled promise run its callbacks, without waiting on the clock. */
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("slot: a claim aborts a readiness check and waits for its release; a push waits without aborting it", () => withCard(async (board, cardId) => {
+  const written: string[] = [];
+  const lifecycle = new Lifecycle(board.sqlite, [recording("claim", written)]);
+  const readiness = lifecycle.begin(cardId, "readiness");
+  const claim = lifecycle.applyWhenFree(cardId, { type: "claim" });
+  assert.equal(readiness.signal.aborted, true);
+  await settle();
+  assert.deepEqual(written, []);
+  lifecycle.end(readiness);
+  assert.equal(await claim, "triage");
+  assert.deepEqual(written, ["claim"]);
+  const check = lifecycle.begin(cardId, "readiness");
+  let push: Operation | undefined;
+  void lifecycle.beginWhenFree(cardId, "push").then(op => { push = op; });
+  await settle();
+  assert.deepEqual([check.signal.aborted, push], [false, undefined]);
+  lifecycle.end(check);
+  await settle();
+  assert.equal(push?.kind, "push");
+  // An action the holder refuses does not wait.
+  await assert.rejects(lifecycle.applyWhenFree(cardId, { type: "claim" }), /push is in progress on this card, so claim is refused/);
+  assert.equal(push!.signal.aborted, false);
+}));
+
+test("slot: a waiting start checks the slot and begins in one step", () => withCard(async (board, cardId) => {
+  const lifecycle = new Lifecycle(board.sqlite);
+  // On a free card the push begins at once, so a readiness check right after it is refused.
+  const push = lifecycle.beginWhenFree(cardId, "push");
+  assert.throws(() => lifecycle.begin(cardId, "readiness"), /push is in progress on this card, so readiness is refused/);
+  lifecycle.end(await push);
+  // A readiness check ends and a new one takes the slot before the waiting push resumes: the push waits again.
+  const first = lifecycle.begin(cardId, "readiness");
+  let pushed: Operation | undefined, failed: unknown;
+  const waiting = lifecycle.beginWhenFree(cardId, "push").then(op => { pushed = op; }, error => { failed = error; });
+  lifecycle.end(first);
+  const second = lifecycle.begin(cardId, "readiness");
+  await settle();
+  assert.deepEqual([pushed, failed], [undefined, undefined]);
+  lifecycle.end(second);
+  await waiting;
+  assert.deepEqual([pushed?.kind, failed], ["push", undefined]);
+}));
+
+test("slot: only the operation holding the slot ends it, so a stale outcome writes nothing (N7)", () => withCard((board, cardId) => {
+  const written: string[] = [];
+  const lifecycle = new Lifecycle(board.sqlite, [recording("readiness.end", written)]);
+  const first = lifecycle.begin(cardId, "readiness");
+  assert.equal(lifecycle.end(first), true);
+  assert.deepEqual(written, ["readiness.end"]);
+  // Ended already, with the slot free.
+  assert.equal(lifecycle.end(first), false);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+  // Ended already, with a newer holder.
+  const second = lifecycle.begin(cardId, "readiness");
+  assert.equal(lifecycle.end(first), false);
+  // A copy carrying the holder's token is not the holder.
+  assert.equal(lifecycle.end({ ...second }), false);
+  assert.equal(lifecycle.facts(cardId)!.hold, "readiness");
+  assert.deepEqual(written, ["readiness.end"]);
+  assert.equal(lifecycle.end(second), true);
+  assert.deepEqual(written, ["readiness.end", "readiness.end"]);
+}));
+
+test("slot: starts and outcomes never pass through the action paths, and an operation cannot be retargeted (N7)", () => withCard(async (board, cardId) => {
+  const written: string[] = [];
+  const lifecycle = new Lifecycle(board.sqlite, [recording("readiness", written), recording("readiness.end", written)]);
+  for (const type of ["readiness", "readiness.end"]) {
+    // A cast stands in for an untyped caller.
+    assert.throws(() => lifecycle.apply(cardId, { type } as never), /is not an action/, type);
+    await assert.rejects(lifecycle.applyWhenFree(cardId, { type } as never), /is not an action/, type);
+  }
+  // An action or outcome sent as an operation is refused the same way, before it can wait on or abort a holder.
+  for (const kind of ["claim", "readiness.end"]) {
+    assert.throws(() => lifecycle.begin(cardId, kind as never), /is not an operation/, kind);
+    await assert.rejects(lifecycle.beginWhenFree(cardId, kind as never), /is not an operation/, kind);
+  }
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+  // A start sent as an action is refused at once, not after waiting out a holder its policy row would make it wait for.
+  const update = lifecycle.begin(cardId, "dependent-update");
+  let refused: unknown;
+  void lifecycle.applyWhenFree(cardId, { type: "push" } as never).catch(error => { refused = error; });
+  await settle();
+  assert.match(String(refused), /push is not an action/);
+  lifecycle.end(update);
+  assert.deepEqual(written, []);
+  const first = lifecycle.begin(cardId, "readiness");
+  lifecycle.end(first);
+  const second = lifecycle.begin(cardId, "readiness");
+  assert.throws(() => Object.assign(first, { token: second.token }), TypeError);
+  assert.throws(() => Object.assign(second, { token: 99 }), TypeError);
+  assert.equal(lifecycle.end(first), false);
+  assert.equal(lifecycle.end(second), true);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+  assert.deepEqual(written, ["readiness", "readiness.end", "readiness", "readiness.end"]);
+}));
+
+test("slot: a start's write cannot begin another operation on the card, so the slot never holds two tokens (N3)", () => withCard((board, cardId) => {
+  const refused: string[] = [];
+  const reenter = (catching: boolean): Row => ({ id: "readiness", from: ["triage"], event: "readiness", write: () => {
+    try { lifecycle.begin(cardId, "push"); } catch (error) { if (!catching) throw error; refused.push(String(error)); }
+  } });
+  let lifecycle = new Lifecycle(board.sqlite, [reenter(false)]);
+  // The inner refusal rolls the start back, and the refused start leaves the slot free.
+  assert.throws(() => lifecycle.begin(cardId, "readiness"), /already changing this card/);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+  // A write that swallows the refusal still leaves one holder, the outer start.
+  lifecycle = new Lifecycle(board.sqlite, [reenter(true)]);
+  const op = lifecycle.begin(cardId, "readiness");
+  assert.match(refused[0], /already changing this card/);
+  assert.equal(lifecycle.facts(cardId)!.hold, "readiness");
+  assert.equal(lifecycle.end(op), true);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+}));
+
+test("slot: an outcome's write cannot end its operation again or take the slot it is about to free (N7)", () => withCard((board, cardId) => {
+  const written: string[] = [], refused: string[] = [], holds: (string | null)[] = [];
+  let op: Operation | undefined;
+  const lifecycle = new Lifecycle(board.sqlite, [{ id: "readiness.end", from: ["triage"], event: "readiness.end", write: () => {
+    written.push("readiness.end");
+    for (const reenter of [() => lifecycle.end(op!), () => lifecycle.begin(cardId, "readiness")]) {
+      try { reenter(); } catch (error) { refused.push(String(error)); }
+      // The refused call leaves the slot with the operation still ending.
+      holds.push(lifecycle.facts(cardId)!.hold);
+    }
+  } }]);
+  op = lifecycle.begin(cardId, "readiness");
+  assert.equal(lifecycle.end(op), true);
+  assert.deepEqual(written, ["readiness.end"]);
+  assert.equal(refused.length, 2);
+  for (const message of refused) assert.match(message, /already changing this card/);
+  assert.deepEqual(holds, ["readiness", "readiness"]);
+  assert.equal(lifecycle.facts(cardId)!.hold, null);
+  // An action applied from inside a write is refused the same way.
+  const nested = new Lifecycle(board.sqlite, [{ id: "claim", from: ["triage"], event: "claim", write: () => { nested.apply(cardId, { type: "claim" }); } }]);
+  assert.throws(() => nested.apply(cardId, { type: "claim" }), /already changing this card/);
+  // An action the hold lets through cannot end the holder from its write: the slot stays held and its own end still frees it.
+  let approve: Operation | undefined;
+  const ending = new Lifecycle(board.sqlite, [{ id: "override", from: ["triage"], event: "override", write: () => { ending.end(approve!); } }]);
+  approve = ending.begin(cardId, "approve");
+  assert.throws(() => ending.apply(cardId, { type: "override" }), /already changing this card/);
+  assert.equal(ending.facts(cardId)!.hold, "approve");
+  assert.equal(ending.end(approve), true);
+  assert.equal(ending.facts(cardId)!.hold, null);
+}));
+
+test("apply: a writer must finish inside its transaction, so a promise-returning one is refused (N6)", () => withCard((board, cardId) => {
+  const move = (db: typeof board.sqlite) => { db.prepare("UPDATE cards SET status='ready' WHERE id=?").run(cardId); };
+  // @ts-expect-error An async writer would resume after the transaction commits.
+  const typed: Row = { id: "T1", from: ["triage"], event: "set-status", write: async (db: typeof board.sqlite) => move(db), reason: () => "Moved" };
+  // A cast stands in for an untyped caller: the write's synchronous part rolls back.
+  assert.throws(() => new Lifecycle(board.sqlite, [typed]).apply(cardId, { type: "set-status" }), /T1 returned a promise/);
+  assert.equal(board.getCard(cardId)!.status, "triage");
+}));
+
+test("apply: an action needs a row, and a guard refuses before anything is written", () => withCard((board, cardId) => {
+  const written: string[] = [];
+  assert.throws(() => new Lifecycle(board.sqlite).apply(cardId, { type: "claim" }), /No claim from triage/);
+  assert.throws(() => new Lifecycle(board.sqlite, [recording("claim", written, { guard: () => "Not now" })]).apply(cardId, { type: "claim" }), /Not now/);
+  assert.deepEqual(written, []);
+}));
+
+test("apply: every status change a transition writes needs a reason, or the transaction rolls back (N6)", () => withCard((board, cardId) => {
+  const dependency = board.createCard({ repo: "/lifecycle", title: "dependency", body: "" }).id;
+  const statuses = () => [board.getCard(cardId)!.status, board.getCard(dependency)!.status];
+  const moves = () => [cardId, dependency].map(id => board.listCardEvents(id).filter(event => event.toStatus).length);
+  const before = moves();
+  const move = (ids: string[], status: string) => (db: typeof board.sqlite): undefined => { for (const id of ids) db.prepare("UPDATE cards SET status=? WHERE id=?").run(status, id); };
+  const lifecycle = (write: Row["write"], reason?: Row["reason"]) => new Lifecycle(board.sqlite, [{ id: "T1", from: ["triage"], event: "set-status", write, reason }]);
+  const setStatus = { type: "set-status" } as const;
+  // A dependency moved in the same transaction, while the card itself stays put.
+  assert.throws(() => lifecycle(move([dependency], "ready")).apply(cardId, setStatus), /T1 changes a card's status without a reason/);
+  // The card leaves its status and comes back, so its final status is unchanged.
+  assert.throws(() => lifecycle(db => { move([cardId], "ready")(db); move([cardId], "triage")(db); }).apply(cardId, setStatus), /without a reason/);
+  // A blank reason, by JavaScript's whitespace rule: SQLite's trim keeps tabs and newlines.
+  assert.throws(() => lifecycle(move([cardId, dependency], "ready"), () => " \t\n ").apply(cardId, setStatus), /without a reason/);
+  // A blank reason the write set itself, with no transition reason to fall back on.
+  const explain = (id: string, status: string, reason: string) => (db: typeof board.sqlite): undefined => {
+    move([id], status)(db);
+    db.prepare("UPDATE card_events SET reason=? WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=?)").run(reason, id);
+  };
+  assert.throws(() => lifecycle(explain(cardId, "ready", "\t\n")).apply(cardId, setStatus), /without a reason/);
+  assert.deepEqual(statuses(), ["triage", "triage"]);
+  assert.deepEqual(moves(), before);
+  // A reason the write set stays; a blank one, set or not, takes the transition's.
+  const write = (db: typeof board.sqlite): undefined => { explain(cardId, "ready", "The writer's own reason")(db); explain(dependency, "ready", "\t\n")(db); };
+  assert.equal(lifecycle(write, () => "Moved with its dependency").apply(cardId, setStatus), "ready");
+  assert.deepEqual(statuses(), ["ready", "ready"]);
+  assert.deepEqual([cardId, dependency].map(id => board.listCardEvents(id).at(-1)!.reason), ["The writer's own reason", "Moved with its dependency"]);
+}));
+
+// ---- Model check ----
+
+type Step<S> = { label: string; fair: boolean; to: S };
+type Model<S> = { initial: S; key: (state: S) => string; steps: (state: S) => Step<S>[] };
+type Graph<S> = { states: S[]; keys: string[]; edges: { label: string; fair: boolean; to: number }[][] };
+
+function explore<S>(model: Model<S>, limit = 50_000): Graph<S> {
+  const graph: Graph<S> = { states: [], keys: [], edges: [] }, index = new Map<string, number>();
+  const visit = (state: S) => {
+    const key = model.key(state);
+    let at = index.get(key);
+    if (at === undefined) {
+      at = graph.states.length;
+      index.set(key, at);
+      graph.states.push(state);
+      graph.keys.push(key);
+      graph.edges.push([]);
+    }
+    return at;
+  };
+  visit(model.initial);
+  for (let at = 0; at < graph.states.length; at++) {
+    assert.ok(at < limit, "the model's state space is unbounded");
+    graph.edges[at] = model.steps(graph.states[at]).map(step => ({ label: step.label, fair: step.fair, to: visit(step.to) }));
+  }
+  return graph;
+}
+
+/** Strongly connected components of the graph restricted to `inside`, by Tarjan's algorithm. */
+function components<S>(graph: Graph<S>, inside: Set<number>): number[][] {
+  const order = new Map<number, number>(), low = new Map<number, number>(), stack: number[] = [], onStack = new Set<number>(), found: number[][] = [];
+  const strongConnect = (node: number) => {
+    order.set(node, order.size);
+    low.set(node, order.get(node)!);
+    stack.push(node);
+    onStack.add(node);
+    for (const { to } of graph.edges[node]) {
+      if (!inside.has(to)) continue;
+      if (!order.has(to)) {
+        strongConnect(to);
+        low.set(node, Math.min(low.get(node)!, low.get(to)!));
+      } else if (onStack.has(to)) low.set(node, Math.min(low.get(node)!, order.get(to)!));
+    }
+    if (low.get(node) !== order.get(node)) return;
+    const component: number[] = [];
+    for (let top = stack.pop()!; ; top = stack.pop()!) {
+      onStack.delete(top);
+      component.push(top);
+      if (top === node) break;
+    }
+    found.push(component);
+  };
+  for (const node of inside) if (!order.has(node)) strongConnect(node);
+  return found;
+}
+
+/** An obligation that must eventually hold on fair executions, with the outside action a state may name as its blocker. */
+type Goal<S> = { name: string; holds: (state: S) => boolean; blocker?: (state: S) => string | null };
+type Failure = { goal: string; kind: "deadlock" | "stall" | "cycle"; state: string };
+
+/**
+ * Where a goal can fail forever. Weak fairness covers the fair steps: one enabled in every state of a loop must be
+ * taken. A state with no step is a deadlock; a state whose only steps are unfair (a person, GitHub, a restart) may
+ * stall there forever. A component passes only when every state in it names an outside blocker.
+ */
+function liveness<S>(graph: Graph<S>, goals: Goal<S>[]): Failure[] {
+  const failures: Failure[] = [];
+  for (const goal of goals) {
+    const failing = new Set(graph.states.flatMap((state, at) => goal.holds(state) ? [] : [at]));
+    for (const component of components(graph, failing)) {
+      if (goal.blocker && component.every(at => goal.blocker!(graph.states[at]) !== null)) continue;
+      const members = new Set(component), fairAt = (at: number) => new Set(graph.edges[at].filter(edge => edge.fair).map(edge => edge.label));
+      const report = (kind: Failure["kind"], at: number) => failures.push({ goal: goal.name, kind, state: graph.keys[at] });
+      const dead = component.find(at => graph.edges[at].length === 0), stalled = component.find(at => fairAt(at).size === 0);
+      if (dead !== undefined) { report("deadlock", dead); continue; }
+      if (stalled !== undefined) { report("stall", stalled); continue; }
+      const internal = component.flatMap(at => graph.edges[at].filter(edge => members.has(edge.to)));
+      if (internal.length === 0) continue; // every state has a fair step and no step stays: the execution moves on
+      const taken = new Set(internal.filter(edge => edge.fair).map(edge => edge.label));
+      const alwaysEnabled = component.map(fairAt).reduce((all, labels) => new Set([...all].filter(label => labels.has(label))));
+      if (![...alwaysEnabled].some(label => !taken.has(label))) report("cycle", component[0]);
+    }
+  }
+  return failures;
+}
+
+// The slot model: one card, every operation of the policy table, and every action a row names. Every start, outcome
+// and action consults the transition table, which changes no fact yet; a row it gains must teach this model its effect.
+const actions = [...new Set(kinds.flatMap(kind => Object.keys(slotPolicy[kind]) as LifecycleEvent["type"][]))].filter(type => !(kinds as string[]).includes(type));
+
+type SlotState = {
+  slot?: Slot;
+  ops: Record<string, { phase: "idle" | "waiting" | "holding"; token?: number }>;
+  /** Actions waiting for the slot (claim and close wait out a readiness check they abort). */
+  waiting: LifecycleEvent["type"][];
+  /** The token of the operation that ended last, whose outcome may still arrive late. */
+  stale?: number;
+};
+type Mutation = { dropRelease?: OperationKind; ignoreToken?: boolean; fairRestart?: boolean };
+const start: SlotState = { ops: Object.fromEntries(kinds.map(kind => [kind, { phase: "idle" as const }])), waiting: [] };
+
+function slotModel(mutation: Mutation = {}): Model<SlotState> {
+  const facts = (state: SlotState): Facts => ({ ...review, board: { ...review.board!, integration: "github-pr" }, hold: state.slot?.kind ?? null });
+  // An action, start or outcome with no row changes no fact (the action is refused). A row for the event, from any
+  // stage, needs its effect modelled here first, even a stage this one-card model never reaches.
+  const consult = (state: SlotState, type: LifecycleEvent["type"]) => {
+    const { stage } = deriveStage(facts(state));
+    const row = transitions.find(item => item.event === type);
+    if (row) throw new Error(`teach the model the effect of ${type} (${row.id}, from ${row.from.join(", ")}) before adding it; the model is at ${stage}`);
+    return state;
+  };
+  // Lifecycle.end's release, with the mutations a test asks for.
+  const release = (slot: Slot | undefined, token: number) =>
+    mutation.ignoreToken ? undefined : slot && slot.kind === mutation.dropRelease ? slot : releaseSlot(slot, token);
+  const withOp = (state: SlotState, kind: string, op: SlotState["ops"][string]) => ({ ...state, ops: { ...state.ops, [kind]: op } });
+  const tokens = (state: SlotState) => [state.slot?.token, ...kinds.map(kind => state.ops[kind].token), state.stale].filter((token): token is number => token !== undefined);
+  const take = (state: SlotState, kind: OperationKind): SlotState => {
+    const token = Math.max(0, ...tokens(state)) + 1;
+    return withOp({ ...consult(state, kind), slot: { kind, token, aborted: false } }, kind, { phase: "holding", token });
+  };
+  const preempt = (state: SlotState) => ({ ...state, slot: { ...state.slot!, aborted: true } });
+  return {
+    initial: start,
+    // Tokens only matter for equality, so they are renumbered in order of appearance to keep the state space finite.
+    key: state => {
+      const names = new Map(tokens(state).map(token => [token, 0]));
+      [...names.keys()].forEach((token, at) => names.set(token, at + 1));
+      return JSON.stringify(state, (name, value) => (name === "token" || name === "stale") && typeof value === "number" ? names.get(value) : value);
+    },
+    steps: state => {
+      const steps: Step<SlotState>[] = [];
+      for (const kind of kinds) {
+        const op = state.ops[kind], decision = slotDecision(state.slot, kind);
+        // Starting is a decision (a person, a timer), so it is never forced; finishing and taking a freed slot are Topiary's.
+        if (op.phase === "idle") {
+          const to = decision === "free" ? take(state, kind) : decision === "refuse" ? state : withOp(decision === "preempt" ? preempt(state) : state, kind, { phase: "waiting" });
+          steps.push({ label: `${kind}.begin`, fair: false, to });
+        }
+        if (op.phase === "waiting" && (decision === "free" || decision === "refuse"))
+          steps.push({ label: `${kind}.take`, fair: true, to: decision === "free" ? take(state, kind) : withOp(state, kind, { phase: "idle" }) });
+        if (op.phase === "holding")
+          steps.push({ label: `${kind}.end`, fair: true, to: { ...withOp({ ...consult(state, `${kind}.end`), slot: release(state.slot, op.token!) }, kind, { phase: "idle" }), stale: op.token } });
+      }
+      for (const type of actions) {
+        const decision = slotDecision(state.slot, type), waiting = state.waiting.includes(type);
+        if (!waiting) {
+          const to = decision === "free" ? consult(state, type) : decision === "refuse" ? state : { ...(decision === "preempt" ? preempt(state) : state), waiting: [...state.waiting, type].sort() };
+          steps.push({ label: `${type}.event`, fair: false, to });
+        } else if (decision === "free" || decision === "refuse")
+          steps.push({ label: `${type}.retry`, fair: true, to: consult({ ...state, waiting: state.waiting.filter(item => item !== type) }, type) });
+      }
+      if (state.stale !== undefined) steps.push({ label: "late-outcome", fair: false, to: { ...state, slot: release(state.slot, state.stale), stale: undefined } });
+      // A restart drops every hold and live operation. It is not fair: counting it would hide a hold never released.
+      steps.push({ label: "restart", fair: !!mutation.fairRestart, to: start });
+      return steps;
+    },
+  };
+}
+
+/** N3: two holds on one card never overlap, and every operation that thinks it holds the slot does. */
+const n3 = (state: SlotState) => {
+  const holders = kinds.filter(kind => state.ops[kind].phase === "holding");
+  return holders.length <= 1 && holders.every(kind => state.slot?.token === state.ops[kind].token);
+};
+/** E4, per operation: the hold each operation takes is released. */
+const e4: Goal<SlotState>[] = kinds.map(kind => ({ name: `E4 ${kind}`, holds: state => state.slot?.kind !== kind }));
+
+test("model check: on the current table, holds never overlap (N3) and every hold is released (E4)", () => {
+  // The model has learned no row's effect yet, so it checks only an empty table. m1 teaches it each row it adds.
+  assert.deepEqual(transitions, [], "the model check models no transition rows yet; teach it each row's effect before adding one");
+  const graph = explore(slotModel());
+  assert.deepEqual(graph.keys.filter((_, at) => !n3(graph.states[at])), []);
+  assert.deepEqual(liveness(graph, e4), []);
+  // The policy table drove the search: a claim aborted a readiness check, a push waited on one, and a late outcome arrived beside a newer hold.
+  assert.ok(graph.states.some(state => state.slot?.kind === "readiness" && state.slot.aborted && state.waiting.includes("claim")));
+  assert.ok(graph.states.some(state => state.slot?.kind === "readiness" && state.ops.push.phase === "waiting"));
+  assert.ok(graph.states.some(state => state.slot && state.stale !== undefined));
+});
+
+test("model check: a mutation that drops a release fails E4 for that operation", () => {
+  for (const kind of kinds) {
+    const failures = liveness(explore(slotModel({ dropRelease: kind })), e4);
+    assert.deepEqual([...new Set(failures.map(failure => failure.goal))], [`E4 ${kind}`], kind);
+  }
+});
+
+test("model check: a restart counted as fair would hide a dropped release", () => {
+  assert.deepEqual(liveness(explore(slotModel({ dropRelease: "push", fairRestart: true })), e4), []);
+});
+
+test("model check: a stale token's outcome is dropped, so a late outcome never frees a newer hold", () => {
+  const graph = explore(slotModel({ ignoreToken: true }));
+  assert.ok(graph.states.some(state => !n3(state)));
+});
+
+// The open m0 question: progress is tracked per operation, terminal deadlocks are reported as well as unfair cycles,
+// and a loop only passes when every state in it names an outside blocker.
+test("model check: deadlocks, stalls and blocker-less retry loops fail; a loop parked on a named blocker passes", () => {
+  type Toy = { at: string };
+  const toy = (steps: Record<string, Step<Toy>[]>): Graph<Toy> => explore({ initial: { at: "start" }, key: state => state.at, steps: state => steps[state.at] ?? [] });
+  const goal = (blocker?: Goal<Toy>["blocker"]): Goal<Toy>[] => [{ name: "released", holds: state => state.at === "released", blocker }];
+  // A hold with no step left at all.
+  assert.deepEqual(liveness(toy({ start: [] }), goal()), [{ goal: "released", kind: "deadlock", state: "start" }]);
+  // A hold only a person can release: a person may never act.
+  assert.deepEqual(liveness(toy({ start: [{ label: "person", fair: false, to: { at: "released" } }] }), goal()), [{ goal: "released", kind: "stall", state: "start" }]);
+  // Recovery retrying a failed lookup forever, until GitHub answers.
+  const retry = toy({ start: [{ label: "lookup-fails", fair: true, to: { at: "start" } }, { label: "github-answers", fair: false, to: { at: "released" } }] });
+  assert.deepEqual(liveness(retry, goal()), [{ goal: "released", kind: "cycle", state: "start" }]);
+  assert.deepEqual(liveness(retry, goal(state => state.at === "start" ? "github" : null)), []);
+  // A loop that leaves through a fair step passes: weak fairness takes the release eventually.
+  const loop = toy({ start: [{ label: "other", fair: true, to: { at: "start" } }, { label: "release", fair: true, to: { at: "released" } }], released: [] });
+  assert.deepEqual(liveness(loop, goal()), []);
+});

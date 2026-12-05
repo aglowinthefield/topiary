@@ -31,7 +31,7 @@ flowchart LR
 
 ## Stage derivation
 
-`deriveStage(facts)` is a pure function. `readFacts(db, cardId)` loads the facts for one card, and `Lifecycle.apply` reads them in the same transaction that writes. No `stage` column is added.
+`deriveStage(facts)` in `server/lifecycle.ts` is a pure function. `readFacts(db, cardId)` loads the facts for one card in one query, and `Lifecycle.apply` reads them in the same transaction that writes. No `stage` column is added. Since m0, Board's card reads take `reviewWait` and `reviewAction` from `deriveStage`, and Board's `awaitsAutoReview` and `autoReviewHandoff` call the module's `awaitsAutoReview` and `handoffText`, so the rule has one copy.
 
 ### Top-level stage
 
@@ -45,7 +45,7 @@ flowchart LR
 | `running` | `status='running'` | |
 | `interrupted` | `status='interrupted'` | |
 | `failed` | `status='failed'` | The latest run may be `failed`, `interrupted`, or still `review` (after `closePullRequestUnmerged`). |
-| `review.*` | `status='review'` and the latest run in `review` | See the sub-stages below. |
+| `review.*` | `status='review'` | See the sub-stages below. A Review card whose latest run is not in `review` gets no wait, so it derives `review.person` (or a refinement); no writer makes it. |
 | `done.merged_local` | `status='done'`, `approvals.merged=1`, no `external_integrations` row | |
 | `done.merged_external` | `status='done'`, an `external_integrations` row | |
 | `done.closed` | `status='done'`, no `approvals.merged=1` and no `external_integrations` row | Close, Accept findings and Mark Done store the same values. `card_events` tells them apart. |
@@ -53,13 +53,13 @@ flowchart LR
 
 ### Review sub-stages today
 
-The wire values (`reviewWait`, `reviewAction` in `shared/wire.ts`) come from this rule today, in `Board.reviewWait`, `reviewWaitBesidesRerun` and `reviewAction`. c5 pins it in `tests/lifecycle-c5.test.ts`, with a row where each guard alone decides the result, and `toReviewWait` and `toReviewAction` must reproduce it until a planned change says otherwise.
+The wire values (`reviewWait`, `reviewAction` in `shared/wire.ts`) come from this rule, which `deriveStage` returns as `wait` and `action`. c5 pins it in `tests/lifecycle-c5.test.ts`, with a row where each guard alone decides the result, and `deriveStage` must reproduce it until a planned change says otherwise. Each wait names its sub-stage: `agent_review` is `review.agent_reviewing` while the job runs and `review.agent_review_queued` otherwise, and `github`, `ci_fix` and `rerun_queued` are `review.github`, `review.ci_fix` and `review.rerun_queued`.
 
 A card gets no wait and no action unless `status='review'` and its latest run is in `review`. A Review card whose board is archived gets no wait, but `reviewAction` is still worked out below.
 
 First a base wait, tested in order. On a pull-request board:
 
-1. No `prState`, and the job is `running` or `awaitsAutoReview` holds: `agent_review` (sub-stage `review.agent_reviewing` or `review.agent_review_queued`).
+1. No `prState`, or an open PR pushed from the latest run whose job holds a person's Review again (`retry`), and the job is `running` or `awaitsAutoReview` holds: `agent_review` (sub-stage `review.agent_reviewing` or `review.agent_review_queued`).
 2. `prState='MERGED'`: `github` (`review.github`, waiting for the merge to reach `origin/main`).
 3. The PR is open, `prPushedRunId` is the latest run, and `autoReviewHandoff` is not null: no wait (`review.person`, the reviewer handoff). This beats step 6 even when checks are pending or green.
 4. The PR is not open, or there is no override and `prPushedRunId` is not the latest run: no wait (`review.person`, work not pushed).
@@ -71,7 +71,7 @@ On a local board, step 1 without the `prState` condition, otherwise no wait.
 
 The two helpers these steps name:
 
-- `awaitsAutoReview`: agent review is on, the latest run finished after it was turned on, its job is missing or `requeued=1`, and the card has no pending approval, no `merge_failures` row, and no draft or requested comments on that run.
+- `awaitsAutoReview`: agent review is on, the latest run finished after it was turned on, its job is missing or `requeued=1`, and the card has no approval in progress (a pending `approvals` row, or the `approve` hold, which `Board.hold` keeps in memory until m3), no person's PR Approve in progress (`Board.withPullRequestApproval`, kept in memory until m4a makes it the `push` hold), no `merge_failures` row, and no draft or requested comments on that run. Without the job condition it is `reviewable`, which also gates a person's Review again.
 - `autoReviewHandoff` is not null when the job is `needs_human` with no reviewer changes or with handoff text. A send-back whose rerun could not start keeps its changes and gains handoff text (`handOffSendBack`), so it is a handoff and not a send-back.
 
 Then the rerun override: if the base wait is not `github`, a `queued_starts` row with `untilSlot=1` turns it into `rerun_queued` when any of these holds:
@@ -82,13 +82,13 @@ Then the rerun override: if the base wait is not `github`, a `queued_starts` row
 
 The override beats `agent_review`, `ci_fix` and the reviewer handoff.
 
-`reviewAction` is set only with no wait. It is null when `changedFiles` is null, an approval is pending, or a `merge_failures` row exists. It is `accept_findings` for zero changed files, even with a closed PR or failing checks. For an open, pushed reviewer handoff it is `needs_you` even with failing checks. Otherwise it is null for `prState='CLOSED'` or failing checks. Otherwise it is `agent_approved` (job `approved`), `needs_you` (job `needs_human`), or `pr_ready`.
+`reviewAction` is set only with no wait. It is null when `changedFiles` is null, a local Approve holds the card or has a pending `approvals` row, or a `merge_failures` row exists. A person's PR Approve in progress (`approvingPullRequest`) is not among these: it only takes the card out of the agent review queue (`awaitsAutoReview`), as c5 pins. It is `accept_findings` for zero changed files, even with a closed PR or failing checks. For an open, pushed reviewer handoff it is `needs_you` even with failing checks. Otherwise it is null for `prState='CLOSED'` or failing checks. Otherwise it is `agent_approved` (job `approved`), `needs_you` (job `needs_human`), or `pr_ready`.
 
 ### Refinements
 
-These names refine "no wait" without changing today's wire values until a planned change says so:
+These names refine "no wait" without changing today's wire values until a planned change says so. The first that applies wins, in this order:
 
-- `review.approving`: an `approvals` row with `merged=0`.
+- `review.approving`: an `approvals` row with `merged=0`, or the `approve` hold.
 - `review.pushing`: a `push` hold (see Holds).
 - `review.hook_fix_queued`: `push` or `commit` feedback.
 - `review.merge_conflict`: a `merge_failures` row.
@@ -133,7 +133,7 @@ These stay plain writes outside the owner, as the ownership test's explicit exce
 
 Every row is one event on one stage. "Guard today" is current behaviour, which c1 to c6 pin. Planned changes are listed separately (P1 to P13), so each characterization assertion stays valid until the subtask named there flips it.
 
-Each transition writes in one `BEGIN IMMEDIATE` transaction (a savepoint inside an outer one), with its `card_events` row and reason when the top-level stage changes (rule N6). "Re-derived" means the next stage is whatever `deriveStage` gives after the write.
+Each transition writes in one `BEGIN IMMEDIATE` transaction (a savepoint inside an outer one), with a reason on every `card_events` status row it writes, on any card (rule N6). "Re-derived" means the next stage is whatever `deriveStage` gives after the write.
 
 ### Creation and person moves
 
@@ -176,7 +176,7 @@ L20 to L26 describe eligibility and the stored review job, not an assumed visibl
 | L25 | stored review job `running` | restart | first interruption | stored job `needs_human` with `requeued=1`; visible stage re-derived (`runs/I4`) | `recoverAutoReviews` |
 | L26 | stored review job `running` | restart | second interruption | stored job `needs_human` without a requeue; visible stage re-derived | `recoverAutoReviews` |
 | L27 | `review.*` without an open PR or override | parent merged, work updated from main | latest run in Review; no approval and no agent review running, otherwise deferred; skipped while the worktree is mid-merge or mid-rebase. Conflict reporting can happen before the final check. The clean Git write section does not await and rechecks the card, run and busy state, so a late approval or review still defers the write | re-derived; a conflict records `merge_failures` (`review.merge_conflict`) | `Integration.updateDependent`, `requeueAutoReview` |
-| L28 | adding: any `review.*` that meets the guards; deleting: any stage | add or delete a draft comment | adding: card in Review on its latest run, no approval, no requested changes, the route's fingerprint matches; no cap on drafts. Deleting: only that it is a draft of this card, on any run, in any card status, even during an approval | re-derived (see Overlaps) | `addReviewComment`, `deleteReviewComment` |
+| L28 | adding: any `review.*` that meets the guards; deleting: any stage | add or delete a draft comment | adding: card in Review on its latest run, no approval, no requested changes, the route's fingerprint matches; no cap on drafts. Deleting: only that it is a draft of this card, on any run, in any card status, with no approval in progress | re-derived (see Overlaps) | `addReviewComment`, `deleteReviewComment` |
 | L29 | any `review.*` that meets the guards | request changes | the route's fingerprint matches; card in Review on its latest run, no approval, not already requested, at least one draft and only on the current fingerprint | The drafts become requested. Then the route starts L10 (person) or L7, or notes why the start was refused; an unfinished dependency leaves the changes saved without a start. While `reviewWait='github'` it starts and queues nothing, notes that, and the card stays `review.github` | `requestChanges`, route `request-changes` |
 | L30 | any `review.*` that meets the guards (offered as `accept_findings`) | accept findings | Integration: no agent review running, fingerprint matches, no changed files. Board: card in Review on its latest run, no approval | `done.closed` | `Integration.acceptFindings`, `Board.acceptFindings` |
 
@@ -315,18 +315,20 @@ Existing negative tests that must keep passing through m5 and m6:
 
 ## Holds
 
-Operations that await, or write Git state outside a transaction, take a per-card hold through `Lifecycle.begin(cardId, kind, event)`, kept in memory. One server owns the data directory (`server/lock.ts`). Push intents cover restarts.
+Operations that await, or write Git state outside a transaction, take a per-card hold through `Lifecycle.begin(cardId, kind)`, kept in memory. One server owns the data directory (`server/lock.ts`). Push intents cover restarts.
 
 A hold is taken before the operation's first Git write and released in `finally`. Guards read holds like stored facts. The model check does not assume releases happen: it checks them (E4).
 
-A card has one operation slot, and a hold is the token for it. Every input reaches the owner as a typed `LifecycleEvent`: a person's action, a claim, a run finishing, a verdict, a sync observation, an operation's outcome, or a recovery. `apply` stays synchronous, one transaction with no await. A long operation calls `begin(cardId, kind, event)`, which applies its starting event and returns an `Operation` token holding what it read (run, link generation, pushed run and head) and an `AbortSignal`. It ends with `end(op, result)`, which applies the outcome and frees the slot. An outcome whose token no longer owns the slot is dropped (N7). `whenFree(cardId, kind)` lets Approve wait for a preemptible readiness check to let go.
+A card has one operation slot, and a hold is the token for it. Every input reaches the owner as a typed `LifecycleEvent`: a person's action, a claim, a run finishing, a verdict, a sync observation, an operation's outcome, or a recovery. m0 defines the actions the policy table names, each operation's start (its kind) and its outcome (`<kind>.end`); each m card adds its writers' events with their payloads. `apply` and `applyWhenFree` take actions only, and `begin` and `beginWhenFree` take operation kinds only; each refuses any other event at runtime as well as in its types, before it can wait on or abort a holder. `apply` stays synchronous, one transaction with no await. A transition's write may not return a promise: the writer type refuses an async function, and `apply` refuses one a cast lets through and rolls back. A write may not reach the owner for its own card: `begin`, `end` or `apply` called from inside a write on that card is refused and leaves the slot as it was, so a start cannot take a second token and an outcome cannot end its operation twice. A long operation calls `begin(cardId, kind)`, which takes the slot, applies the start's transition, and returns an `Operation` token holding the facts it read and an `AbortSignal`. A refused start leaves the slot free. It ends with `end(op)`, the only way to apply an outcome, which applies the outcome's transition and frees the slot, even when the outcome is refused. The `Operation` is frozen, and only the object that holds the slot, with the slot's token, ends it: an ended operation, or a copy with the same token, is dropped and `end` returns false (N7). `beginWhenFree` and `applyWhenFree` wait out, or abort, a holder the policy table says to, then begin or apply in the same synchronous step as their last slot check, so nothing takes the slot in between.
 
-What a new event does while the slot is taken is a policy table, written as data so the model check reads the same rules: refuse, wait, or preempt. It is the last column of the table below. Events never wait in a per-card line: Close during a push is refused (P3), and a claim during a readiness check preempts it. The evaluation behind this choice, and why a per-card event loop and a durable inbox were rejected, is in the vault note `Topiary/Per-card event queue evaluation.md`.
+An action with no row from the card's stage is refused; a start or outcome with no row writes nothing and still takes or frees the slot. Every status change a transition writes, on any card, must end with a reason that is not blank by JavaScript's whitespace rule, including one the write set itself. The transition's reason fills each blank `card_events` row the status trigger adds, and when it is blank or missing too, the transaction rolls back (N6).
+
+What a new event does while the slot is taken is a policy table, written as data so the model check reads the same rules: refuse, wait, or preempt. It is the last column of the table below, and `slotPolicy` in `server/lifecycle.ts`. An event a row leaves out goes ahead, except the start of another operation: a card has one slot, so any start a row leaves out is refused (N3). Push and publish share one row, the union of both rows below and P3's list. Events never wait in a per-card line: Close during a push is refused (P3), and a claim during a readiness check preempts it. The evaluation behind this choice, and why a per-card event loop and a durable inbox were rejected, is in the vault note `Topiary/Per-card event queue evaluation.md`.
 
 | Operation | Hold | Taken | Released | Refused or deferred while held |
 |---|---|---|---|---|
 | Local Approve, retry, Approve all, repair merge (L31 to L41) | `approve` | after the guard check, before `commitReviewed` | after `completeApproval` or the cancel | claim, close, `setStatus`, comments, request changes, readiness, dependent update, a second approve |
-| PR push by any path (L50 to L53) | `push` | before the awaited PR lookup | after the outcome event (L55, L56 or L57) | a second push, claim, close, `setStatus`, override, comments, readiness, dependent update |
+| PR push by any path (L50 to L53) | `push` | before the awaited PR lookup | after the outcome event (L55, L56 or L57) | a second push, claim, close, `setStatus`, override, comments, archive, reopen, readiness, dependent update |
 | Publish a local merge (L72) | `push` | before the fetch, while the card is still Done | after `recordPublishedLocalMerge` | archive, reopen, a second publish |
 | Merge cleanup (L65) | `cleanup` | in the transaction that marks the card Done | after the last Git delete, or when cleanup gives up | reopen, claim, publish, readiness, dependent update, approve |
 | Readiness hook check | `worktree`, preemptible | before `checkHooks` stages and commits | in `finally`, or through the L56 outcome | claim and close abort it and wait for the release; push and approve wait for it through `prechecked` |
@@ -447,9 +449,9 @@ What must never happen:
 - N1. A card has two runs running at once (`runs/I1`).
 - N2. A run starts from `triage`, `done`, `archived`, `interrupted`, `review.agent_reviewing`, `review.approving` or `review.pushing`, except through an outcome event that releases the operation's own hold (`runs/I1`).
 - N3. Two holds on one card overlap, apart from a preemptible readiness hold being aborted.
-- N4. A card reaches `done.merged_*` without a merge recorded in `approvals.merged=1` or `external_integrations` (`delivery/I1`). L40 is the only merge without a human Approve.
+- N4. A card reaches `done.merged_*` without a merge recorded in `approvals.merged=1` or `external_integrations`. The record is evidence of the merge, not its authorization. Two merges happen without a human Approve, both allowed by `delivery/I5`, which replaced `delivery/I1`: GitHub sync's automatic merge of an agent-approved pull request, and L40, the local conflict-repair merge.
 - N5. A card leaves `review.approving`, `review.pushing` or the cleanup hold except through that operation's own outcome.
-- N6. A top-level stage changes without a `card_events` row that has a reason.
+- N6. A top-level stage changes without a `card_events` row that has a reason. Every status row a transition writes needs one, including another card's and one whose card ends where it started.
   - An event that changes only a review sub-stage adds a note where the table says so: a queued send-back, a hook refusal, a conflict sent back.
   - Derived changes carry no record: backoff expiry, board settings toggles, main moving. They are not events.
 - N7. A completion writes for a run, approval, push or PR link that is no longer current. Every multi-step operation's final event carries the generation it read, and `apply` compares it.
@@ -462,11 +464,13 @@ What must eventually happen, on fair executions:
 - E3. A queued start is claimed or cancelled, or it waits on a named person or outside action (see "Queued starts").
 - E4. Every hold is released and every push intent is settled.
 
-"Fair" means weak fairness for the steps Topiary controls or observes: a process exit, a Git or GitHub call returning or throwing, a release, a restart. Each must happen if it stays enabled. Person actions and GitHub's own decisions (merging, check results) get no fairness, because a person may never act.
+"Fair" means weak fairness for the steps Topiary controls or observes: a process exit, a Git or GitHub call returning or throwing, a release, and the recovery that follows a restart. Each must happen if it stays enabled. Person actions and GitHub's own decisions (merging, check results) get no fairness, because a person may never act. A restart itself gets none either: it drops every hold, so counting it as fair would pass a hold nobody releases.
 
 ## Model check
 
 `tests/lifecycle.test.ts` checks the rules on an abstract model, in plain TypeScript. It searches guarded facts and interleavings of step-split operations, not stage-to-stage edges, because a stage walk cannot see two claims, a stale completion, or a lost release.
+
+m0 checks the slot alone, since the transition table is still empty. The model holds one Review card, every operation in `slotPolicy` (begin, wait, take a freed slot, end), every action a policy row names, a late outcome carrying the last ended token, and a restart. It frees slots through `releaseSlot`, the function `Lifecycle.end` uses. It checks N3 and E4 per operation, and fails when a release is dropped or a stale token frees a newer hold. The test asserts the table is empty, and every start, outcome and action that finds a row for its event, from any stage, throws until the model learns that row's effect, so later subtasks extend the model as they add rows. Unit tests run `begin` and `end` on the real `Lifecycle` for every operation kind, including a refused start and a refused outcome. The state below is what the model grows to by m9.
 
 The state holds:
 
@@ -495,10 +499,11 @@ The checks:
 
 - N1 to N8 hold in every reachable state.
 - Every stage is reachable from `triage`, and `done` is reachable from every stage.
-- E1 to E4 hold on fair executions:
+- E1 to E4 hold on fair executions, with one goal per operation or intent, not per stage, so a counterexample names the operation that never finishes:
   - The test computes the strongly connected components of the reachable graph, restricted to states where the goal fails.
-  - A component is a counterexample unless some fair step is enabled in all its states but taken on none of its internal edges. That component is an unfair loop, for example one that keeps choosing other steps while a release is available.
-  - A component whose only exits are person or GitHub actions passes for E3 when the queued intent is marked as waiting on that action. Otherwise it fails.
+  - A state with no step is a deadlock, and a state whose only steps are unfair (a person, GitHub, a restart) can stall forever. Either is a counterexample.
+  - Otherwise a component is a counterexample unless some fair step is enabled in all its states but taken on none of its internal edges. That component is an unfair loop, for example one that keeps choosing other steps while a release is available.
+  - A component passes only when every state in it names the outside action it waits on (`person` or `github`). This is how E3 accepts a queued intent waiting on a person, and how recovery parks: a push intent whose fetch or PR lookup keeps failing names `github`, and one whose candidate is on origin with no PR names `person` (m4b). A retry loop that names nothing fails, however often it retries.
 - One regression case per bug named above.
 
 ## Subtasks, in order
@@ -513,7 +518,7 @@ Each subtask is one card and one pull request. The c cards only add tests that p
 | 1 | c4 | Pin review on a pull-request board and automatic PR feedback | L50 to L66, "Automatic PR feedback" | none | none | `tests/lifecycle-c4.test.ts` passes on main, plus the existing negative tests listed above |
 | 1 | c5 | Pin the review sub-stage rule | `reviewWait`, `reviewAction` | none | none | `tests/lifecycle-c5.test.ts`, a table test over every branch of "Review sub-stages today" |
 | 1 | c6 | Pin queued starts and after-Done moves | "Queued starts", L70 to L74 | none | none | `tests/lifecycle-c6.test.ts`, including a drain start that hits a GitHub wait |
-| 2 | m0 | Add `server/lifecycle.ts` with `readFacts`, `deriveStage`, the `LifecycleEvent` union, `apply`, the operation slot (`begin`, `end`, `whenFree`) with its policy table, and an empty transition table, plus `tests/lifecycle.test.ts` with the model check | none moved yet | c5 | none | `deriveStage` reproduces c5 on every case; the model check runs on the empty table and reads the policy table; a mutation that drops a release fails E4, and a stale token's outcome is dropped |
+| 2 | m0 | Add `server/lifecycle.ts` with `readFacts`, `deriveStage`, the `LifecycleEvent` union, `apply`, the operation slot (`begin`, `end`, `beginWhenFree`, `applyWhenFree`) with its policy table, and an empty transition table, plus `tests/lifecycle.test.ts` with the model check | none moved yet | c5 | none | `deriveStage` reproduces c5 on every case; the model check runs on the empty table and reads the policy table; a mutation that drops a release fails E4, and a stale token's outcome is dropped |
 | 3 | m1 | Person moves and card creation | `createCard`, `setStatus`, `moveToReadyWithDependencies`, `closeReview`, `setArchived`, `resolveInterrupted` | m0, c1 | P1 | c1 with the P1 rows updated |
 | 4 | m2 | Claim, finish and restart recovery, with explicit start intents | `claim`, `finish`, `recoverInterruptedRuns` | m1 | none | c1, c6 |
 | 5 | m3 | Comments, request changes, approvals, accept findings | the m3 row of the inputs table | m2, c2, c3 | P2 | c2, c3 |
@@ -539,7 +544,7 @@ After m5b, redo "Push every attempt to its open PR" (card fddf0bdd, PR #168 clos
 
 The agent reviewer's last pass on this plan raised these. Each belongs to the subtask named, which answers it with a test before it changes behaviour.
 
-- m0: the model check should track progress per operation or intent, not per stage, and should report terminal deadlocks as well as unfair cycles. A restart must not count as fair when it could hide a missing release. Specify when recovery parks with a named external blocker instead of retrying lookups forever.
+- m0, answered: the model check tracks E4 per operation and reports deadlocks and stalls as well as unfair cycles. A restart is not fair, and a test shows that counting it as fair hides a dropped release. Recovery parks only on a named blocker (see "Model check"). `tests/lifecycle.test.ts` covers each.
 - m2 and d2: the inputs table misses some writers: the `INSERT INTO runs` in `claim`, the `interruptions` counter in `recoverAutoReviews`, the `repair_merges` writes in `claim`, `cancelQueuedStart` and `completeApproval`, and the hook-feedback clears in `clearCiFeedback` and `restoreCiFeedback`. d2's scan finds any others.
 - c2 settled L24, L28, L29 and the `done.closed` encoding in `tests/lifecycle-c2.test.ts`. c4 settled L62: running out of conflict repairs keeps the GitHub wait while checks pass (`tests/lifecycle-c4.test.ts`).
 - m4a: Approve and push wait for readiness to release its `worktree` hold before taking their own, then revalidate. A person may retry Approve at the hook send-back cap, but no automatic source may start another paid hook fix there (`runs/I2`).
@@ -548,4 +553,4 @@ The agent reviewer's last pass on this plan raised these. Each belongs to the su
 - m5b: non-forced Git removal still deletes ignored files, so the cleanup tests cover ignored files and a detached `HEAD` as well as dirty files and moved branch tips.
 - m6: P11 retries only the current feedback row for the same source, link, run and head, and consumes that row in the claim. A reserved CI or conflict round is not charged twice.
 - m8: the migration cancels legacy queue rows whose authorization it can't recover rather than giving them an intent that could start paid work, keeps person-origin starts (`runs/I3`), and binds a restart retry to its interrupted attempt (`runs/I4`).
-- N4: a merge record is evidence, not authorization. L40, the repair merge with no human Approve, stays a description of today's behaviour; its planned transition waits on the proposed `delivery/I1` exception.
+- N4: a merge record is evidence, not authorization. L40, the local repair merge with no human Approve, is allowed by the last sentence of `delivery/I5`, so its planned transition needs no new invariant.

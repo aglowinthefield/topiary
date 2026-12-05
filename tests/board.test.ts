@@ -11,6 +11,7 @@ import { reportFromOutput } from "../server/migrations/00000000T0000-baseline.js
 import { emptyAgentModels, validateAgentModels } from "../shared/agent-models.js";
 import { DatabaseSync } from "node:sqlite";
 import { insertCard, preMigrationDatabase } from "./pre-migration.js";
+import type { Finding } from "../shared/findings.js";
 
 test("a follow-up decision sent from Triage changes nothing once the card has left Triage", () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-test-"));
@@ -830,13 +831,13 @@ test("a card counts the agent reviewer's send-backs only while its board has aut
     const card = board.createCard({ title: "Send me back", body: "", repo: dir });
     board.setStatus(card.id, "ready");
     assert.equal(board.getCard(card.id)!.reviewerSendBacks, 0);
-    const review = (changes?: { path: string; comment: string }[]) => {
+    const review = (changes?: Finding[]) => {
       const run = board.claim(card.id);
       board.finish(run.id, "review");
       board.beginAutoReview(card.id, run.id);
       board.finishAutoReview(run.id, "needs_human", changes ? "Sent back to the implementer: fix it" : "Needs you", "f".repeat(64), changes);
     };
-    review([{ path: "a.ts", comment: "fix" }]);
+    review([{ severity: "blocker", category: "bug", title: "Broken", why: "It breaks.", fix: "fix", path: "a.ts" }]);
     review();
     assert.equal(board.getCard(card.id)!.reviewerSendBacks, 1, "a hand-off without changes is not a send-back");
     assert.equal(board.reviewerSendBacks(card.id), 1);

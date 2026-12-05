@@ -18,8 +18,13 @@ export const IDLE_TURNS_AFTER_CHANGE = 25;
 // No successful run went 60 turns before its first change (9 went 40, 3 went 50); 1 timed-out run did.
 export const IDLE_TURNS_BEFORE_CHANGE = 60;
 
+import { createHash } from "node:crypto";
+
 /** Step-back message Topiary steers a flagged run with, once. */
 export const STUCK_MESSAGE = "Topiary: you seem stuck. Step back before your next tool call: say in one or two sentences what you are trying to establish and why the last attempts did not get there, then pick a different approach. If something outside this worktree blocks you, stop and write your report saying what blocks you.";
+
+/** A detector's whole state, which a restarted server restores from the run's checkpoint. Tool calls are kept as hashes, since their arguments may hold secrets. */
+export type StuckState = { recent: string[]; changed: boolean; idleTurns: number; flagged: boolean };
 
 /**
  * Tracks one run. Feed it every tool call and every turn end; it returns a reason the first time the run looks stuck
@@ -31,9 +36,12 @@ export class StuckDetector {
   private idleTurns = 0;
   private flagged = false;
 
+  constructor(state?: StuckState) { if (state) Object.assign(this, state); }
+  get state(): StuckState { return { recent: [...this.recent], changed: this.changed, idleTurns: this.idleTurns, flagged: this.flagged }; }
+
   /** A tool call started. `args` is the call's arguments as Pi sent them. */
   toolCall(name: string, args: unknown): string | null {
-    const signature = `${name}\u0000${stableJson(args)}`;
+    const signature = createHash("sha256").update(`${name}\u0000${stableJson(args)}`).digest("base64");
     this.recent.push(signature);
     if (this.recent.length > REPEAT_WINDOW) this.recent.shift();
     const repeats = this.recent.filter(item => item === signature).length;

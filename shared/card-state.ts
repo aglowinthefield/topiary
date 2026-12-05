@@ -1,6 +1,7 @@
 // Where a card stands, as the UI and the CLI (scripts/cli-*.mjs) both show it. The CLI loads this file through Node's
 // type stripping, so import only types here: a value import would need a ".ts" specifier Node can resolve.
 import type { Card, CardStatus, ReviewAction, ReviewWait } from "./wire.js";
+import type { RepoBoard, RunningItem } from "./api.js";
 
 /**
  * Whether Approve merges a board's cards into local main: not on a pull-request board, and not where GitHub's main
@@ -231,4 +232,95 @@ export function todaySections(cards: Card[], since: string) {
     .filter((card) => card.status === "done" && card.updatedAt > since)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return { attention, approved, running, finished };
+}
+
+/** A card waiting for you in the running view: what a pane needs to show it, not the whole card. */
+const waitingCard = (card: Card) => ({
+  id: card.id,
+  title: card.title,
+  repo: card.repo,
+  status: card.status,
+  reviewWait: card.reviewWait,
+  reviewAction: card.reviewAction,
+  reviewSince: card.reviewSince,
+  updatedAt: card.updatedAt,
+  failureSummary: card.failureSummary,
+});
+
+/**
+ * Every board at once, for `topiary running` and `GET /api/running/view`. `work` is `/api/running`, the server's
+ * scheduler state: the runs, agent reviews, PR drafts and automatic PR openings going now, shown longest first, and
+ * those it has queued (hook fixes waiting for a run slot, drafts waiting for a drafting slot, cards waiting to have their
+ * PR opened). Then the cards waiting for you, as Today lists them, leaving out cards Topiary carries on with
+ * (`continues`: all of `work` but a PR draft written at Review for the Approve dialog) and cards whose start is queued;
+ * and how many will start without you: those queued items, Ready cards pickup will choose (on boards with pickup on and
+ * no integration error, not waiting on a dependency), queued starts and agent reviews in line. A card counts once per
+ * kind, so a draft still running from an earlier attempt does not hide its queued run or review.
+ */
+export function runningView(
+  work: RunningItem[],
+  cards: Card[],
+  boards: Pick<RepoBoard, "repo" | "autoPickupEnabled" | "integrationError">[],
+) {
+  const handled = new Set(
+    work.filter((item) => item.continues).map((item) => item.cardId),
+  );
+  const doing = (kind: RunningItem["kind"]) =>
+    new Set(
+      work
+        .filter((item) => !item.queued && item.kind === kind)
+        .map((item) => item.cardId),
+    );
+  const running = doing("run"),
+    reviewing = doing("review");
+  const pickup = new Set(
+    boards
+      .filter((item) => item.autoPickupEnabled && !item.integrationError)
+      .map((item) => item.repo),
+  );
+  const waiting = cards
+    .filter(
+      (card) =>
+        needsYouStatuses.includes(card.status) &&
+        !handled.has(card.id) &&
+        !card.startQueued &&
+        (card.status !== "review" || needsYourReview(card)),
+    )
+    .sort(
+      (a, b) =>
+        needsYouStatuses.indexOf(a.status) -
+          needsYouStatuses.indexOf(b.status) ||
+        (a.updatedAt ?? "").localeCompare(b.updatedAt ?? ""),
+    )
+    .map(waitingCard);
+  const queued = (kind: RunningItem["kind"]) =>
+    work.filter((item) => item.queued && item.kind === kind).length;
+  const runs =
+    cards.filter(
+      (card) =>
+        !running.has(card.id) &&
+        (card.startQueued ||
+          (card.status === "ready" && !card.blocked && pickup.has(card.repo))),
+    ).length + queued("run");
+  const reviews = cards.filter(
+    (card) =>
+      !reviewing.has(card.id) &&
+      card.reviewWait === "agent_review" &&
+      card.reviewQueue,
+  ).length;
+  const drafts = queued("draft"),
+    prs = queued("pr");
+  return {
+    active: work
+      .filter((item) => !item.queued)
+      .sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "")),
+    waiting,
+    queued: {
+      total: runs + reviews + drafts + prs,
+      runs,
+      reviews,
+      drafts,
+      prs,
+    },
+  };
 }

@@ -60,6 +60,8 @@ test("github-pr: a conflict repair that merged main is repaired again when main 
     assert.equal(after.conflictRepairFailures, 0, "none failed");
     assert.equal(f.comments().filter(c => /stopped repairing it automatically/.test(c.body)).length, 0);
     assert.match(f.status().at(-1) ?? "", /automatic conflict repair 5; it hands the pull request to a person after 3 repairs that don't resolve the conflict, or 10 in all/);
+    // The board closes at cleanup, so the last repair run finishes first.
+    await waitFor(() => f.board.listRuns(card.id)[0].status !== "running");
   } finally { f.cleanup(); }
 });
 
@@ -79,6 +81,7 @@ test("github-pr: a conflict repair that rewrote the files to fit main without me
     const after = f.board.getCard(card.id)!;
     assert.equal(after.conflictRepairs, 2, "a second repair started");
     assert.equal(after.conflictRepairFailures, 0, "the first repair resolved its conflict");
+    await waitFor(() => f.board.listRuns(card.id)[0].status !== "running");
   } finally { f.cleanup(); }
 });
 

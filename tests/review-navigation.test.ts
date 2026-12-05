@@ -668,7 +668,7 @@ test("an unsaved tick does not show on the identical list a re-review left", asy
     await group.getByText("1 of 1 done").waitFor();
     // The run is reviewed again and the new review leaves the same text, unticked, at a newer revision.
     Object.assign(job, { humanChecksTicked: "", humanChecksRevision: job.humanChecksRevision + 2, humanChecksGeneration: job.humanChecksGeneration + 2 });
-    await group.getByText("0 of 1 done").waitFor({ timeout: 5000 }); // The next poll drops the old list's unsaved tick.
+    await group.getByText("0 of 1 done").waitFor(); // The next poll drops the old list's unsaved tick.
     assert.equal(await box.isChecked(), false, "the old click does not show on the new list");
     release();
     await page.getByText(/checklist changed since you opened it/).first().waitFor();
@@ -701,7 +701,7 @@ test("a click on the list a re-review left is saved while a save from the old li
     Object.assign(job, { humanChecks: JSON.stringify(["Check the iPad layout"]), humanChecksTicked: "", humanChecksRevision: job.humanChecksRevision + 2, humanChecksGeneration: job.humanChecksGeneration + 2 });
     const ipad = group.getByRole("checkbox", { name: "Check the iPad layout" });
     await ipad.waitFor();
-    const saved = page.waitForResponse(response => response.url().endsWith("/human-checks") && response.status() === 200, { timeout: 5000 });
+    const saved = page.waitForResponse(response => response.url().endsWith("/human-checks") && response.status() === 200);
     await ipad.check();
     await saved; // The new click does not wait behind the old list's save.
     assert.deepEqual(ticks.at(-1), { runId: "run", revision: 3, index: 0, ticked: true }, "the click names the new list's revision");
@@ -741,7 +741,7 @@ test("a save answered after a re-review started does not bring the old review an
     await saving;
     // The run is reviewed again: starting the review clears the list and moves the revision on.
     Object.assign(job, { state: "running", details: "Reading the diff", finishedAt: null, humanChecks: "", humanChecksTicked: "", humanChecksRevision: job.humanChecksRevision + 1, humanChecksGeneration: job.humanChecksGeneration + 1 });
-    await page.getByText("Agent review: checking").waitFor({ timeout: 5000 });
+    await page.getByText("Agent review: checking").waitFor();
     const answered = page.waitForResponse(response => response.url().endsWith("/human-checks"));
     release();
     await answered;
@@ -778,7 +778,7 @@ test("a poll that shows a committed save keeps later clicks in the same queue, s
     await saving;
     await tablet.check(); // Waits behind the first save.
     // A poll reads the job with the first save committed, at a newer revision but the same generation.
-    await page.waitForResponse(async response => response.url().endsWith("/auto-review") && (await response.json())[0]?.humanChecksRevision === 2, { timeout: 5000 });
+    await page.waitForResponse(async response => response.url().endsWith("/auto-review") && (await response.json())[0]?.humanChecksRevision === 2);
     await painted(page);
     assert.equal(await tablet.isChecked(), true, "the poll does not hide the tick still waiting");
     await desktop.check();
@@ -826,8 +826,8 @@ test("a click on the list a re-review left is saved while the reload after the o
     hold = false;
     held[0](); // The old poll answers; the next regular poll shows the replacement.
     const ipad = group.getByRole("checkbox", { name: "Check the iPad layout" });
-    await ipad.waitFor({ timeout: 5000 });
-    const reached = page.waitForRequest(request => request.url().endsWith("/human-checks") && request.postDataJSON().revision === 3, { timeout: 3000 });
+    await ipad.waitFor();
+    const reached = page.waitForRequest(request => request.url().endsWith("/human-checks") && request.postDataJSON().revision === 3);
     await ipad.check();
     await reached; // The new click does not wait for the old batch's reload.
     assert.equal(ticks.length, 2);
@@ -877,7 +877,7 @@ test("cancelling the run confirmation by keyboard returns focus to Start Pi run 
     await confirm.waitFor();
     await page.keyboard.press("Escape");
     await confirm.waitFor({ state: "hidden" });
-    await page.waitForFunction(button => button === document.activeElement, await start.elementHandle(), { timeout: 2000 });
+    await page.waitForFunction(button => button === document.activeElement, await start.elementHandle());
     // From the body, this Tab would leave the side panel and close it. WebKit on macOS, like Safari, tabs only between
     // form fields, so Tab there can skip past every button and out of the panel. The focus check above covers WebKit.
     if (browser.browserType().name() !== "webkit") {

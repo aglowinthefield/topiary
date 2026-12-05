@@ -12,7 +12,7 @@ type Job = { runId: string; abort: AbortController; progress: ReadinessProgress;
 /** A draft from its request until its promise settles: when its agent started (null while it waits for a slot) and its latest step. */
 type DraftState = { cardId: string; since: number | null; step: string };
 type PendingDraft = DraftState & { repo: string; title: string };
-type SlotWaiter = { key: string; start: () => void };
+type SlotWaiter = { key: string; start: () => void; drop: (error: Error) => void };
 
 /** Hook failures in a row sent back to the agent from Review before Topiary leaves the next one for a person. */
 const maxHookSendBacks = loopGuards.hookSendBacks;
@@ -39,12 +39,37 @@ export class Readiness {
   /** Drafts written at Review that wait for a machine agent slot, oldest first; see `agentSlot`. */
   private slotWaiters: SlotWaiter[] = [];
   private slotTimer?: ReturnType<typeof setInterval>;
+  /** Drafts and hook checks under way, which a restart drain waits for; each resolves when its work ends. */
+  private working = new Set<Promise<void>>();
+  private draining = false;
   constructor(private board: Board, private integration: Integration, private deps: {
     /** `signal` aborts when a newer attempt replaces the run. It should stop the drafting agent, and the promise settle only once the agent has exited. */
     draft: (card: Card, run: Run, onProgress: (step: string) => void, signal: AbortSignal) => Promise<PullRequestDraft>;
     /** Sends a refused hook's output to the agent as a new run. False when no run can start yet. */
     sendBack: (card: Card, error: PushHookError | CommitHookError) => boolean;
   }) {}
+
+  /** Counts work toward a restart drain until the returned function is called. */
+  private begin(): () => void {
+    let end!: () => void;
+    const work = new Promise<void>(resolve => { end = resolve; });
+    this.working.add(work);
+    return () => { this.working.delete(work); end(); };
+  }
+  /** Drafts and hook checks under way, which a restart waits for. Queued ones are not: the next server starts them. */
+  get activeCount(): number { return this.working.size; }
+  /**
+   * For a restart: starts nothing more and resolves once the drafts and hook checks under way have finished. Drafts
+   * waiting for an agent slot are dropped, and queued hook checks don't start; the next server prepares the card again.
+   */
+  async drain(): Promise<void> {
+    this.draining = true;
+    for (const waiter of this.slotWaiters.splice(0)) {
+      this.board.releaseAgentSlot(waiter.key);
+      waiter.drop(new Error("Topiary is restarting; the next server drafts this pull request"));
+    }
+    while (this.working.size) await Promise.all(this.working);
+  }
 
   private latest(card: Card): Run | undefined {
     const run = this.board.listRuns(card.id)[0];
@@ -83,7 +108,7 @@ export class Readiness {
   /** Starts whatever the card's Review run still lacks. Safe to call again; finished parts are not redone. */
   prepare(card: Card): void {
     const run = this.latest(card);
-    if (!run) return;
+    if (!run || this.draining) return;
     const wants = this.wants(card, run), stored = this.stored(run.id);
     if (!wants.draft && !wants.hooks) return;
     const job = this.job(card, run);
@@ -129,16 +154,20 @@ export class Readiness {
         try {
           await this.draftSlot();
           const { signal } = job.abort;
+          let end: (() => void) | undefined;
           try {
             if (signal.aborted) throw new Error("A newer attempt replaced this run before its draft started");
             const fresh = this.board.getCard(card.id);
             if (slot && (!fresh || this.latest(fresh)?.id !== run.id)) throw new Error("The card moved on before its pull request draft started");
+            // A draft nobody asked for is left to the next server once a restart has begun.
+            if (slot && this.draining) throw new Error("Topiary is restarting; the next server drafts this pull request");
+            end = this.begin();
             state.since = Date.now();
             // An agent's draft can quote anything it saw, so it is redacted before it is kept or shown.
             const draft = redactValue(await this.deps.draft(card, run, text => { state.step = text; this.step(job, text); }, signal));
             if (draft.source === "agent" || !draft.problem) this.save(run, { draft });
             return draft;
-          } finally { this.releaseDraftSlot(); }
+          } finally { end?.(); this.releaseDraftSlot(); }
         } finally { if (slot) this.board.releaseAgentSlot(slot); }
       } finally { this.pendingDrafts.delete(state); }
     })();
@@ -168,7 +197,7 @@ export class Readiness {
     if (!this.board.atMachineCapacity()) { this.board.holdAgentSlot(key); return Promise.resolve(); }
     this.board.queueForAgentSlot(key);
     return new Promise<void>((resolve, reject) => {
-      const waiter: SlotWaiter = { key, start: resolve };
+      const waiter: SlotWaiter = { key, start: resolve, drop: reject };
       this.slotWaiters.push(waiter);
       signal.addEventListener("abort", () => {
         if (!this.slotWaiters.includes(waiter)) return;
@@ -207,8 +236,13 @@ export class Readiness {
   }
   private async checkHooks(cardId: string, run: Run, job: Job): Promise<void> {
     const card = this.board.getCard(cardId);
-    // Approve took over while this waited in the queue, or a new attempt started.
-    if (job.abort.signal.aborted || job.hookState?.state !== "queued" || !card || this.latest(card)?.id !== run.id) return;
+    // Approve took over while this waited in the queue, or a new attempt started. Once a restart has begun the check
+    // is left to the next server.
+    if (job.abort.signal.aborted || job.hookState?.state !== "queued" || !card || this.latest(card)?.id !== run.id || this.draining) return;
+    const end = this.begin();
+    try { await this.runHooks(card, cardId, run, job); } finally { end(); }
+  }
+  private async runHooks(card: Card, cardId: string, run: Run, job: Job): Promise<void> {
     job.hookState = { state: "running", candidate: null, detail: "" };
     let result: HookCheck;
     try {
@@ -227,6 +261,8 @@ export class Readiness {
         const name = hook === "push" ? "The pre-push hook" : "The repository's commit hook";
         result = { state: "failed", candidate: error instanceof PushHookError ? error.sha : null, detail: message, hook, sentBack: false };
         this.step(job, hook === "push" ? "The pre-push hook refused the commit" : "A commit hook refused the card's work, so nothing was committed");
+        // No run can start during a restart, so the refusal is not kept: the next server checks again and sends it back.
+        if (this.draining) return;
         const streak = this.sendBackStreak(cardId, run.id);
         if (streak >= maxHookSendBacks) {
           this.board.noteCard(cardId, `${name} refused this attempt at Review too. Topiary already sent it back ${streak} times in a row, so a person decides now; Approve shows the output.`);

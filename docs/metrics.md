@@ -27,9 +27,9 @@ Deleting a card removes its runs from the totals, which Prometheus reads as a co
 
 The blocking-call and event-loop metrics come from the server process instead, and start empty on every restart. They show whether synchronous Git calls stall the server:
 
-- `topiary_blocking_call_duration_seconds` times every synchronous child process the server runs, mostly Git, while it holds the event loop. `site` names one call in the source as `<file>.<function>.<step>`, for example `integration.approve.fast-forward` or `worker.worktreeFingerprint.hash-object`. Each call has its own label, so two Git commands in one function are two series.
+- `topiary_blocking_call_duration_seconds` times every synchronous child process the server runs, mostly Git, while it holds the event loop. `site` names one call in the source as `<file>.<function>.<step>`, for example `integration.snapshot.add` or `worker.worktreeFingerprint.hash-object`. Each call has its own label, so two Git commands in one function are two series.
 - `topiary_event_loop_delay_seconds` is how late a 10 ms timer fired, over the time since the previous scrape. A stall that ends as a scrape arrives counts in that scrape. Two scrapers split the window between them. An idle server reads under 1 ms.
-- A single synchronous call that blocks for more than 250 ms also logs a warning, such as `Blocking call at integration.approve.fast-forward took 412 ms`, in the Logs view and the journal.
+- A single synchronous call that blocks for more than 250 ms also logs a warning, such as `Blocking call at integration.snapshot.add took 412 ms`, in the Logs view and the journal.
 
 ## Every metric
 

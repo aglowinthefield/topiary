@@ -38,7 +38,8 @@ export type PiEffect =
   /** Turn end with tools used: list the worktree's changed files in the transcript (runs Git, so the caller does it). */
   | { type: "snapshotWorktree" };
 
-export type PiEventContext = { now: number; worktree: string };
+/** `redact` takes known secrets out of text (server/secrets.ts), before the reducer cuts any of it short. */
+export type PiEventContext = { now: number; worktree: string; redact: (text: string) => string };
 
 export const INVALID_STREAM = "Invalid Pi event stream";
 
@@ -47,10 +48,10 @@ export function initialPiStreamState(): PiStreamState {
 }
 
 // Keep Pi's error text so the card shows why the provider call failed; cap it so one line cannot flood the transcript.
-function providerFailure(error: unknown): string {
+function providerFailure(error: unknown, redact: (text: string) => string): string {
   const text = typeof error === "string" ? error.trim() : "";
   const status = text.match(/\b[45]\d{2}\b/)?.[0];
-  return `Provider request failed${status ? ` (HTTP ${status})` : ""}${text ? `: ${text.slice(0, 1000)}` : ""}`;
+  return `Provider request failed${status ? ` (HTTP ${status})` : ""}${text ? `: ${redact(text).slice(0, 1000)}` : ""}`;
 }
 
 /** One line of Pi's stdout. A line that is not JSON marks the stream invalid and changes nothing else. */
@@ -65,7 +66,7 @@ export function reducePiLine(state: PiStreamState, line: string, context: PiEven
  * One parsed Pi event. An event that breaks the handler partway (`null`, say) keeps the effects and state reached
  * before the break and marks the stream invalid, as the inline handler did.
  */
-export function reducePiEvent(previous: PiStreamState, input: unknown, { now, worktree }: PiEventContext): { state: PiStreamState; effects: PiEffect[] } {
+export function reducePiEvent(previous: PiStreamState, input: unknown, { now, worktree, redact }: PiEventContext): { state: PiStreamState; effects: PiEffect[] } {
   const state = { ...previous, tools: [...previous.tools] };
   const effects: PiEffect[] = [];
   // Pi's events are loosely typed JSON; the checks below mirror what each field is used for.
@@ -74,7 +75,9 @@ export function reducePiEvent(previous: PiStreamState, input: unknown, { now, wo
   try {
     if (event.type === "agent_settled") { state.settled = true; state.aborted = event.aborted === true; }
     if (event.type === "message_start" || event.type === "message_end") {
-      const label = agentLabel(event.message);
+      // The label is cut short, so the provider and model are redacted before it is made.
+      const { role, provider, model } = event.message ?? {};
+      const label = agentLabel({ role, provider: typeof provider === "string" ? redact(provider) : provider, model: typeof model === "string" ? redact(model) : model });
       if (label && label !== state.lastAgent) { state.lastAgent = label; effects.push({ type: "recordAgent", label }); }
     }
     if (event.type === "message_end" && event.message?.role === "assistant") {
@@ -83,7 +86,7 @@ export function reducePiEvent(previous: PiStreamState, input: unknown, { now, wo
       if (event.message.stopReason !== "error" && Array.isArray(event.message.content))
         effects.push({ type: "recordReport", text: event.message.content.filter((part: { type?: string }) => part?.type === "text").map((part: { text?: unknown }) => typeof part.text === "string" ? part.text : "").join("") });
       if (event.message.stopReason === "error") {
-        state.terminalModelError = providerFailure(event.message.errorMessage);
+        state.terminalModelError = providerFailure(event.message.errorMessage, redact);
         effects.push({ type: "append", text: `\n${state.terminalModelError}; Pi may retry.\n` });
       } else if (state.terminalModelError) {
         state.terminalModelError = null;
@@ -94,11 +97,11 @@ export function reducePiEvent(previous: PiStreamState, input: unknown, { now, wo
     if (event.type === "turn_start") { state.turn++; state.tools = []; }
     if (event.type === "tool_execution_start" && typeof event.toolCallId === "string") {
       const name = typeof event.toolName === "string" && /^[a-z][a-z0-9_-]{0,40}$/i.test(event.toolName) ? event.toolName : "tool";
-      const tool: PiTool = { id: event.toolCallId, name, finished: false, failed: false, since: now, detail: describeToolCall(event.args, worktree) };
+      const tool: PiTool = { id: event.toolCallId, name, finished: false, failed: false, since: now, detail: describeToolCall(event.args, worktree, redact) };
       // A repeated id replaces the earlier call in place, as a Map keyed by id would.
       const index = state.tools.findIndex(item => item.id === tool.id);
       if (index >= 0) state.tools[index] = tool; else state.tools.push(tool);
-      effects.push({ type: "live", activity: { tool: name, turn: state.turn || 1, since: new Date(now).toISOString() } });
+      effects.push({ type: "live", activity: { tool: name, detail: tool.detail, turn: state.turn || 1, since: new Date(now).toISOString() } });
       effects.push({ type: "toolStarted", name, args: event.args });
     }
     if (event.type === "tool_execution_end" && typeof event.toolCallId === "string") {

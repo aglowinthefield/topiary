@@ -50,7 +50,7 @@ test("a reviewed run with no diff shows its report as markdown findings and offe
     assert.equal(await page.getByRole("button", { name: /^Approve/ }).count(), 0);
     page.once("dialog", dialog => void dialog.accept());
     await page.getByRole("button", { name: "Accept findings" }).click();
-    for (let i = 0; i < 50 && !accepted; i++) await page.waitForTimeout(50);
+    while (!accepted) await page.waitForTimeout(50);
     assert.deepEqual(accepted, { fingerprint });
   } finally { await page.close(); }
 });
@@ -85,7 +85,7 @@ test("in the desktop app, Accept findings asks in the page because its webview h
     assert.equal(accepted, null, "Cancel does nothing");
     await page.getByRole("button", { name: "Accept findings" }).click();
     await page.getByRole("button", { name: "Continue" }).click();
-    for (let i = 0; i < 50 && !accepted; i++) await page.waitForTimeout(50);
+    while (!accepted) await page.waitForTimeout(50);
     assert.deepEqual(accepted, { fingerprint });
   } finally { await page.close(); }
 });

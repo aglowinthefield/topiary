@@ -10,6 +10,17 @@ export function withFileHeader(path: string, patch: string): string {
   return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${patch}`;
 }
 
+// A file's patch has one section per `diff --git` header: two when its type changed, such as a symlink replaced by a
+// file. The renderer takes one section at a time; `offset` is the 0-based row each starts at.
+export function patchSections(patch: string): { patch: string; offset: number }[] {
+  const sections: { patch: string; offset: number }[] = [];
+  patch.split("\n").forEach((line, row) => {
+    if (row === 0 || line.startsWith("diff --git ")) sections.push({ patch: line, offset: row });
+    else sections[sections.length - 1].patch += `\n${line}`;
+  });
+  return sections;
+}
+
 // Comments are keyed by 1-based diff row on the server. The renderer addresses lines
 // by side and file line number, so translate between the two.
 export function targetForRow(rows: DiffLine[], row: number): DiffTarget | null {

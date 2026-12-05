@@ -12,7 +12,7 @@ function git(repo: string, ...args: string[]) {
   return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 }
 
-test("Topiary's approval commits and merge are the operator's: their identity, signed with their key", () => {
+test("Topiary's approval commits and merge are the operator's: their identity, signed with their key", async () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-identity-"));
   const repo = join(dir, "repo"), data = join(dir, "data"), key = join(dir, "signing");
   mkdirSync(repo); mkdirSync(join(data, "worktrees"), { recursive: true });
@@ -34,7 +34,7 @@ test("Topiary's approval commits and merge are the operator's: their identity, s
     board.finish(run.id, "review");
     writeFileSync(join(worktree, "README.md"), "original\nreviewed\n");
     const card = board.getCard(created.id)!, integration = new Integration(board, data);
-    assert.equal(integration.approve(card, integration.review(card).fingerprint).status, "done");
+    assert.equal((await integration.approve(card, integration.review(card).fingerprint)).status, "done");
     const format = "--format=%an <%ae>|%cn <%ce>|%G?|%GS|%s";
     assert.deepEqual([git(repo, "log", "-1", format, "main"), git(repo, "log", "-1", format, "main^2")], [
       "Operator <operator@example.invalid>|Operator <operator@example.invalid>|G|operator@example.invalid|Merge card: Operator work",

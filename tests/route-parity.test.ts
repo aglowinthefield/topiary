@@ -257,10 +257,6 @@ test("every route accepts and rejects request bodies as main did", async () => {
       ["POST", a + "/cards-seen", {}, 400],
       ["POST", "/boards/missing/cards-seen", { cardIds: [] }, 404],
       ["GET", a + "/conflicts", undefined, 200],
-      ["POST", a + "/conflict-hotspots/dismiss", { file: "a.txt" }, 400, /No conflicts recorded/],
-      ["POST", a + "/conflict-hotspots/dismiss", { file: "" }, 400],
-      ["POST", a + "/conflict-hotspots/dismiss", { file: 5 }, 400],
-      ["POST", a + "/conflict-hotspots/dismiss", { file: "x".repeat(4097) }, 400],
       ["POST", t + "/attachments?name=shot.png", raw("png bytes", "image/png"), 201],
       ["POST", t + "/attachments", raw("png bytes", "image/png"), 400],
       ["POST", t + "/attachments?name=shot.png", raw("png bytes", "nonsense"), 400],
@@ -471,8 +467,7 @@ test("every route accepts and rejects request bodies as main did", async () => {
       ["PUT", t, newCard, 404],
       // A body that is not an object, on every route that reads named fields.
       ...[["DELETE", "/push/subscriptions"], ["POST", "/boards"], ["PATCH", `/boards/${R}`], ["POST", a + "/main/reset"], ["POST", a + "/cards-seen"],
-        ["POST", a + "/conflict-hotspots/dismiss"], ["POST", a + "/cards/archive"], ["POST", a + "/cards/purge-attachments"], ["POST", c + "/messages"],
-        ["POST", c + "/view"], ["PATCH", t], ["POST", t + "/dependencies"], ["POST", t + "/discussion"], ["POST", t + "/comments"],
+          ["POST", c + "/view"], ["PATCH", t], ["POST", t + "/dependencies"], ["POST", t + "/discussion"], ["POST", t + "/comments"],
         ["POST", t + "/request-changes"], ["POST", t + "/approve"], ["POST", gt + "/approve"], ["POST", t + "/accept-findings"],
         ["PUT", t + "/pull-request"], ["POST", t + "/resolve"], ["POST", t + "/status"], ["POST", t + "/human-checks"]]
         .flatMap(([method, path]) => ["[]", "5", "null"].map((body): Case => [method, path, raw(body), 400])),

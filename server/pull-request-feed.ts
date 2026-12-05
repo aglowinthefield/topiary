@@ -1,4 +1,4 @@
-import { boardGithubRepo, checksState, type GitHub, type RepoPullRequest } from "./github.js";
+import { boardGithubRepo, checksState, mergeMethodOf, type GitHub, type RepoPullRequest } from "./github.js";
 import type { Board } from "./board.js";
 import { githubRepo } from "./github-url.js";
 
@@ -35,6 +35,8 @@ export class PullRequestFeed {
     if (!repoBoard) return Promise.resolve();
     this.lastRun.set(boardId, Date.now());
     const repo = boardGithubRepo(repoBoard);
+    // GitHub sync reads pull-request boards' merge method; a Local merge board with a GitHub remote has this page too.
+    if (repoBoard.integration !== "github-pr") void mergeMethodOf(this.board, this.github, repoBoard).catch(error => console.debug(`Merge method for ${repo}: ${error instanceof Error ? error.message : String(error)}`));
     const quick = this.github.listOpenPullRequests(repo).then(list => {
       const before = new Map((this.entries.get(boardId)?.pulls ?? []).map(pr => [pr.number, pr]));
       // Keep the slow fields from the last pass until the new ones arrive.

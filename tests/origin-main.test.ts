@@ -12,7 +12,7 @@ function git(repo: string, ...args: string[]) {
   return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 }
 
-function fixture() {
+async function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "topiary-origin-main-"));
   const repo = join(dir, "repo"), remote = join(dir, "remote.git"), data = join(dir, "data");
   mkdirSync(repo); mkdirSync(join(data, "worktrees"), { recursive: true });
@@ -35,15 +35,15 @@ function fixture() {
   board.finish(run.id, "review");
   writeFileSync(join(worktree, "README.md"), "original\nreviewed\n");
   const reviewed = board.getCard(card.id)!;
-  integration.approve(reviewed, integration.review(reviewed).fingerprint);
+  await integration.approve(reviewed, integration.review(reviewed).fingerprint);
   return { dir, repo, board, card, repoBoard, close: () => { board.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
-const state = (item: ReturnType<typeof fixture>, board = item.board.getBoard(item.repoBoard.id)!) =>
+const state = (item: Awaited<ReturnType<typeof fixture>>, board = item.board.getBoard(item.repoBoard.id)!) =>
   new OriginMain(item.board).annotate(board, item.board.listCards(item.repo)).find(card => card.id === item.card.id)?.originMain;
 
-test("a Done card on a local board with a GitHub remote says whether its merge is on origin/main as of the last fetch", () => {
-  const item = fixture();
+test("a Done card on a local board with a GitHub remote says whether its merge is on origin/main as of the last fetch", async () => {
+  const item = await fixture();
   try {
     item.board.setRemoteUrl(item.repoBoard.id, "https://github.com/acme/widgets");
     assert.equal(item.board.getCard(item.card.id)!.status, "done");
@@ -57,8 +57,8 @@ test("a Done card on a local board with a GitHub remote says whether its merge i
   } finally { item.close(); }
 });
 
-test("no push state without a GitHub remote, on github-pr boards, or for cards that are not Done", () => {
-  const item = fixture();
+test("no push state without a GitHub remote, on github-pr boards, or for cards that are not Done", async () => {
+  const item = await fixture();
   try {
     assert.equal(state(item), undefined, "origin is a local path and the board has no GitHub link");
     item.board.setRemoteUrl(item.repoBoard.id, "https://gitlab.com/acme/widgets");

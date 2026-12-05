@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { agentPhases, modelPattern, thinkingLevels } from "../shared/agent-models.js";
+import { mergeMethods } from "../shared/merge-method.js";
 import { runTimeoutMinutes } from "../shared/run-limits.js";
 import { sharedCaches } from "../shared/shared-caches.js";
 import { repoColors, repoIcons } from "../src/repo-appearance.js";
@@ -31,6 +32,9 @@ export const cardSelection = z.object({
   cardIds: cardIds("cardIds must be an array of card IDs").meta({ minItems: 1, description: "1 to 500 card IDs; an ID listed twice counts once." }),
 });
 export const pullNumber = z.string().regex(/^\d{1,9}$/).transform(Number);
+const mergeShownRule = rule("Send the pull request URL, merge method, and head commit the merge button showed");
+/** The merge button's request: what it showed, so a PR or setting that changed since is refused, not merged. */
+export const pullRequestMerge = z.object({ url: z.string(mergeShownRule), method: z.enum(mergeMethods, mergeShownRule), head: z.string(mergeShownRule).regex(/^[0-9a-f]{40}$/, mergeShownRule) });
 /**
  * A repository's root folder. `rootedPath` checks its form; the handler then resolves it and checks it on disk
  * (`repoRoot` in server/index.ts). The pattern accepts the rooted forms of every platform, trimmed: ~ alone, ~/ or ~\
@@ -140,6 +144,7 @@ const pickupRule = rule("Specify any of a boolean autoPickupEnabled, an integer 
 const pickupLimitKeys = ["pickupConcurrency", "pickupDailyLimit", "pickupCostBudget"];
 const diffLimitRule = rule("Update autoReviewMaxFiles and autoReviewMaxPatchChars as integers (0 for no limit), separately from other board settings");
 const alone = (setting: string, type: string) => rule(`Update ${setting} as ${type}, separately from other board settings`);
+const mergeMethodRule = rule(`Update mergeMethod as one of ${mergeMethods.join(", ")}, or null to detect it from main, separately from other board settings`);
 const appearanceRule = { error: (issue: z.core.$ZodRawIssue) => typeof issue.input === "string" ? "Invalid repository icon or color" : "Specify icon and color together" };
 const cacheNames = Object.keys(sharedCaches) as [keyof typeof sharedCaches, ...(keyof typeof sharedCaches)[]];
 const staleRule = rule(`Stale review days must be a whole number from 0 (off) to ${maxStaleReviewDays}`);
@@ -169,6 +174,7 @@ const settingGroups = [
   { name: "pushMainAfterMerge", keys: ["pushMainAfterMerge"], mixed: alone("pushMainAfterMerge", "a boolean").error },
   { name: "autoPullRequest", keys: ["autoPullRequestEnabled"], mixed: alone("autoPullRequestEnabled", "a boolean").error },
   { name: "autoMerge", keys: ["autoMergeEnabled"], mixed: alone("autoMergeEnabled", "a boolean").error },
+  { name: "mergeMethod", keys: ["mergeMethod"], mixed: mergeMethodRule.error },
   { name: "diffLimits", keys: ["autoReviewMaxFiles", "autoReviewMaxPatchChars"], mixed: diffLimitRule.error },
   { name: "staleReviewDays", keys: ["staleReviewDays"], mixed: "Update staleReviewDays separately from other board settings" },
   { name: "limits", keys: ["limitsEnabled"], mixed: alone("limitsEnabled", "a boolean").error },
@@ -223,6 +229,7 @@ const boardSettingFields = z.looseObject({
   pushMainAfterMerge: z.boolean(alone("pushMainAfterMerge", "a boolean")).optional(),
   autoPullRequestEnabled: z.boolean(alone("autoPullRequestEnabled", "a boolean")).optional().describe("true needs a board that integrates through GitHub pull requests."),
   autoMergeEnabled: z.boolean(alone("autoMergeEnabled", "a boolean")).optional(),
+  mergeMethod: z.enum(mergeMethods, mergeMethodRule).nullable().optional(),
   autoReviewMaxFiles: diffLimit("Auto-review file limit", 100_000).optional(),
   autoReviewMaxPatchChars: diffLimit("Auto-review patch size limit", 1_000_000_000).optional(),
   staleReviewDays: z.int(staleRule).min(0, staleRule).max(maxStaleReviewDays, staleRule).optional(),

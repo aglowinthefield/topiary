@@ -190,7 +190,7 @@ test("github-pr: a card starts from origin/main, Approve pushes and opens a PR, 
     // Local-merge approval is refused on this board; Approve opens a PR instead.
     const integration = new Integration(f.board, f.data);
     assert.equal(card.reviewWait, null, "an unpushed run needs your Approve");
-    assert.throws(() => integration.approve(card, integration.review(card).fingerprint), /GitHub pull requests/);
+    await assert.rejects(integration.approve(card, integration.review(card).fingerprint), /GitHub pull requests/);
     const approved = await approve(f, card.id);
     assert.equal(approved.status, "review");
     assert.equal(approved.prNumber, 100);

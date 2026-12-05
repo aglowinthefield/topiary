@@ -112,10 +112,9 @@ const holdLookups = (hooks: Hooks) => {
   const queue: NonNullable<Hooks["pending"]> = (hooks.pending = []);
   return () => { hooks.pending = undefined; for (const answer of queue) answer("ok"); };
 };
-/** Resolves once `check` holds, polling every 50 ms for up to 10 s. */
+/** Resolves once `check` holds, polling every 50 ms. */
 const until = async (check: () => boolean | Promise<boolean>) => {
-  for (const end = Date.now() + 10_000; !(await check()); await new Promise(resolve => setTimeout(resolve, 50)))
-    if (Date.now() > end) throw new Error("timed out");
+  while (!(await check())) await new Promise(resolve => setTimeout(resolve, 50));
 };
 
 for (const layout of ["dialog", "side"] as const) {

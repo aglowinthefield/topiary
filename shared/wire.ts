@@ -44,6 +44,8 @@ export type RunKind = z.infer<typeof runKind>;
 /** What a running Pi is doing now: its latest tool, that tool's turn, and when the tool started (ISO time). */
 const liveActivity = z.strictObject({
   tool: z.string(),
+  /** The call's command or path, redacted and cut to 200 characters (see `describeToolCall`). */
+  detail: z.string(),
   turn: z.number(),
   since: z.string(),
 });
@@ -186,7 +188,16 @@ export const run = z
     cardId: z.string(),
     attempt: z.number(),
     status: z.enum(["running", "review", "failed", "interrupted"]),
+    /** The run's process: Topiary's run shim (server/pi-shim.mjs) that owns Pi, or the Worktrunk hooks before Pi starts. */
     pid: z.number().nullable(),
+    /** When `pid` started, as the OS reports it, so a restarted server tells the run's shim from a process that reused its pid. */
+    pidStart: z.string().nullable(),
+    /** Bytes of the run's Pi event log the board has applied; a reattaching server replays up to here with effects off. */
+    eventsOffset: z.number(),
+    /** Characters of transcript the board holds back now, while they might start a secret. */
+    heldOutput: z.number(),
+    /** The worker's state for what it writes to the transcript next, as of `eventsOffset` (JSON; see server/worker.ts). */
+    followState: z.string().nullable(),
     worktree: z.string().nullable(),
     sessionId: z.string(),
     output: z.string(),

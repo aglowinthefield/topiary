@@ -4,9 +4,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { migrate, migrations } from "../server/migrate.js";
-import { GitHubSync } from "../server/github.js";
+import { GitHubSync, pushToPullRequest } from "../server/github.js";
 import { Integration } from "../server/integration.js";
-import { fixture, type Fixture, git, commitArgs, reviewedCard, approve } from "./github-pr-fixture.js";
+import { fixture, type Fixture, git, commitArgs, mainEdits, reviewedCard, approve, waitFor } from "./github-pr-fixture.js";
 
 // delivery/I5: GitHub sync squash-merges an agent-approved card's PR on its own when every condition holds.
 
@@ -60,32 +60,33 @@ test("auto-merge: an agent-approved PR with every condition met is squash-merged
   } finally { f.cleanup(); }
 });
 
-test("auto-merge: each unmet condition leaves the PR for a person", async () => {
-  const cases: [string, (f: Fixture, ctx: Awaited<ReturnType<typeof pushedCard>>) => void][] = [
-    ["Merge automatically is off", f => f.board.setAutoMerge(f.repoBoard.id, false)],
-    ["Topiary requeued the review after changing the work", (f, { card, run }) => f.board.requeueAutoReview(card.id, run.id)],
-    ["the PR list shows a failing check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "FAILURE" }] })],
-    ["the PR list shows a running check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], status: "IN_PROGRESS", conclusion: "" }] })],
-    ["the head has no checks", (f, { head }) => { setPr(f, { statusCheckRollup: [] }); setChecks(f, { [head]: "" }); }],
-    ["GitHub's combined state for the head is failing though the list looks green", (f, { head }) => setChecks(f, { [head]: "FAILURE" })],
-    ["a stale check: the list counts it as passing, GitHub's combined state does not", (f, { head }) => { setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "STALE" }] }); setChecks(f, { [head]: "PENDING" }); }],
-    ["GitHub reports a conflict", f => setPr(f, { mergeable: "CONFLICTING" })],
-    ["GitHub has not worked out whether it conflicts", f => setPr(f, { mergeable: "UNKNOWN" })],
-    ["the PR is a draft", f => setPr(f, { isDraft: true })],
-    ["the PR was retargeted to another branch", f => setPr(f, { baseRefName: "release" })],
-    ["a person requested changes", (f, { card, run }) => db(f, handle => handle.prepare("INSERT INTO review_comments(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, body, state, createdAt) VALUES ('c1', ?, ?, '', 'a', 1, 1, 'add', '', 'no', 'requested', '2026-01-01')").run(card.id, run.id))],
-  ];
-  for (const [name, change] of cases) {
+// One test per condition: each builds a pushed card from scratch, which takes about ten seconds on a Windows runner.
+const unmet: [string, (f: Fixture, ctx: Awaited<ReturnType<typeof pushedCard>>) => void][] = [
+  ["Merge automatically is off", f => f.board.setAutoMerge(f.repoBoard.id, false)],
+  ["Topiary requeued the review after changing the work", (f, { card, run }) => f.board.requeueAutoReview(card.id, run.id)],
+  ["the PR list shows a failing check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "FAILURE" }] })],
+  ["the PR list shows a running check", f => setPr(f, { statusCheckRollup: [{ ...passing[0], status: "IN_PROGRESS", conclusion: "" }] })],
+  ["the head has no checks", (f, { head }) => { setPr(f, { statusCheckRollup: [] }); setChecks(f, { [head]: "" }); }],
+  ["GitHub's combined state for the head is failing though the list looks green", (f, { head }) => setChecks(f, { [head]: "FAILURE" })],
+  ["a stale check: the list counts it as passing, GitHub's combined state does not", (f, { head }) => { setPr(f, { statusCheckRollup: [{ ...passing[0], conclusion: "STALE" }] }); setChecks(f, { [head]: "PENDING" }); }],
+  ["GitHub reports a conflict", f => setPr(f, { mergeable: "CONFLICTING" })],
+  ["GitHub has not worked out whether it conflicts", f => setPr(f, { mergeable: "UNKNOWN" })],
+  ["the PR is a draft", f => setPr(f, { isDraft: true })],
+  ["the PR was retargeted to another branch", f => setPr(f, { baseRefName: "release" })],
+  ["a person requested changes", (f, { card, run }) => db(f, handle => handle.prepare("INSERT INTO review_comments(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, body, state, createdAt) VALUES ('c1', ?, ?, '', 'a', 1, 1, 'add', '', 'no', 'requested', '2026-01-01')").run(card.id, run.id))],
+];
+for (const [name, change] of unmet) {
+  test(`auto-merge: the PR is left for a person when ${name}`, async () => {
     const f = fixture();
     try {
       const ctx = await pushedCard(f);
       change(f, ctx);
       await sync(f);
-      assert.deepEqual(merges(f), [], name);
-      assert.equal(f.prs()[0].state, "OPEN", name);
+      assert.deepEqual(merges(f), []);
+      assert.equal(f.prs()[0].state, "OPEN");
     } finally { f.cleanup(); }
-  }
-});
+  });
+}
 
 test("auto-merge: every check for a person must be ticked", async () => {
   const f = fixture();
@@ -269,6 +270,121 @@ test("auto-merge: a branch that requires a merge queue is left for a person", as
     await sync(f);
     assert.deepEqual(merges(f), []);
     assert.match(f.board.getCard(card.id)!.prError ?? "", /main requires a merge queue/);
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: on a board whose main has .mergify.yml, the PR is queued with @mergifyio queue once, not merged", async () => {
+  const f = fixture();
+  try {
+    mainEdits(f, ".mergify.yml", "queue_rules: []\n");
+    const { card } = await pushedCard(f);
+    await sync(f);
+    await sync(f);
+    assert.deepEqual(merges(f), []);
+    assert.deepEqual(f.comments().map(item => item.body), ["@mergifyio queue"]);
+    assert.deepEqual(f.board.queuesOf("acme/widgets", 100), ["mergify"]);
+    assert.match(f.board.listCardEvents(card.id).at(-1)?.reason ?? "", /posted @mergifyio queue on pull request #100 automatically: the agent reviewer approved attempt 1/);
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: GitHub's own merge queue stops it whatever the board's method, and a method changed during the lookups merges nothing", async () => {
+  const cases: [string, "direct" | "mergify", (f: Fixture) => void][] = [
+    ["a native merge queue on a Mergify board", "mergify", f => setPr(f, { isMergeQueueEnabled: true })],
+    ["a native merge queue, switched to direct during the lookups", "mergify", f => { setPr(f, { isMergeQueueEnabled: true }); }],
+    ["Mergify switched to direct during the lookups", "mergify", () => {}],
+    ["direct switched to Mergify during the lookups", "direct", () => {}],
+  ];
+  for (const [name, method, arrange] of cases) {
+    const f = fixture();
+    try {
+      await pushedCard(f);
+      f.board.setMergeMethod(f.repoBoard.id, method);
+      arrange(f);
+      const lookup = f.github.mergeState.bind(f.github);
+      let switched = false;
+      f.github.mergeState = async (repo, number) => {
+        const state = await lookup(repo, number);
+        if (!switched && name.includes("switched")) { switched = true; f.board.setMergeMethod(f.repoBoard.id, method === "direct" ? "mergify" : "direct"); }
+        return state;
+      };
+      await sync(f);
+      assert.deepEqual(merges(f), [], name);
+      assert.deepEqual(f.comments().filter(item => /mergifyio|trunk/.test(item.body)), [], name);
+      if (name.includes("native")) assert.match(f.board.getCard(f.board.listCards(f.repo)[0].id)!.prError ?? "", /main requires a merge queue/, name);
+    } finally { f.cleanup(); }
+  }
+});
+
+test("auto-merge: a head changed during the last locked Git check receives no queue command", async () => {
+  const f = fixture();
+  try {
+    await pushedCard(f);
+    f.board.setMergeMethod(f.repoBoard.id, "mergify");
+    const inner = f.sync as unknown as { localBlocker: (...args: unknown[]) => Promise<string | undefined> };
+    const check = inner.localBlocker.bind(f.sync);
+    let calls = 0;
+    inner.localBlocker = async (...args) => {
+      const result = await check(...args);
+      if (++calls === 3) setPr(f, { headRefOid: "e".repeat(40) });
+      return result;
+    };
+    await sync(f);
+    assert.equal(calls, 3);
+    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(f.board.queuesOf("acme/widgets", 100), []);
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: a PR head GitHub reports changed after Topiary waited for the branch is not queued", async () => {
+  const f = fixture();
+  try {
+    const { card } = await pushedCard(f);
+    f.board.setMergeMethod(f.repoBoard.id, "mergify");
+    // The first lookup sees the pushed head; by the time the queue path holds the branch, someone pushed another commit.
+    const lookup = f.github.mergeState.bind(f.github);
+    let calls = 0;
+    f.github.mergeState = async (repo, number) => {
+      const state = await lookup(repo, number);
+      if (++calls === 1) setPr(f, { headRefOid: "d".repeat(40) });
+      return state;
+    };
+    await sync(f);
+    assert.equal(calls, 2, "the queue path read GitHub again after taking the branch");
+    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(f.board.queuesOf("acme/widgets", 100), []);
+    assert.equal(f.board.beginAutoMerge(card.id), true, "the card is not left held");
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: no run starts on a card while its queue comment is in flight, and a push that ended during the lookups stops the comment", async () => {
+  const f = fixture();
+  try {
+    const { card } = await pushedCard(f);
+    f.board.setMergeMethod(f.repoBoard.id, "mergify");
+    // A push to the PR that ends while Topiary looks the PR up changes what it checked, so nothing is queued.
+    const lookup = f.github.mergeState.bind(f.github);
+    let pushed = false;
+    f.github.mergeState = async (repo, number) => {
+      const state = await lookup(repo, number);
+      if (!pushed) { pushed = true; await pushToPullRequest(f.board, f.github, f.board.getBoard(f.repoBoard.id)!, f.repo, `topiary/${card.id}`, () => {}, async () => {}); }
+      return state;
+    };
+    await sync(f);
+    assert.ok(pushed);
+    assert.deepEqual(f.comments(), []);
+    // The next pass queues it, holding the card while the comment is slow.
+    const post = f.github.comment.bind(f.github);
+    let release!: () => void, posting = false;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    f.github.comment = async (repo, number, body) => { posting = true; await slow; return post(repo, number, body); };
+    const pass = sync(f);
+    await waitFor(() => posting);
+    assert.throws(() => f.board.claim(card.id), /Topiary is merging this card's pull request/);
+    release();
+    await pass;
+    assert.deepEqual(f.comments().map(item => item.body), ["@mergifyio queue"]);
+    assert.equal(f.board.beginAutoMerge(card.id), true, "the hold ends with the comment");
+    f.board.endAutoMerge(card.id);
   } finally { f.cleanup(); }
 });
 
@@ -529,5 +645,32 @@ test("auto-merge: a ready handoff stays Needs you with passing checks and the ex
     await sync(f);
     assert.deepEqual(merges(f), []);
     assert.equal(f.board.getCard(card.id)!.reviewAction, "needs_you");
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: an explicit push URL outside the board stops automatic queuing", async () => {
+  const f = fixture();
+  try {
+    const { card } = await pushedCard(f);
+    f.board.setMergeMethod(f.repoBoard.id, "mergify");
+    git(f.repo, "config", "remote.origin.pushurl", "https://github.com/other/widgets");
+    await sync(f);
+    assert.match(f.board.getCard(card.id)!.prError ?? "", /set remote.origin.pushurl to a single GitHub URL/);
+    assert.deepEqual(f.comments(), []);
+  } finally { f.cleanup(); }
+});
+
+
+test("auto-merge: a config error in an otherwise healthy PR batch leaves the method unknown and posts nothing", async () => {
+  const f = fixture();
+  try {
+    const { card } = await pushedCard(f);
+    mainEdits(f, ".mergify.yml", "queue_rules: []\n");
+    writeFileSync(join(f.ghDir, "config-fail"), "");
+    await sync(f);
+    assert.equal(f.board.getBoard(f.repoBoard.id)!.mergeMethod, null);
+    assert.equal(f.board.getCard(card.id)!.prChecks, "passing");
+    assert.deepEqual(merges(f), []);
+    assert.deepEqual(f.comments(), []);
   } finally { f.cleanup(); }
 });

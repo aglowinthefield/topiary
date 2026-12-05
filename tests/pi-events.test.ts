@@ -6,6 +6,8 @@ import { initialPiStreamState, reducePiEvent, reducePiLine, stuckTool, type PiEf
 
 const fixtures = join(import.meta.dirname, "fixtures", "pi-events");
 const worktree = "/work/card";
+/** The reducer's redaction, as a run with no known secrets has it. */
+const keep = (text: string) => text;
 
 /** Replays a recorded stream one line at a time, a second apart, as `launchPi` feeds it. */
 function replay(name: string) {
@@ -13,7 +15,7 @@ function replay(name: string) {
   let state = initialPiStreamState();
   const effects: PiEffect[] = [];
   lines.forEach((line, index) => {
-    const result = reducePiLine(state, line, { now: Date.UTC(2025, 0, 1) + index * 1000, worktree });
+    const result = reducePiLine(state, line, { now: Date.UTC(2025, 0, 1) + index * 1000, worktree, redact: keep });
     state = result.state;
     effects.push(...result.effects);
   });
@@ -39,7 +41,7 @@ test("a provider error followed by a successful message recovers and settles cle
   ]);
   assert.equal(effects.filter(effect => effect.type === "completeTurn").length, 3);
   assert.deepEqual(effects.filter(effect => effect.type === "live"), [
-    { type: "live", activity: { tool: "read", turn: 1, since: "2025-01-01T00:00:07.000Z" } },
+    { type: "live", activity: { tool: "read", detail: "src/feed.ts", turn: 1, since: "2025-01-01T00:00:07.000Z" } },
   ]);
   assert.deepEqual(appended(effects), [
     "Reading the feed code.",
@@ -56,7 +58,7 @@ test("a provider error followed by a successful message recovers and settles cle
 
 test("a provider error with no later success stays the run's terminal error", () => {
   const { state } = replay("provider-error-recovery.jsonl");
-  const failed = reducePiLine(state, JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error" } }), { now: 0, worktree });
+  const failed = reducePiLine(state, JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error" } }), { now: 0, worktree, redact: keep });
   assert.equal(failed.state.terminalModelError, "Provider request failed");
   assert.deepEqual(failed.effects, [{ type: "append", text: "\nProvider request failed; Pi may retry.\n" }]);
 });
@@ -86,9 +88,9 @@ test("a line that is not a Pi event marks the stream invalid and the rest still 
 test("the reducer leaves the state it was given untouched", () => {
   const before: PiStreamState = { ...initialPiStreamState(), turn: 1, tools: [{ id: "a", name: "read", finished: false, failed: false, since: 1, detail: "" }] };
   const frozen = structuredClone(before);
-  reducePiEvent(before, { type: "tool_execution_end", toolCallId: "a", isError: true }, { now: 2, worktree });
-  reducePiEvent(before, { type: "turn_end" }, { now: 2, worktree });
-  reducePiEvent(before, { type: "tool_execution_start", toolCallId: "b", toolName: "bash" }, { now: 2, worktree });
+  reducePiEvent(before, { type: "tool_execution_end", toolCallId: "a", isError: true }, { now: 2, worktree, redact: keep });
+  reducePiEvent(before, { type: "turn_end" }, { now: 2, worktree, redact: keep });
+  reducePiEvent(before, { type: "tool_execution_start", toolCallId: "b", toolName: "bash" }, { now: 2, worktree, redact: keep });
   assert.deepEqual(before, frozen);
 });
 
@@ -98,7 +100,7 @@ test("a repeated tool call id replaces the earlier call in place", () => {
     { type: "tool_execution_start", toolCallId: "a", toolName: "read" },
     { type: "tool_execution_start", toolCallId: "b", toolName: "bash" },
     { type: "tool_execution_start", toolCallId: "a", toolName: "edit" },
-  ]) state = reducePiEvent(state, event, { now: 0, worktree }).state;
+  ]) state = reducePiEvent(state, event, { now: 0, worktree, redact: keep }).state;
   assert.deepEqual(state.tools.map(tool => [tool.id, tool.name]), [["a", "edit"], ["b", "bash"]]);
 });
 

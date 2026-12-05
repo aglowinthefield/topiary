@@ -32,9 +32,9 @@ Then start the server again (`topiary service start` for a service) and upgrade.
 
 When the fetch brings new commits, a notice in the bottom-left corner says how many and opens their subjects as a changelog. **Update and restart** runs `scripts/update.sh install`: it fast-forwards `main`, runs `npm install`, and builds the UI into `dist-next`.
 
-The server then refuses new runs, pauses pickup, waits for active runs and the agent review to finish, and exits. Until then it keeps serving the UI that matches its own API. The service manager restarts it, and the new server moves `dist-next` over `dist`.
+The server then refuses new runs, chat messages, Approve, Publish and pull request drafts, pauses pickup, waits for agent reviews, chat replies and pull request work in progress to finish, and exits. Card runs keep going, and the restarted server picks them up. Until then it keeps serving the UI that matches its own API. The service manager restarts it, and the new server moves `dist-next` over `dist`.
 
-When every pending change is UI-only (under `src/`, `public/` or `index.html`, outside the modules the server imports, plus tests and docs), the server installs it by itself within 30 seconds of the fetch, and the button reads **Update interface** if you get there first. It swaps the new build over `dist` without draining or restarting, keeps the old build's chunks so open pages still work, and open pages offer **Reload**. Updates that need a restart install by themselves the same way when no run, agent review, pull request draft or chat turn is going; otherwise they wait for you to ask, since the restart pauses new runs until the active ones finish.
+When every pending change is UI-only (under `src/`, `public/` or `index.html`, outside the modules the server imports, plus tests and docs), the server installs it by itself within 30 seconds of the fetch, and the button reads **Update interface** if you get there first. It swaps the new build over `dist` without draining or restarting, keeps the old build's chunks so open pages still work, and open pages offer **Reload**. Updates that need a restart install by themselves the same way when nothing a restart waits for is going: no agent review, chat turn, pull request draft, hook check or push, and no run in Worktrunk hooks. Card runs in their shims don't hold them back. Otherwise they wait for you to ask, since the restart pauses new work until that work finishes.
 
 To run Topiary under your own service manager instead, have it restart the server when it exits, as a systemd user unit with `Restart=always` does.
 
@@ -48,7 +48,7 @@ Use these steps to update a checkout without the service, to roll back, and to m
 4. If the server serves the built UI (a service, Windows, or `npm start`), delete `dist-next` if it exists, then run `npx vite build`. A server moves a leftover `dist-next` over `dist` when it starts, which would bring back another version's UI, and `npm install` doesn't rebuild `dist`.
 5. Start the server again: `topiary service start`, `npm start`, `npm run dev`, or your Task Scheduler task.
 
-`npm run dev` serves the UI from the source and needs no build. While it runs, a `git pull` that changes the server's files makes its supervisor wait for running agents and restart the server. Stop `npm run dev` and start it again if `npm install` changed dependencies.
+`npm run dev` serves the UI from the source and needs no build. While it runs, a `git pull` that changes the server's files makes its supervisor wait for agent reviews, chats and pull request work in progress and restart the server; card runs keep going through the restart. Stop `npm run dev` and start it again if `npm install` changed dependencies.
 
 ## Roll back
 

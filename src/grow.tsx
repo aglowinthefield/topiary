@@ -207,6 +207,10 @@ function paint() {
   document.body.append(holder.firstChild!);
 }
 
+/** An offset for `Grow` from a card id, so each card's mark keeps its own place in the loop. */
+export const spread = (id: string) =>
+  [...id].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) % 997, 0) / 997;
+
 /** `offset` (0 to 1) starts this mark part-way through its loop, so marks side by side don't move in step. */
 export function Grow({ offset = 0 }: { offset?: number }) {
   paint();

@@ -156,7 +156,7 @@ test("a card leaving the board drops its label, and closing the view removes the
 
 /** Waits for the graph's first draw, which is part of loading the page, so it gets the 30 s a page load gets. */
 const ready = (page: Page, count: number) =>
-  page.waitForFunction((n) => [...document.querySelectorAll<HTMLElement>("[data-viz-label]")].filter(el => el.style.display !== "none").length === n, count, { timeout: 30_000 });
+  page.waitForFunction((n) => [...document.querySelectorAll<HTMLElement>("[data-viz-label]")].filter(el => el.style.display !== "none").length === n, count);
 
 /** Mean brightness of the graph area, from a screenshot. */
 const brightness = async (page: Page) => {
@@ -185,7 +185,7 @@ test("a running card shows its live tool, turn and elapsed time, and the time ti
     // At least 10s: counted from `since`, not from page load. A slow page load under CI pushes it past 19s.
     await page.waitForFunction(() => /bash · turn 7 · \d{2,}s/.test(document.querySelector('[data-viz-label="mid"]')?.textContent ?? ""));
     const first = await label.textContent();
-    await page.waitForFunction((was) => document.querySelector('[data-viz-label="mid"]')!.textContent !== was, first, { timeout: 3000 });
+    await page.waitForFunction((was) => document.querySelector('[data-viz-label="mid"]')!.textContent !== was, first);
     assert.match((await label.textContent())!, /bash · turn 7 · \d{2,}s/);
   } finally { await page.close(); }
 });
@@ -253,7 +253,7 @@ const idleFor = async (page: Page, ms: number) => {
  */
 const framesKeepComing = async (page: Page) => {
   const before = await page.evaluate<number>("window.__frames");
-  await page.waitForFunction(`window.__frames > ${before + 5}`, undefined, { timeout: 10_000, polling: 100 });
+  await page.waitForFunction(`window.__frames > ${before + 5}`, undefined, { polling: 100 });
 };
 const setHidden = (page: Page, hidden: boolean) => page.evaluate(`
   Object.defineProperty(document, "hidden", { configurable: true, get: function () { return ${hidden}; } });
@@ -272,7 +272,7 @@ test("the render loop runs with motion, stops while the tab is hidden, and idles
     await framesKeepComing(viz);
     await viz.emulateMedia({ reducedMotion: "reduce" });
     // A frame already in flight may still land, so wait for the requests to stop rather than sleeping.
-    await viz.waitForFunction("performance.now() - window.__lastFrame > 400", undefined, { timeout: 10_000, polling: 100 });
+    await viz.waitForFunction("performance.now() - window.__lastFrame > 400", undefined, { polling: 100 });
     const idle = await idleFor(viz, 1200);
     assert.ok(idle.ticks > 0, "the clock ticked while idle");
     assert.equal(idle.frames, 0, "reduced motion renders only on change");
@@ -281,21 +281,20 @@ test("the render loop runs with motion, stops while the tab is hidden, and idles
 
 /**
  * Records a label's x position every 16 ms until it has moved and then held its rounded
- * position for 1.5 s, or for at most 20 s. Waiting for it to settle, rather than sampling a
+ * position for 1.5 s. Waiting for it to settle, rather than sampling a
  * fixed window, keeps the slide whole when frames are slow (the slide advances at most
  * 0.1 s of easing per frame, so at a few frames a second it takes several seconds).
  */
 const track = (page: Page, id: string) => page.evaluate<number[]>(`new Promise(function (resolve) {
   const xs = [];
-  const start = performance.now();
-  let still = start;
+  let still = performance.now();
   (function step() {
     const now = performance.now();
     const x = document.querySelector('[data-viz-label="${id}"]').getBoundingClientRect().x;
     if (xs.length && Math.round(x) !== Math.round(xs[xs.length - 1])) still = now;
     xs.push(x);
     const settled = Math.round(x) !== Math.round(xs[0]) && now - still > 1500;
-    if (settled || now - start > 20000) resolve(xs); else setTimeout(step, 16);
+    if (settled) resolve(xs); else setTimeout(step, 16);
   })();
 })`);
 

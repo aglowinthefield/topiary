@@ -5,7 +5,7 @@ import { killTree, spawnTree } from "./platform.js";
 import { settledReply } from "./agent.js";
 import { piModelArgs } from "../shared/agent-models.js";
 import { publishChatImages } from "./chat-images.js";
-import { pendingSecretLength, redact, redactedTail, redactValue } from "./secrets.js";
+import { pendingSecretLength, redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
 import type { Board, Card, ChatMessage, ChatPart, RepoBoard } from "./board.js";
 
 /** The reply being written: the parts so far. Null when the chat is idle. */
@@ -105,7 +105,10 @@ export function topicPrompt(message: string): string {
 
 /** The topic from a `--print --mode json` reply: its first line, without quotes or a trailing period, at most 6 words and 48 characters. */
 export function parseTopic(stream: string): string {
-  const line = redact(settledReply(stream)).trim().split("\n")[0].replace(/^(?:topic:\s*)/i, "").replace(/^["'`*\s]+|["'`*.\s]+$/g, "").replace(/\s+/g, " ");
+  let reply: string;
+  try { reply = settledReply(stream); }
+  catch (error) { throw new Error(redactedHead(error instanceof Error ? error.message : String(error), 600)); }
+  const line = redact(reply).trim().split("\n")[0].replace(/^(?:topic:\s*)/i, "").replace(/^["'`*\s]+|["'`*.\s]+$/g, "").replace(/\s+/g, " ");
   const words = line.split(" ").slice(0, 6).join(" ");
   const topic = words.length > 48 ? `${words.slice(0, 47).trimEnd()}…` : words;
   if (!topic) throw new Error("the topic was empty");
@@ -140,6 +143,7 @@ export class Chats {
   private turns = new Map<string, Turn>();
   private listeners = new Map<string, Set<(event: ChatEvent) => void>>();
   private naming = new Set<string>();
+  private idleWaiters: (() => void)[] = [];
   /** Per chat, each open browser view and whether the operator is looking at it (the page visible and focused). */
   private viewers = new Map<string, Map<string, { looking: boolean; revision: number }>>();
   /** `topic` writes a chat's few-word topic from its first message; without it chats keep only their title. */
@@ -231,6 +235,7 @@ export class Chats {
       if (this.turns.get(chatId) !== turn) return;
       clearTimeout(flush);
       this.turns.delete(chatId);
+      if (!this.turns.size) for (const resolve of this.idleWaiters.splice(0)) resolve();
       const parts = turn.live.parts.map(part => part.type === "tool" && part.status === "running" ? { ...part, status: "error" as const } : part);
       for (const part of parts) if (part.type === "text") part.text = publishChatImages(part.text, this.options.sessionDir, chatId, repoBoard.id, repoBoard.repo);
       const text = replyText(parts);
@@ -295,4 +300,6 @@ export class Chats {
   }
 
   shutdown() { for (const id of this.turns.keys()) this.stop(id); }
+  /** Resolves once no reply is running. The caller stops new messages first. */
+  drain(): Promise<void> { return this.turns.size ? new Promise(resolve => this.idleWaiters.push(resolve)) : Promise.resolve(); }
 }

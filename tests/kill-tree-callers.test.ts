@@ -171,11 +171,15 @@ test("the run timeout ends a card run's whole process tree, force-killing what i
   // Runs take their board's time limit unless a test sets one.
   const runTimeoutMs = 60_000;
   worker.timing = { ...worker.timing, runTimeoutMs };
+  // The run's shim sends the SIGKILL in its own process once this grace has passed, so it is real time, kept short.
+  worker.killGraceMs = 2_000;
   mock.timers.enable({ apis: ["setTimeout"] });
   try {
     const run = worker.start(card);
-    await until(() => descendantRecorded(dir));
-    const piPid = board.getRun(run.id)!.pid!;
+    const shimJson = join(dir, "data", "runs", run.id, "shim.json");
+    await until(() => descendantRecorded(dir) && existsSync(shimJson));
+    // The run row records the shim; Pi is the process the shim started.
+    const piPid = (JSON.parse(readFileSync(shimJson, "utf8")) as { piPid: number }).piPid;
     mock.timers.tick(runTimeoutMs);
     if (process.platform === "win32") {
       // Ending the launcher closes the job, which ends every process in it at once, with no grace period.
@@ -186,7 +190,6 @@ test("the run timeout ends a card run's whole process tree, force-killing what i
       await until(() => !alive(piPid));
       assert.equal(alive(piPid), false, "Pi exited on SIGTERM");
       assert.equal(board.getRun(run.id)?.status, "running", "the run waits for its stubborn descendant");
-      mock.timers.tick(5_000);
       await until(() => board.getRun(run.id)?.status === "failed");
     }
     assert.equal(board.getRun(run.id)?.status, "failed");
@@ -197,7 +200,8 @@ test("the run timeout ends a card run's whole process tree, force-killing what i
 
 // The run's Pi ends on SIGTERM, but a descendant ignores it and holds no pipe the server waits on, so the run closes at
 // once. Without waiting for the pending SIGKILL the server would exit inside the grace period and leave it running.
-test("a shutdown during a run's grace period still force-kills a descendant that ignores SIGTERM", async () => {
+// Only on Windows does a shutdown end card runs; elsewhere they outlive it (tests/run-reattach.test.ts).
+test("a shutdown during a run's grace period still force-kills a descendant that ignores SIGTERM", { skip: process.platform !== "win32" && "card runs outlive a shutdown here" }, async () => {
   const home = mkdtempSync(join(tmpdir(), "topiary-shutdown-"));
   const repo = join(home, "code", "alpha"), dataDir = join(home, "data"), fakePi = join(home, "pi-fake"), pidFile = join(home, "descendant.pid");
   mkdirSync(repo, { recursive: true });

@@ -11,7 +11,7 @@ for (const integration of ["github-pr", "local"]) {
     const page = await browser.newPage();
     const cards: Record<string, Record<string, unknown>> = {
       mine: { status: "review", reviewWait: null },
-      agent: { status: "review", reviewWait: "agent_review" },
+      agent: { status: "review", reviewWait: "agent_review", reviewQueue: { position: 1, of: 2 } },
       fixing: { status: "review", reviewWait: "ci_fix" },
       github: { status: "review", reviewWait: "github" },
       broke: { status: "failed" },
@@ -41,6 +41,11 @@ for (const integration of ["github-pr", "local"]) {
         assert.deepEqual(await inLane("Review"), ["mine"]);
         assert.deepEqual((await inLane("Agent reviewing")).sort(), ["agent", "fixing"]);
         assert.deepEqual(await inLane("Waiting on GitHub"), ["github"]);
+        // A tile skips a badge its lane already says, and a queued review says only its place in the queue.
+        const badge = (id: string) => page.getByRole("button", { name: new RegExp(`${id} card`) }).getByTestId("activity-badge");
+        assert.equal(await badge("github").count(), 0);
+        assert.equal(await badge("agent").textContent(), "Queued 1 of 2");
+        assert.equal(await badge("fixing").textContent(), "CI fix queued");
         // The three lanes share the review status but fold one at a time.
         const expandable = (name: string) => page.getByRole("button", { name: `Expand ${name} lane` }).count();
         await page.getByRole("button", { name: "Collapse Agent reviewing lane" }).click();

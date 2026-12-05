@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ExternalLink, GitPullRequest } from "lucide-react";
 import { api, date } from "./api.js";
-import type { ListedPullRequest } from "../shared/api.js";
+import type { ListedPullRequest, PullRequestMerged } from "../shared/api.js";
+import { queueCommands, type MergeMethod } from "../shared/merge-method.js";
 
 /** A row of the pull request list (shared/api.ts); `card` is absent from older servers. */
 export type PullRequest = Omit<ListedPullRequest, "card"> &
@@ -15,22 +16,53 @@ const chip: Record<string, string> = {
     "border-status-interrupted/40 bg-status-interrupted/10 text-status-interrupted",
 };
 
-/** Open pull requests of one repository: CI state and a button that queues the green ones on Trunk. */
+/** How each merge method reads in board settings. */
+export const mergeMethodLabels: Record<MergeMethod, string> = {
+  direct: "Merge directly",
+  mergify: `Comment ${queueCommands.mergify.queue}`,
+  trunk: `Comment ${queueCommands.trunk.queue}`,
+};
+
+/** What the server confirmed a merge button press did. */
+const outcomeLabels: Record<PullRequestMerged["outcome"], string> = {
+  merged: "Merged",
+  queued: "Queued",
+  posted: "Queue command posted",
+  open: "Still open",
+};
+/** A press's result belongs to one PR (its URL names the repository) at one head; a new attempt gets the button back. */
+const resultKey = (pr: PullRequest) => `${pr.url}@${pr.headRefOid}`;
+
+/**
+ * Open pull requests of one repository: CI state and a button that merges the green ones, or queues them, as the
+ * board's merge method says. The button sends the PR URL, method, and head it shows; when any changed, the server refuses,
+ * and the list and the board reload so the row shows what a press would do now.
+ */
 export function PullRequests({
   boardId,
+  mergeMethod,
   highlight,
   onOpenCard,
+  onBoardChanged,
 }: {
   boardId: string;
+  /** Null until Topiary has read main's merge config; the button waits for it. */
+  mergeMethod: MergeMethod | null;
   highlight?: number | null;
   onOpenCard: (cardId: string) => void;
+  onBoardChanged: () => void;
 }) {
   const [pulls, setPulls] = useState<PullRequest[] | null>(
     () => remembered.get(boardId) ?? null,
   );
   const [error, setError] = useState("");
-  const [queued, setQueued] = useState<Set<number>>(new Set());
+  const [mergeError, setMergeError] = useState("");
+  const [outcomes, setOutcomes] = useState<
+    Map<string, PullRequestMerged["outcome"]>
+  >(new Map());
+  const direct = mergeMethod === "direct";
   const [busy, setBusy] = useState<number | null>(null);
+  const reload = useRef<() => void>(() => {});
 
   // Opens from the last list seen, then follows the server's background refresh.
   useEffect(() => {
@@ -38,6 +70,7 @@ export function PullRequests({
     let timer: ReturnType<typeof setTimeout>;
     setPulls(remembered.get(boardId) ?? null);
     setError("");
+    setMergeError("");
     const load = () =>
       api<PullRequest[]>(`/boards/${boardId}/pull-requests`)
         .then((next) => {
@@ -51,6 +84,10 @@ export function PullRequests({
           if (current) timer = setTimeout(load, 15_000);
         });
     void load();
+    reload.current = () => {
+      clearTimeout(timer);
+      void load();
+    };
     return () => {
       current = false;
       clearTimeout(timer);
@@ -63,24 +100,36 @@ export function PullRequests({
         ?.scrollIntoView({ block: "start" });
   }, [highlight, pulls !== null]);
 
-  const queue = async (number: number) => {
-    setBusy(number);
-    setError("");
+  const merge = async (pr: PullRequest, method: MergeMethod) => {
+    setBusy(pr.number);
+    setMergeError("");
     try {
-      await api(`/boards/${boardId}/pull-requests/${number}/merge`, {
-        method: "POST",
-        body: "{}",
-      });
-      setQueued((previous) => new Set(previous).add(number));
+      const { outcome } = await api<PullRequestMerged>(
+        `/boards/${boardId}/pull-requests/${pr.number}/merge`,
+        {
+          method: "POST",
+          body: JSON.stringify({ url: pr.url, method, head: pr.headRefOid }),
+        },
+      );
+      setOutcomes((previous) => new Map(previous).set(resultKey(pr), outcome));
     } catch (err) {
-      setError(String((err as Error).message ?? err));
+      setMergeError(String((err as Error).message ?? err));
+      // The method may have changed since this row rendered; show it as it is now.
+      onBoardChanged();
     } finally {
       setBusy(null);
+      // Show the PR as GitHub has it now; a new head brings the button back.
+      reload.current();
     }
   };
 
   return (
     <div className="px-6 py-6 lg:px-10">
+      {mergeError && (
+        <p role="alert" className="mb-2 text-sm text-destructive">
+          {mergeError}
+        </p>
+      )}
       {error && (
         <p role="alert" className="mb-2 text-sm text-destructive">
           {error}
@@ -96,6 +145,7 @@ export function PullRequests({
         {(pulls ?? []).map((pr) => {
           const conflicting = pr.mergeable === "CONFLICTING";
           const ready = pr.checks === "passing" && !conflicting && !pr.isDraft;
+          const outcome = outcomes.get(resultKey(pr));
           return (
             <li
               key={pr.number}
@@ -149,22 +199,37 @@ export function PullRequests({
               >
                 <ExternalLink size={14} aria-label="Open on GitHub" />
               </a>
-              {queued.has(pr.number) ? (
-                <span className="w-24 shrink-0 text-center text-xs text-muted-foreground">
-                  Queued
+              {outcome && (
+                <span
+                  role="status"
+                  className="shrink-0 whitespace-nowrap text-xs text-muted-foreground"
+                >
+                  {outcomeLabels[outcome]}
                 </span>
-              ) : (
+              )}
+              {/* After "Still open" nothing happened, so the button stays. */}
+              {(!outcome || outcome === "open") && (
                 <button
-                  disabled={!ready || busy === pr.number}
-                  onClick={() => void queue(pr.number)}
+                  disabled={!ready || !mergeMethod || busy === pr.number}
+                  onClick={() => mergeMethod && void merge(pr, mergeMethod)}
                   title={
-                    ready
-                      ? "Comments /trunk merge on the pull request"
-                      : "Needs passing CI, no conflicts, not a draft"
+                    !mergeMethod
+                      ? "Topiary has not read how this repository merges pull requests yet"
+                      : !ready
+                        ? "Needs passing CI, no conflicts, not a draft"
+                        : mergeMethod === "direct"
+                          ? `Squash-merges the pull request at ${pr.headRefOid.slice(0, 12)}`
+                          : `Comments ${queueCommands[mergeMethod].queue} on the pull request`
                   }
                   className="w-24 shrink-0 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground disabled:opacity-40"
                 >
-                  {busy === pr.number ? "Queuing…" : "Queue merge"}
+                  {busy === pr.number
+                    ? direct
+                      ? "Merging…"
+                      : "Queuing…"
+                    : direct
+                      ? "Merge"
+                      : "Queue merge"}
                 </button>
               )}
             </li>

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { killTree, spawnTree } from "./platform.js";
 import { settledReply } from "./agent.js";
 import type { Card, DiscussionMessage, Run } from "./board.js";
-import { redactedTail } from "./secrets.js";
+import { redactedHead, redactedTail } from "./secrets.js";
 
 const maxHistory = 12;
 
@@ -39,7 +39,7 @@ export function discuss({ prompt, cwd, piBin, models }: { prompt: string; cwd: s
       if (exceeded) return reject(new Error("Pi timed out or exceeded its output limit"));
       if (code !== 0) return reject(new Error(`Pi failed (${code})`));
       try { resolve(settledReply(Buffer.concat(chunks).toString("utf8"), { toolUse: true }).trim()); }
-      catch (error) { reject(new Error(`Pi gave no usable reply: ${error instanceof Error ? error.message : String(error)}`)); }
+      catch (error) { reject(new Error(`Pi gave no usable reply: ${redactedHead(error instanceof Error ? error.message : String(error), 600)}`)); }
     });
   });
 }

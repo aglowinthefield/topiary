@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { blockingStats } from "../server/blocking.js";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +11,8 @@ import { Board } from "../server/board.js";
 import { Integration } from "../server/integration.js";
 import { agentApproved, approveInOrder } from "../shared/card-state.js";
 import { AutoReview, personaPaths, promptDiff, reviewerPrompt, reviewerVerdict, sinceInstruction } from "../server/auto-review.js";
-import { RunLimitError, StaleChecklistError } from "../server/board.js";
+import { addSecret } from "../server/secrets.js";
+import { DrainingError, RunLimitError, StaleChecklistError } from "../server/board.js";
 import { AutoPickup } from "../server/auto-pickup.js";
 import { cardHistory } from "../server/card-history.js";
 import { renderMetrics } from "../server/metrics.js";
@@ -71,8 +72,9 @@ test("a Review card is the agent's turn until its auto-review finishes, then you
 
 test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguous formats", () => {
   assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"Looks correct"}')), { verdict: "approve", reason: "Looks correct" });
-  assert.throws(() => reviewerVerdict(settle('```json\n{"verdict":"approve","reason":"fine"}\n```')), /not a JSON object: "```json/);
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')), /invalid or ambiguous: .*extra/);
+  assert.throws(() => reviewerVerdict(settle('```json\n{"verdict":"approve","reason":"fine"}\n```')), /^Error: Agent review reply was not a JSON object: it is wrapped in a Markdown code fence$/);
+  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')),
+    /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason and optional humanChecks, and optional followUps$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"aborted":false', '"aborted":true')), /did not settle.*aborted/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"length"')), /did not settle.*stop reason was "length"/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"agent_settled"', '"message_end"')), /did not settle.*never reported agent_settled/);
@@ -110,10 +112,28 @@ test("on a local board an agent approval is advice: the card waits in Review for
     assert.equal(item.board.listAutoReviewJobs(current.card.id).length, 1, "the same run is not reviewed twice");
     // Your Approve merges the agent-approved card.
     const integration = new Integration(item.board, item.data);
-    assert.equal(integration.approve(item.board.getCard(current.card.id)!, integration.review(item.board.getCard(current.card.id)!).fingerprint).status, "done");
+    assert.equal((await integration.approve(item.board.getCard(current.card.id)!, integration.review(item.board.getCard(current.card.id)!).fingerprint)).status, "done");
     assert.match(readFileSync(join(item.repo, "README.md"), "utf8"), new RegExp(current.card.id));
   } finally { item.close(); }
 });
+test("a reviewer that opens 30 MB of screenshots still reaches its verdict, agent and spend", async () => {
+  const item = fixture();
+  try {
+    // Six 5 MB tool results, as Pi reports an image the reviewer reads, before the verdict.
+    const image = `printf '%s' '{"type":"message_end","message":{"role":"toolResult","content":[{"type":"image","data":"'; head -c 5000000 /dev/zero | tr '\\0' A; printf '"}]}}\\n'`;
+    writeFileSync(join(item.dir, "fake-pi"), `#!/bin/sh\nfor i in 1 2 3 4 5 6; do ${image}; done\ncat <<'EVENTS'\n${settle('{"verdict":"approve","reason":"Screens match"}')}EVENTS\n`);
+    item.board.setAutoReview(item.repoBoard.id, true);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const current = item.reviewedCard();
+    await item.auto.tick();
+    const job = item.board.getAutoReviewJob(current.run.id)!;
+    assert.equal(job.state, "approved");
+    assert.equal(job.details, "Screens match");
+    assert.equal(job.agent, "openai-codex/gpt-5.5");
+    assert.equal(job.cost, 0.03);
+  } finally { item.close(); }
+});
+
 test("a failed card can be set back to Ready", () => {
   const item = fixture();
   try {
@@ -442,13 +462,13 @@ test("the agent reviewer uses the repository's review model and reads its prompt
 });
 
 test("reviewer can request changes with concrete items, and malformed requests are rejected", () => {
-  const ask = '{"verdict":"request_changes","reason":"Off by one","changes":[{"path":"src/a.ts","line":12,"comment":"Use < not <="}]}';
-  assert.deepEqual(reviewerVerdict(settle(ask)), { verdict: "request_changes", reason: "Off by one", changes: [{ path: "src/a.ts", line: 12, comment: "Use < not <=" }] });
+  const change = { severity: "blocker", category: "bug", title: "Off by one", why: "The loop reads past the end.", fix: "Use < not <=", path: "src/a.ts", line: 12 };
+  assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict: "request_changes", reason: "Off by one", changes: [change] }))), { verdict: "request_changes", reason: "Off by one", changes: [change] });
   assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"Off by one"}')), /invalid or ambiguous/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[]}')), /invalid or ambiguous/);
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"x","changes":[{"path":"a","comment":"b"}]}')), /invalid or ambiguous/);
+  assert.throws(() => reviewerVerdict(settle(JSON.stringify({ verdict: "approve", reason: "x", changes: [change] }))), /invalid or ambiguous/);
   // Length and count are prompt guidance: a finished review over them is used whole, not thrown away.
-  const changes = Array.from({ length: 12 }, (_, index) => ({ path: `file${index}.ts`, comment: "c".repeat(3000) }));
+  const changes = Array.from({ length: 12 }, (_, index) => ({ ...change, path: `file${index}.ts`, why: "c".repeat(3000) }));
   const long = reviewerVerdict(settle(JSON.stringify({ verdict: "request_changes", reason: "r".repeat(5000), changes })));
   assert.equal(long.reason.length, 5000);
   assert.deepEqual(long.changes, changes);
@@ -467,7 +487,7 @@ test("reviewer can leave a checklist only a person can do, and malformed lists a
     '"humanChecks":[1]',
     '"humanChecks":["  "]',
   ]) assert.throws(() => reviewerVerdict(settle(`{"verdict":"needs_human","reason":"x",${bad}}`)), /invalid or ambiguous/, bad);
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[{"path":"a","comment":"b"}],"humanChecks":["y"]}')), /invalid or ambiguous/,
+  assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[{"severity":"minor","category":"bug","title":"t","why":"w","fix":"f","path":"a"}],"humanChecks":["y"]}')), /invalid or ambiguous/,
     "a send-back goes to the implementer, not a person");
   assert.match(reviewerPrompt({ title: "t", body: "b" }, "diff"), /"humanChecks"/);
 });
@@ -771,6 +791,7 @@ test("the reviewer prompt has it run checks itself and hand person-only evidence
   const text = reviewerPrompt({ title: "Port the feed", body: "Run verify:pr and attach screenshots" }, "DIFF");
   assert.match(text, /run it and judge the result/);
   assert.match(text, /Never send the work back only because the implementer did not report running it/);
+  assert.match(text, /passes when you rerun it alone is not a failing check when nothing in the diff changes the test, its fixtures or the code it exercises/);
   assert.match(text, /answer needs_human and name the check; do not send it back/);
   assert.match(text, /Card body: Run verify:pr and attach screenshots\n\nDIFF$/);
   assert.doesNotMatch(text, /verification command/);
@@ -851,7 +872,7 @@ test("the reviewer prompt names the changed files and tells it to run git diff a
   assert.doesNotMatch(many, /f200/);
 });
 
-test("auto-review is not stopped by the diff viewer's 200-file cap, but still refuses binary files and symlinks", async () => {
+test("auto-review reviews a diff of more than 200 files, but still refuses binary files and symlinks", async () => {
   const item = fixture('{"verdict":"needs_human","reason":"Stop here"}');
   try {
     item.board.setAutoReview(item.repoBoard.id, true);
@@ -890,7 +911,7 @@ test("an agent-approved card on a pull-request board is not merged locally by Ap
     const before = git(item.repo, "rev-parse", "main");
     // The board switched to GitHub pull requests after the agent approved its cards.
     item.board.sqlite.prepare("UPDATE boards SET integration='github-pr' WHERE id=?").run(item.repoBoard.id);
-    assert.throws(() => item.integration.approveAgentApproved(item.ids[0]), /integrates through GitHub pull requests; Approve opens a pull request instead of merging locally/);
+    await assert.rejects(item.integration.approveAgentApproved(item.ids[0]), /integrates through GitHub pull requests; Approve opens a pull request instead of merging locally/);
     assert.equal(item.status(item.ids[0]), "review");
     assert.equal(git(item.repo, "rev-parse", "main"), before, "main did not move");
   } finally { item.close(); }
@@ -912,7 +933,7 @@ test("Approve all merges the agent-approved cards oldest first and never touches
     assert.deepEqual(git(item.repo, "log", "--first-parent", "--format=%s", "-3", "main").split("\n"), ["Merge card: Third", "Merge card: First", "Merge card: Second"]);
     for (const id of item.ids) assert.equal(item.status(id), "done");
     assert.equal(item.status(handedOff.card.id), "review", "a card the agent handed to a person is left alone");
-    assert.throws(() => item.integration.approveAgentApproved(handedOff.card.id), /not agent-approved/);
+    await assert.rejects(item.integration.approveAgentApproved(handedOff.card.id), /not agent-approved/);
     assert.equal(item.status(handedOff.card.id), "review");
   } finally { item.close(); }
 });
@@ -1002,7 +1023,7 @@ test("an approval recorded before the reviewed work was kept stops Approve all o
   } finally { item.close(); }
 });
 
-const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"comment":"Add a regression test"}]}';
+const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"severity":"major","category":"testing","title":"Missing test","why":"Missing test.","fix":"Add a regression test"}]}';
 /** A bare `origin` holding local main, which a pull-request board's review fetches. Idempotent. */
 function withOrigin(item: ReturnType<typeof fixture>) {
   const origin = join(item.dir, "origin.git");
@@ -1047,6 +1068,24 @@ test("a reviewer's send-back at the run limit waits for a free slot instead of l
     full = false;
     new AutoPickup(item.board, worker).tick();
     assert.deepEqual(started, [current.card.id]);
+  } finally { item.close(); }
+});
+
+test("a reviewer's send-back during a restart drain waits for the next server instead of landing in Review for a person", async () => {
+  const item = fixture(requestChanges);
+  try {
+    pullRequestBoard(item);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const current = item.reviewedCard();
+    await new AutoReview(item.board, new Integration(item.board, item.data), join(item.dir, "fake-pi"), () => { throw new DrainingError("restarting"); }).tick();
+    assert.equal(item.board.getCard(current.card.id)!.reviewWait, "rerun_queued");
+    assert.equal(item.board.listAutoPullRequestCandidates().length, 0, "no pull request opens with the findings");
+    assert.equal(item.board.autoReviewHandoff(current.run.id) ?? "", "", "nothing is handed to a person");
+    // The queued start lives in the database, so the next server's AutoPickup starts it with the reviewer's changes.
+    const started: string[] = [];
+    new AutoPickup(item.board, { start: (card: { id: string }) => { started.push(card.id); } } as unknown as Worker).tick();
+    assert.deepEqual(started, [current.card.id]);
+    assert.equal(item.board.getReviewerChanges(current.run.id).length, 1);
   } finally { item.close(); }
 });
 
@@ -1104,7 +1143,7 @@ test("a failed push never puts its output in the public handoff", async () => {
 });
 
 test("a long handoff keeps every requested change", async () => {
-  const changes = Array.from({ length: 10 }, (_, index) => ({ path: `file${index}.ts`, comment: `${"x".repeat(1900)} END${index}` }));
+  const changes = Array.from({ length: 10 }, (_, index) => ({ severity: "major", category: "bug", title: `Problem ${index}`, why: "Wrong.", fix: `${"x".repeat(1900)} END${index}`, path: `file${index}.ts` }));
   const item = fixture(JSON.stringify({ verdict: "request_changes", reason: "Many problems", changes }));
   try {
     pullRequestBoard(item);
@@ -1131,6 +1170,54 @@ test("reviewer stderr never reaches the public handoff", async () => {
     assert.doesNotMatch(handoff, /SECRET-MARKER/);
     assert.match(item.board.getAutoReviewJob(current.run.id)!.details, /SECRET-MARKER/, "raw diagnostics stay local");
   } finally { item.close(); }
+});
+
+test("a multiline secret in a finding never reaches the stored details, the stored findings or the hand-off", async () => {
+  const first = "multiline-finding-secret-first-line", second = "multiline-finding-secret-second-line";
+  const secret = `${first}\n${second}`;
+  addSecret(secret);
+  const changes = [{ severity: "blocker", category: "security", title: "Token in logs", why: `It logs ${secret} on retry.`, fix: `Stop logging ${secret}.`, path: "src/a.ts", line: 3 }];
+  const item = fixture(JSON.stringify({ verdict: "request_changes", reason: `It leaks ${secret}`, changes }));
+  try {
+    pullRequestBoard(item);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const current = item.reviewedCard();
+    // No send-back hook, so the request for changes becomes a hand-off for a person and its pull request.
+    await new AutoReview(item.board, new Integration(item.board, item.data), join(item.dir, "fake-pi")).tick();
+    const job = item.board.getAutoReviewJob(current.run.id)!;
+    const handoff = item.board.autoReviewHandoff(current.run.id) ?? "";
+    assert.match(handoff, /1\. Blocker · Security: Token in logs/, handoff);
+    assert.equal(job.details, "Agent requested changes: It leaks [redacted]", "the reason, without the findings as JSON");
+    assert.deepEqual(JSON.parse(job.requests)[0].why, "It logs [redacted] on retry.");
+    for (const [name, text] of Object.entries({ details: job.details, handoff, requests: job.requests, stored: JSON.stringify(job) }))
+      for (const part of [first, second]) assert.ok(!text.includes(part), `${name} holds ${part}`);
+  } finally { item.close(); }
+});
+
+test("a rejected reply's diagnostics never quote it, so a secret JSON-escaped in it stays out of the details, the hand-off and the log", async () => {
+  const first = "rejected-reply-secret-first-line", second = "rejected-reply-secret-second-line";
+  const secret = `${first}\n${second}`;
+  addSecret(secret);
+  // A finding without severity, category, title or fix: valid JSON that the contract rejects. In the reply the secret's
+  // newline is the two characters \n, which redact cannot match.
+  const malformed = JSON.stringify({ verdict: "request_changes", reason: `It leaks ${secret}`, changes: [{ path: "src/a.ts", why: secret }] });
+  for (const [reply, error] of [
+    [malformed, "Agent review verdict is invalid or ambiguous: change 1 is not a contract finding: severity, category, title, why, fix and path, and an optional line"],
+    [`\`\`\`json\n${malformed}\n\`\`\``, "Agent review reply was not a JSON object: it is wrapped in a Markdown code fence"],
+  ]) {
+    const item = fixture(reply);
+    const logged = mock.method(console, "error", () => {});
+    try {
+      pullRequestBoard(item);
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const current = item.reviewedCard();
+      await new AutoReview(item.board, new Integration(item.board, item.data), join(item.dir, "fake-pi")).tick();
+      const job = item.board.getAutoReviewJob(current.run.id)!;
+      assert.ok(job.details.includes(error), job.details);
+      const texts = { details: job.details, handoff: item.board.autoReviewHandoff(current.run.id) ?? "", stored: JSON.stringify(job), log: JSON.stringify(logged.mock.calls.map(call => call.arguments)) };
+      for (const [name, text] of Object.entries(texts)) for (const part of [first, second]) assert.ok(!text.includes(part), `${name} holds ${part}`);
+    } finally { logged.mock.restore(); item.close(); }
+  }
 });
 
 test("on a pull-request board the reviewer is told that no pull request exists yet", async () => {
@@ -1319,11 +1406,11 @@ test("a binary-file hand-off is reused when only main moved, but a reviewer fail
 
 test("the reviewer can send back any concrete problem on a first review, but only blockers on a re-review", () => {
   const fresh = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it" });
-  assert.match(fresh, /make them one change: its comment names the kind and the rule every instance must follow/);
+  assert.match(fresh, /make them one change: its why names the kind, and its fix gives the rule every instance must follow/);
   const firstReviewRule = /Use request_changes for a concrete problem in the code/;
   assert.match(fresh, firstReviewRule);
   assert.doesNotMatch(fresh, /re-review/);
-  const changes = [{ path: "server/log.ts", line: 4, comment: "Every place a secret is written to a log: redact it" }];
+  const changes = [{ severity: "blocker" as const, category: "security" as const, title: "Secrets in logs", why: "Every place a secret is written to a log", fix: "Redact it", path: "server/log.ts", line: 4 }];
   const again = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it", previous: { changes, since: "run `git diff aaa111 bbb222`" } });
   assert.ok(again.includes(JSON.stringify(changes)), again);
   assert.match(again, /an earlier reviewer's claims, not facts, so verify each one/);
@@ -1456,7 +1543,7 @@ test("on a pull-request board the diff of what changed since is measured from or
 });
 
 test("the reviewer prompt reaches Pi whole on stdin, past Windows' command-line limit, with all ten earlier findings", async () => {
-  const changes = Array.from({ length: 10 }, (_, index) => ({ path: `file${index}.ts`, comment: `${"x".repeat(1900)} END${index}` }));
+  const changes = Array.from({ length: 10 }, (_, index) => ({ severity: "major", category: "bug", title: `Problem ${index}`, why: "Wrong.", fix: `${"x".repeat(1900)} END${index}`, path: `file${index}.ts` }));
   const item = fixture();
   try {
     // A long card and report: the reviewer reads the whole body and up to 6,000 characters of the report.

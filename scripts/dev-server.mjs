@@ -2,7 +2,8 @@
 // Dev supervisor for the Topiary server. Replaces `tsx watch`, which SIGTERMs the
 // server on any source change and so killed every running Pi child whenever
 // Topiary integrated a card into its own checkout. Here a change first asks the
-// server to drain (no new runs, wait for active ones), then restarts it.
+// server to drain (no new runs; wait for agent reviews, pushes and runs a restart
+// would end, while card runs carry on in their shims), then restarts it.
 import { spawn } from "node:child_process";
 import { watch, readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
@@ -100,7 +101,7 @@ function start() {
     if (message?.type === "listening") { ready = true; bootMs = Date.now() - startedAt; }
     if (message?.type === "draining") activeRuns = message.activeRuns;
     if (message?.type === "draining" && message.activeRuns > 0)
-      log(`Code changed; waiting for ${message.activeRuns} active run(s) to finish before restarting. New runs are refused until then.`);
+      log(`Code changed; waiting for ${message.activeRuns} review(s), push(es) or run(s) a restart would end before restarting. New runs are refused until then.`);
     if (message?.type === "drained" && child) { log("Restarting server…"); child.kill("SIGTERM"); }
   });
   child.on("exit", (code, signal) => {

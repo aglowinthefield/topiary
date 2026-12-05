@@ -132,6 +132,64 @@ export function posixShell(
 }
 
 /**
+ * When process `pid` started, as an opaque string, or null when it is gone, a zombie, or the platform can't say. Two
+ * processes with the same pid never share a start time, so this tells a run's shim from a later process reusing its pid.
+ */
+export function processStartTime(pid: number, platform: string = process.platform): string | null {
+  try {
+    if (platform === "linux") {
+      // Fields after the command name, which may hold spaces, start at the state (field 3); field 22 is the start time.
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[0] === "Z" ? null : fields[19] ?? null;
+    }
+    if (platform === "darwin") return execFileSync("platform.processStartTime.ps", "ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim() || null;
+  } catch { /* Gone. */ }
+  return null;
+}
+
+/**
+ * Whether card runs need their own systemd scope to outlive a server restart, and how to make one.
+ * - `required`: this server runs as a systemd service, whose restart ends every process left in its cgroup.
+ * - `slice`: the user service's slice, when `systemd-run --user --scope` works here; null when it doesn't, and then a
+ *   restart ends runs, so they count as runs a restart has to wait for.
+ * - `flags`: `--expand-environment=no` where systemd-run knows it (systemd 254 and later, which expand `$` in the
+ *   command line), so paths reach the shim literally.
+ */
+/**
+ * How card runs' shims start under systemd: `slice` (with `cgroup`, that slice's cgroup path, under which each run's
+ * `topiary-run-<id>.scope` is found). The slice cgroup remains available for recovery even when creating new scopes fails.
+ */
+export type RunScope = { required: boolean; slice: string | null; cgroup: string | null; flags: string[] };
+
+/** `probe` runs systemd-run with the given arguments and says whether it succeeded. */
+export function detectRunScope(env: NodeJS.ProcessEnv, cgroup: () => string, probe: (args: string[]) => boolean, platform: string = process.platform): RunScope {
+  const none: RunScope = { required: false, slice: null, cgroup: null, flags: [] };
+  if (platform !== "linux" || !env.INVOCATION_ID) return none;
+  let parts: string[];
+  try { parts = (/^0::(.*)$/m.exec(cgroup())?.[1] ?? "").split("/"); } catch { return none; }
+  if (!parts.at(-1)?.endsWith(".service")) return none;
+  const slice = parts.at(-2) ?? "";
+  // A system service would need root for its scopes; only a service under the user's manager gets one.
+  const unscoped: RunScope = { required: true, slice: null, cgroup: null, flags: [] };
+  if (!slice.endsWith(".slice") || !parts.some(part => /^user@\d+\.service$/.test(part))) return unscoped;
+  const base = ["--user", "--scope", "--quiet", "--collect", `--slice=${slice}`];
+  for (const flags of [["--expand-environment=no"], []]) if (probe([...base, ...flags, "--", "true"])) return { required: true, slice, cgroup: parts.slice(0, -1).join("/"), flags };
+  return { ...unscoped, cgroup: parts.slice(0, -1).join("/") };
+}
+
+let scope: RunScope | undefined;
+/** `detectRunScope` for this process, checked once. */
+export function runScope(): RunScope {
+  if (scope) return scope;
+  scope = detectRunScope(process.env, () => readFileSync("/proc/self/cgroup", "utf8"), args => {
+    try { execFileSync("platform.runScope.probe", "systemd-run", args, { stdio: "ignore", timeout: 10_000 }); return true; } catch { return false; }
+  });
+  if (scope.required && !scope.slice) console.warn("systemd-run --user --scope does not work for this service, so a restart ends card runs and waits for them first.");
+  return scope;
+}
+
+/**
  * The Windows launcher behind `spawnTree`, run by PowerShell. It creates a job object, joins it, then starts the command
  * and waits for it, so the command is in the job before its first instruction and so is everything it starts, detached
  * children included. The job has KILL_ON_JOB_CLOSE and the launcher holds its only handle: when the launcher dies
@@ -255,6 +313,31 @@ export function spawnTree(
   );
 }
 
+/** Children of `spawnHelper` on Windows, which `killTree` ends with `taskkill /T` since they have no job. */
+const helpers = new WeakSet<ChildProcess>();
+
+/**
+ * Spawns a short-lived helper, such as one Git step whose merge driver or filter may start processes of its own, so
+ * `killTree` can end it and what it started. Off Windows this is `spawnTree`. On Windows it skips `spawnTree`'s job
+ * launcher, which costs about a second per process (PowerShell starting and compiling its job type), so a catch-up
+ * of a dozen Git steps no longer takes ten seconds there. `killTree` then ends the helper's live descendants with
+ * `taskkill /T`; one whose own parent already exited is out of reach, as a process that left the group is elsewhere.
+ */
+export function spawnHelper(bin: string, args: string[], options: SpawnOptions): ChildProcess {
+  if (process.platform !== "win32") return spawnTree(bin, args, options);
+  const child = spawn(...command(bin, args, process.platform, options.env ?? process.env), { ...options, windowsHide: true });
+  helpers.add(child);
+  return child;
+}
+
+/** Ends a `spawnHelper` child and its live descendants on Windows, by the System32 `taskkill` (never one in `cwd`). */
+function taskkillTree(child: ChildProcess): boolean {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+  const taskkill = win32.join(process.env.SystemRoot ?? process.env.windir ?? "C:\\Windows", "System32", "taskkill.exe");
+  spawn(taskkill, ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill("SIGKILL"));
+  return true;
+}
+
 /** How long a process group has to exit after SIGTERM before `killTree` sends SIGKILL. Tests that hold a stopped Pi open lengthen it. */
 const KILL_AFTER_MS = Number(process.env.TOPIARY_KILL_AFTER_MS) || 5_000;
 
@@ -271,13 +354,14 @@ function groupAlive(group: number): boolean {
 }
 
 /**
- * Stops a child from `spawnTree` and everything it started, and reports whether there was anything to stop: its
+ * Stops a child from `spawnTree` or `spawnHelper` and everything it started, and reports whether there was anything to stop: its
  * process group, or on Windows its job, so it also reaches processes whose own parent has already exited. On Windows
  * this ends the launcher through its own process handle, never a pid that may have been reused, and Windows then ends
  * every process in the job at once. Off Windows the group gets SIGKILL `KILL_AFTER_MS` after any other signal, even
  * if the child itself has exited by then, so a process that ignores SIGTERM cannot keep the run's pipes open.
  */
 export function killTree(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): boolean {
+  if (process.platform === "win32" && helpers.has(child)) return taskkillTree(child);
   if (!child.pid || process.platform === "win32") return child.kill(signal);
   // Once the child and its pipes have closed its pid may be reused, so the group is left alone then.
   const live = (child.exitCode === null && child.signalCode === null) || [child.stdout, child.stderr].some((stream) => stream && !stream.closed);
