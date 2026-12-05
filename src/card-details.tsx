@@ -72,6 +72,7 @@ import {
   findingHeading,
   findingPlace,
   readFindings,
+  reviewFindings,
 } from "../shared/findings.js";
 import {
   asPushProgress,
@@ -2617,22 +2618,6 @@ function followUpState(
   return card.status === "done" && card.attempts === 0 ? "dropped" : "started";
 }
 
-/**
- * What the agent reviewer asked for: a send-back's changes, or a hand-off's requests (kept out of `changes`, which
- * counts toward the send-back limit). Blockers first.
- */
-function reviewerFindings(job: AutoReviewJob) {
-  return readFindings(job.changes || job.requests);
-}
-
-/** A review's details without the findings JSON an older hand-off appended to its reason; the findings show below it. */
-function reviewDetails(job: AutoReviewJob): string {
-  return job.details.startsWith("Agent requested changes: ") &&
-    reviewerFindings(job).length
-    ? job.details.replace(/ \[\{(?:"path":[\s\S]*|"?[a-z]*)$/, "")
-    : job.details;
-}
-
 /** Each attempt's agent review and the changes a person requested, newest attempt first. */
 function ReviewHistory({
   entries,
@@ -2684,7 +2669,7 @@ function ReviewHistory({
                 <CostBadge usage={job} label="Review cost" />
                 {job.details && (
                   <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {reviewDetails(job)}
+                    {job.details}
                   </p>
                 )}
                 {humanChecks(job).length > 0 && (
@@ -2698,7 +2683,7 @@ function ReviewHistory({
               </div>
             )}
             {job &&
-              reviewerFindings(job).map((finding, index) => (
+              reviewFindings(job).map((finding, index) => (
                 <div
                   key={index}
                   data-testid="reviewer-finding"

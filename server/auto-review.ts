@@ -9,7 +9,7 @@ import { criteriaWords } from "../shared/criteria.js";
 import { Integration } from "./integration.js";
 import { attachmentPath } from "./attachments.js";
 import { atReviewCapacity, loopGuards, needsPatchSize, reviewDiffRefusal } from "./repo-limits.js";
-import { redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
+import { redact, redactValue } from "./secrets.js";
 import type { ActiveWork } from "./metrics.js";
 import { followUpKey, followUps as reportFollowUps, keyFollowUps, reviewerFollowUps, type FollowUp } from "../src/follow-ups.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, planCatchUp } from "./catch-up.js";
@@ -271,6 +271,8 @@ export class ReviewProgress {
   private turns = 0;
   private tools = new Map<string, number>();
   private narration = "";
+  /** The sentence of the latest message that asked for a tool, shown once that tool starts. */
+  private asked = "";
   /** The latest tool the reviewer called, or "" before its first. */
   tool = "";
   constructor(private readonly startedAt: number) {}
@@ -281,13 +283,18 @@ export class ReviewProgress {
     if (event.type === "tool_execution_start" && typeof event.toolName === "string" && /^[a-z][a-z0-9_-]{0,40}$/i.test(event.toolName)) {
       this.tool = event.toolName;
       this.tools.set(event.toolName, (this.tools.get(event.toolName) ?? 0) + 1);
+      if (this.asked) this.narration = this.asked;
+      this.asked = "";
     }
-    if (event.type === "message_end" && event.message?.role === "assistant" && Array.isArray(event.message.content)) {
+    // A message is narration only once the tool it asked for starts. Any other is the reply, which holds the verdict
+    // JSON, and JSON escaping can hide a secret in it from redact (a newline written as \n), with or without prose
+    // before it, whatever stop reason it claims.
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      const parts = (Array.isArray(event.message.content) ? event.message.content : []) as { type?: string; text?: unknown }[];
       // Redacted first: stripping Markdown or shortening the sentence would break an exact match on a secret.
-      const text = redact(event.message.content.map((part: { type?: string; text?: unknown }) => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("")).trim();
-      // The final message is the JSON verdict; it is not progress.
+      const text = redact(parts.map(part => part?.type === "text" && typeof part.text === "string" ? part.text : "").join("")).trim();
       const sentence = text.split(/\n+/).pop()?.split(/(?<=[.!?])\s+/).pop()?.replace(/[*_`#>]/g, "").trim() ?? "";
-      if (sentence && !text.startsWith("{")) this.narration = sentence.length > 160 ? `${sentence.slice(0, 157)}…` : sentence;
+      this.asked = sentence.length > 160 ? `${sentence.slice(0, 157)}…` : sentence;
     }
   }
   text(now: number): string {
@@ -310,7 +317,7 @@ function verdictEvent(line: string): boolean {
 /** An error whose message was written for people to read and is safe to publish on a pull request. */
 class PublicReviewError extends Error {}
 
-/** A reviewer process or verdict failure; its message may hold reviewer stderr, so it stays local. */
+/** A reviewer process or verdict failure; it stays local. Its message is fixed text, never the reviewer's own output. */
 class ReviewerError extends Error {}
 
 /** The card is no longer this review's to act on (see `assertStillReviewing`). */
@@ -325,7 +332,8 @@ function findingsText(verdict: ReviewerVerdict): string {
 export function reviewerVerdict(stream: string, allowFollowUps = true): ReviewerVerdict {
   let text: string;
   try { text = settledReply(stream, { toolUse: true }); }
-  catch (error) { throw new Error(`Agent review did not settle with one complete verdict: ${redactedHead((error as Error).message, 600)}`); }
+  // settledReply's errors are fixed text, never the stream's own stop reason or provider error.
+  catch (error) { throw new Error(`Agent review did not settle with one complete verdict: ${(error as Error).message}`); }
   // These errors reach the review's details and the log, so they name the rule a reply broke and never quote it: a
   // secret inside a JSON string is escaped there (a newline as \n), where redact cannot find it.
   let answer: unknown;
@@ -627,8 +635,8 @@ export class AutoReview {
       if (error instanceof ReviewWithdrawn) { this.board.finishAutoReview(run.id, "needs_human", error.message, fingerprint); return; }
       // Git's own output stays in the local details, which `finishAutoReview` redacts before shortening.
       const reason = error instanceof CatchUpGitError ? `${error.message}: ${error.detail}` : error instanceof Error ? error.message : "Unknown auto-review failure";
-      // Reviewer stderr can hold secrets, so the public pull request note never carries it. Only errors Topiary wrote
-      // for this purpose are published; push, hook, git and reviewer failures stay local.
+      // Only errors Topiary wrote for this purpose are published on the pull request; push, hook, git and reviewer
+      // failures stay local.
       const publicReason = error instanceof PublicReviewError ? reason : error instanceof ReviewerError ? "the agent reviewer failed or gave no usable verdict" : "Topiary hit an error; see the card's auto-review details";
       this.board.finishAutoReview(run.id, "needs_human", reason, fingerprint, undefined, `The agent review stopped before a verdict: ${publicReason}`, { ...approved, noVerdict: !verdictGiven && !(error instanceof PublicReviewError), reviewedWork: fromWorkAlone ? reviewedWork : "" });
       console.error(`Auto-review left card ${card.id} for a human: ${reason}`);
@@ -737,7 +745,9 @@ export class AutoReview {
     // The prompt goes on stdin, which Pi reads as the first message: Windows refuses a command line over 32,767
     // characters, and a re-review carrying ten earlier findings can pass that.
     const args = ["--print", "--mode", "json", "--no-session", ...models];
-    const child = spawnTree(this.piBin, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...this.board.sharedCacheEnvFor(repo), IMPRESSION_SESSION: "off" } });
+    // stderr is not read: a failure stores fixed text, since the reviewer's own output can hold a secret JSON escaping
+    // hides from redact (a newline written as \n).
+    const child = spawnTree(this.piBin, args, { cwd, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, ...this.board.sharedCacheEnvFor(repo), IMPRESSION_SESSION: "off" } });
     // A reviewer that exits without reading it fails on its exit code below, not on a broken pipe.
     child.stdin?.on("error", () => {});
     child.stdin?.end(prompt);
@@ -747,7 +757,7 @@ export class AutoReview {
       // same checks a work run does, so it needs about as long.
       // `stdout` keeps only the events the verdict, agent and usage readers use. Tool output, such as screenshots the
       // reviewer opens, can run to tens of MB and is never read after its progress line.
-      let stdout = "", stderr = "", stopped = "", pending = "";
+      let stdout = "", stopped = "", pending = "";
       const keep = (line: string) => {
         progress.feed(line);
         if (verdictEvent(line)) stdout += `${line}\n`;
@@ -765,8 +775,7 @@ export class AutoReview {
         // A status line every few seconds is enough for the card to show the reviewer is alive and what it is doing.
         if (Date.now() - reportedAt >= 3000) { reportedAt = Date.now(); this.board.setAutoReviewProgress(runId, progress.text(Date.now())); }
       });
-      child.stderr?.on("data", (chunk: Buffer) => { stderr = redactedTail(stderr + chunk.toString(), 4000); });
-      child.once("error", error => { clearTimeout(timer); reject(error); });
+      child.once("error", (error: NodeJS.ErrnoException) => { clearTimeout(timer); reject(new Error(`Agent review could not start Pi (${error.code ?? "unknown error"})`)); });
       child.once("close", code => {
         clearTimeout(timer);
         if (pending) keep(pending);
@@ -774,7 +783,7 @@ export class AutoReview {
         for (const label of agentsInStream(stdout).split(", ").filter(Boolean)) this.board.recordAutoReviewAgent(runId, label);
         this.board.recordAutoReviewUsage(runId, usageInStream(stdout));
         if (stopped) reject(new Error(stopped));
-        else if (code !== 0) reject(new Error(`Agent review failed (${code}): ${stderr.slice(-1000)}`));
+        else if (code !== 0) reject(new Error(`Agent review failed (${code})`));
         else resolve(stdout);
       });
     }); } finally { this.reviewers.delete(runId); }

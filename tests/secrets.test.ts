@@ -299,6 +299,16 @@ test("a chat's live transcript holds back a secret until it is complete, and nev
   } finally { board.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a multi-line secret is hidden as JSON escapes it too, as an agent's stderr or reply prints it", () => {
+  const secret = "line-one-of-the-key\nline \"two\" of the key";
+  addSecret(secret);
+  assert.equal(redact(`error: {"key":${JSON.stringify(secret)}}`), 'error: {"key":"[redacted]"}');
+  assert.equal(redact(`raw ${secret} end`), "raw [redacted] end");
+  const stream = redactingStream();
+  const escaped = JSON.stringify(secret);
+  assert.equal(stream.write(`a ${escaped.slice(0, 20)}`) + stream.write(`${escaped.slice(20)} b`) + stream.end(), 'a "[redacted]" b', "split across chunks");
+});
+
 test("a webhook with a query is hidden whole, without its query, and as its bare token", () => {
   addWebhookSecret("https://discord.com/api/webhooks/77/query-secret-token-for-the-test?wait=true");
   assert.equal(redact("a https://discord.com/api/webhooks/77/query-secret-token-for-the-test?wait=true b"), "a [redacted] b");
@@ -310,7 +320,8 @@ test("the reviewer's narration is redacted before Markdown is stripped, so a tok
   const token = "review_secret_token_for_the_test";
   addWebhookSecret(`https://discord.com/api/webhooks/5/${token}`);
   const progress = new ReviewProgress(0);
-  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: `Checked the hook. It posts to https://discord.com/api/webhooks/5/${token} with **care**.` }] } }));
+  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: `Checked the hook. It posts to https://discord.com/api/webhooks/5/${token} with **care**.` }] } }));
+  progress.feed(JSON.stringify({ type: "tool_execution_start", toolName: "bash" }));
   const text = progress.text(0);
   assert.match(text, /It posts to \[redacted\] with care\./, text);
   assert.ok(!text.includes("reviewsecret") && !text.includes(token), text);

@@ -338,6 +338,24 @@ export type ChatViewed = z.infer<typeof chatViewed>;
 export const chatDiscarded = z.strictObject({ discarded: z.boolean() });
 export type ChatDiscarded = z.infer<typeof chatDiscarded>;
 
+/** A reviewer finding: the contract Verdict's `findings` item (docs/contract/verdict.schema.json). */
+const finding = z.strictObject({
+  severity: z.enum(["blocker", "major", "minor"]),
+  category: z.enum([
+    "bug",
+    "testing",
+    "maintainability",
+    "documentation",
+    "security",
+    "performance",
+  ]),
+  title: z.string(),
+  why: z.string(),
+  fix: z.string(),
+  path: z.string(),
+  line: z.number().optional(),
+});
+
 /**
  * `handoff` is what Topiary posts on the pull request it opens when the review leaves the card for a person on a
  * board with automatic pull requests; empty for jobs from before it was kept.
@@ -440,24 +458,7 @@ export const taskState = z
             evidence: z.string(),
           }),
         ),
-        findings: z.array(
-          z.strictObject({
-            severity: z.enum(["blocker", "major", "minor"]),
-            category: z.enum([
-              "bug",
-              "testing",
-              "maintainability",
-              "documentation",
-              "security",
-              "performance",
-            ]),
-            title: z.string(),
-            why: z.string(),
-            fix: z.string(),
-            path: z.string(),
-            line: z.number().optional(),
-          }),
-        ),
+        findings: z.array(finding),
       })
       .nullable(),
     /** The commit that brought the card into main, or null. */
@@ -509,6 +510,20 @@ export const cardHistoryEntry = z.strictObject({
   to: cardStatus.nullable(),
   text: z.string(),
   detail: z.string().optional(),
+  /**
+   * What an agent review that sent the work back or handed it to a person asked for, decoded and redacted, blockers
+   * first. A finding from before findings had a severity has only its path, optional line and why.
+   */
+  findings: z
+    .array(
+      finding.partial({
+        severity: true,
+        category: true,
+        title: true,
+        fix: true,
+      }),
+    )
+    .optional(),
 });
 export type CardHistoryEntry = z.infer<typeof cardHistoryEntry>;
 /** Advice shown before a Triage card moves to Ready (src/card-lint.ts). `quote` is the text that tripped the rule. */

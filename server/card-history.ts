@@ -4,11 +4,13 @@ const closeReasonLabels: Record<CloseReason, string> = { duplicate: "Duplicate",
 
 export type { CardHistoryEntry } from "../shared/api.js";
 import type { CardHistoryEntry } from "../shared/api.js";
+import { reviewFindings } from "../shared/findings.js";
 
 /**
  * A card's history: when it was created, every status change with its reason, notes such as a failed restart, and the
- * agent reviewer's verdicts. Status changes were only recorded from card_events onward, so runs that started before the
- * card's first recorded event are rebuilt from the runs table instead.
+ * agent reviewer's verdicts, with the findings a review asked for beside its reason (`reviews` come from
+ * `listAutoReviewJobs`, which redacts them). Status changes were only recorded from card_events onward, so runs that
+ * started before the card's first recorded event are rebuilt from the runs table instead.
  */
 export function cardHistory(card: Card, events: CardEvent[], runs: Run[], reviews: AutoReviewJob[]): CardHistoryEntry[] {
   const entries: CardHistoryEntry[] = [{ at: card.createdAt, from: null, to: null, text: "Card created" }];
@@ -36,11 +38,12 @@ export function cardHistory(card: Card, events: CardEvent[], runs: Run[], review
     if (review.state === "merged") { entries.push({ at, from: null, to: null, text: `Agent reviewer approved attempt ${attempt ?? "?"} and Topiary merged it`, detail: review.details || undefined }); continue; }
     if (review.state === "approved") { entries.push({ at, from: null, to: null, text: `Agent reviewer approved attempt ${attempt ?? "?"}; merging is up to you`, detail: review.details || undefined }); continue; }
     if (review.state === "pull_request") { entries.push({ at, from: null, to: null, text: `Agent reviewer approved attempt ${attempt ?? "?"} and Topiary opened its pull request`, detail: review.details || undefined }); continue; }
-    const sentBack = review.details.startsWith("Sent back to the implementer: ");
+    const sentBack = review.details.startsWith("Sent back to the implementer: "), findings = reviewFindings(review);
     entries.push({
       at, from: null, to: null,
       text: sentBack ? `Agent reviewer requested changes${of}` : `Agent review${of} left this for you`,
       detail: review.details.replace(/^Sent back to the implementer: /, "") || undefined,
+      ...(findings.length ? { findings } : {}),
     });
   }
   // Stable sort: same-instant entries keep insertion order (created, recorded events, rebuilt runs, reviews).

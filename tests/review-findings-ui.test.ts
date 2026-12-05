@@ -70,11 +70,15 @@ test("a hand-off shows its requested changes from the stored requests, blockers 
   // Three findings of 1,900 characters each: more than the 4,000 a review's details keep.
   const long = (index: number) => `${"x".repeat(1900)} END${index}`;
   const findings = [0, 1, 2].map(index => ({ severity: index === 2 ? "blocker" : "major", category: "bug", title: `Problem ${index}`, why: long(index), fix: `Fix ${index}`, path: `src/${index}.ts` }));
-  const [latest, old] = await reviews([
+  const [failed, latest, old] = await reviews([
+    // A retry that stopped before a verdict keeps the hand-off's requests on its row; they are not this review's.
+    { details: "Agent review did not settle with one complete verdict: the reply was aborted", requests: findings },
     { details: "Agent requested changes: Many problems", requests: findings },
-    // Before findings had a severity, a hand-off appended them to its reason as JSON, cut off at 4,000 characters.
-    { details: `Agent requested changes: Old reason [{"path":"src/c.ts","comment":"Old hand-off comm`, requests: [{ path: "src/c.ts", comment: "Old hand-off comment" }] },
+    // An older hand-off from before findings had a severity, its details as the server returns them once the
+    // review-details-without-findings migration has dropped the JSON it appended.
+    { details: "Agent requested changes: Old reason", requests: [{ path: "src/c.ts", comment: "Old hand-off comment" }] },
   ]);
+  assert.deepEqual(failed.findings, []);
   assert.deepEqual(latest.findings.map(lines => lines[0]), ["Blocker · Bug: Problem 2 on src/2.ts", "Major · Bug: Problem 0 on src/0.ts", "Major · Bug: Problem 1 on src/1.ts"]);
   assert.deepEqual(latest.findings.map(lines => lines[1]), [long(2), long(0), long(1)], "every finding shows whole");
   assert.match(latest.text, /Agent review: needs you/, "a hand-off is not a send-back");

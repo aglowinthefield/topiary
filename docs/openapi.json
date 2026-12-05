@@ -5479,6 +5479,53 @@
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "findings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "severity": {
+                              "type": "string",
+                              "enum": [
+                                "blocker",
+                                "major",
+                                "minor"
+                              ]
+                            },
+                            "category": {
+                              "type": "string",
+                              "enum": [
+                                "bug",
+                                "testing",
+                                "maintainability",
+                                "documentation",
+                                "security",
+                                "performance"
+                              ]
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "why": {
+                              "type": "string"
+                            },
+                            "fix": {
+                              "type": "string"
+                            },
+                            "path": {
+                              "type": "string"
+                            },
+                            "line": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "why",
+                            "path"
+                          ],
+                          "additionalProperties": false
+                        }
                       }
                     },
                     "required": [
