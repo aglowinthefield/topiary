@@ -71,7 +71,7 @@ test("a Review card is the agent's turn until its auto-review finishes, then you
 });
 
 test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguous formats", () => {
-  assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"Looks correct"}')), { verdict: "approve", reason: "Looks correct" });
+  assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"Looks correct"}')), { verdict: { contract: 1, verdict: "approve", reason: "Looks correct", criteria: [], findings: [] } });
   assert.throws(() => reviewerVerdict(settle('```json\n{"verdict":"approve","reason":"fine"}\n```')), /^Error: Agent review reply was not a JSON object: it is wrapped in a Markdown code fence$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')),
     /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason and optional humanChecks, and optional followUps$/);
@@ -80,7 +80,7 @@ test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguo
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"agent_settled"', '"message_end"')), /did not settle.*never reported agent_settled/);
   // A reviewer that used tools sends earlier assistant messages; only the final one is the verdict.
   const toolCall = JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "read" }] } });
-  assert.deepEqual(reviewerVerdict(`${toolCall}\n${settle('{"verdict":"approve","reason":"Imports checked"}')}`), { verdict: "approve", reason: "Imports checked" });
+  assert.deepEqual(reviewerVerdict(`${toolCall}\n${settle('{"verdict":"approve","reason":"Imports checked"}')}`), { verdict: { contract: 1, verdict: "approve", reason: "Imports checked", criteria: [], findings: [] } });
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"toolUse"')), /did not settle.*stop reason was "toolUse"/);
 });
 
@@ -463,15 +463,15 @@ test("the agent reviewer uses the repository's review model and reads its prompt
 
 test("reviewer can request changes with concrete items, and malformed requests are rejected", () => {
   const change = { severity: "blocker", category: "bug", title: "Off by one", why: "The loop reads past the end.", fix: "Use < not <=", path: "src/a.ts", line: 12 };
-  assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict: "request_changes", reason: "Off by one", changes: [change] }))), { verdict: "request_changes", reason: "Off by one", changes: [change] });
+  assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict: "request_changes", reason: "Off by one", changes: [change] }))), { verdict: { contract: 1, verdict: "request_changes", reason: "Off by one", criteria: [], findings: [change] } });
   assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"Off by one"}')), /invalid or ambiguous/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[]}')), /invalid or ambiguous/);
   assert.throws(() => reviewerVerdict(settle(JSON.stringify({ verdict: "approve", reason: "x", changes: [change] }))), /invalid or ambiguous/);
   // Length and count are prompt guidance: a finished review over them is used whole, not thrown away.
   const changes = Array.from({ length: 12 }, (_, index) => ({ ...change, path: `file${index}.ts`, why: "c".repeat(3000) }));
   const long = reviewerVerdict(settle(JSON.stringify({ verdict: "request_changes", reason: "r".repeat(5000), changes })));
-  assert.equal(long.reason.length, 5000);
-  assert.deepEqual(long.changes, changes);
+  assert.equal(long.verdict.reason.length, 5000);
+  assert.deepEqual(long.verdict.findings, changes);
   const checks = Array.from({ length: 9 }, (_, index) => `${index} ${"x".repeat(300)}`);
   assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict: "needs_human", reason: "x", humanChecks: checks }))).humanChecks, checks);
 });
@@ -479,9 +479,9 @@ test("reviewer can request changes with concrete items, and malformed requests a
 test("reviewer can leave a checklist only a person can do, and malformed lists are rejected", () => {
   const checks = ["Open the card on an iPhone in dark mode", "Confirm staging sends the email"];
   for (const verdict of ["approve", "needs_human"] as const)
-    assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict, reason: "Needs eyes", humanChecks: checks }))), { verdict, reason: "Needs eyes", humanChecks: checks });
+    assert.deepEqual(reviewerVerdict(settle(JSON.stringify({ verdict, reason: "Needs eyes", humanChecks: checks }))), { verdict: { contract: 1, verdict, reason: "Needs eyes", criteria: [], findings: [] }, humanChecks: checks });
   assert.deepEqual(reviewerVerdict(settle('{"verdict":"needs_human","reason":"x","humanChecks":["  padded  "]}')).humanChecks, ["padded"]);
-  assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"x","humanChecks":[]}')), { verdict: "approve", reason: "x" }, "an empty list means nothing to check");
+  assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"x","humanChecks":[]}')), { verdict: { contract: 1, verdict: "approve", reason: "x", criteria: [], findings: [] } }, "an empty list means nothing to check");
   for (const bad of [
     '"humanChecks":"check the screenshots"',
     '"humanChecks":[1]',

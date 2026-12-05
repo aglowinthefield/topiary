@@ -485,6 +485,7 @@ const routes = routeTable([
       case "staleReviewDays": send(res, 200, board.setStaleReviewDays(repoBoard.id, input.staleReviewDays)); return;
       case "limits": send(res, 200, board.setLimitsEnabled(repoBoard.id, input.limitsEnabled!)); return;
       case "autoReviewConcurrency": send(res, 200, board.setAutoReviewConcurrency(repoBoard.id, input.autoReviewConcurrency!)); return;
+      case "reviewerCommand": send(res, 200, board.setReviewerCommand(repoBoard.id, input.reviewerCommand!)); return;
       // Older clients still send the removed verificationCommand alongside; it is ignored.
       case "autoReview": send(res, 200, board.setAutoReview(repoBoard.id, input.autoReviewEnabled!)); return;
     }

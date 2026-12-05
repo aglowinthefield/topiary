@@ -15,7 +15,7 @@ import { isProviderFailureKind, type ProviderFailureKind } from "./provider-fail
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
 import type { FollowUp } from "../src/follow-ups.js";
-import { findingsMarkdown, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
+import { criteriaMarkdown, findingsMarkdown, readCriteria, readFindings, type Criterion, type Finding, type StoredFinding } from "../shared/findings.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
@@ -27,11 +27,12 @@ import { awaitsAutoReview, deriveStage, handoffText, readFacts, reviewable, type
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
+import { maxReviewerCommandLength } from "../shared/api.js";
 export type { Attachment, AutoReviewJob, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
 export { reviewActionLabels } from "../shared/card-state.js";
 /** `local` merges into local main on Approve; `github-pr` opens a PR and waits for it to merge on GitHub. */
 export type IntegrationMode = "local" | "github-pr";
-type BoardRow = { id: string; repo: string; icon: RepoIcon; color: RepoColor; remoteUrl: string; autoReviewEnabled: number; autoReviewEnabledAt: string | null; limitsEnabled: number; autoReviewConcurrency: number; autoReviewMaxFiles: number; autoReviewMaxPatchChars: number; autoPickupEnabled: number; pickupConcurrency: number; pickupDailyLimit: number; autoPickupResetRunRowid: number; autoPickupEnabledAt: string | null; autoPickupError: string; agentModels: string; pickupCostBudget: number | null; runCostLimit: number | null; runTimeoutMinutes: number; integration: IntegrationMode; integrationError: string; integrationWarning: string; integrationSyncedAt: string | null; integrationChosen: number; githubMainProtected: number | null; integrationNote: string; pushMainAfterMerge: number; autoPullRequestEnabled: number; autoPullRequestEnabledAt: string | null; autoMergeEnabled: number; autoMergePausedSha: string; mergeMethod: MergeMethod | null; mergeMethodChosen: number; sharedCaches: string; staleReviewDays: number };
+type BoardRow = { id: string; repo: string; icon: RepoIcon; color: RepoColor; remoteUrl: string; autoReviewEnabled: number; autoReviewEnabledAt: string | null; limitsEnabled: number; autoReviewConcurrency: number; autoReviewMaxFiles: number; autoReviewMaxPatchChars: number; autoPickupEnabled: number; pickupConcurrency: number; pickupDailyLimit: number; autoPickupResetRunRowid: number; autoPickupEnabledAt: string | null; autoPickupError: string; agentModels: string; pickupCostBudget: number | null; runCostLimit: number | null; runTimeoutMinutes: number; integration: IntegrationMode; integrationError: string; integrationWarning: string; integrationSyncedAt: string | null; integrationChosen: number; githubMainProtected: number | null; integrationNote: string; pushMainAfterMerge: number; autoPullRequestEnabled: number; autoPullRequestEnabledAt: string | null; autoMergeEnabled: number; autoMergePausedSha: string; mergeMethod: MergeMethod | null; mergeMethodChosen: number; sharedCaches: string; staleReviewDays: number; reviewerCommand: string };
 const toRepoBoard = (row: BoardRow, starts: string[], cost24h: number): RepoBoard => ({
   id: row.id, repo: row.repo, icon: row.icon, color: row.color, remoteUrl: row.remoteUrl,
   autoReviewEnabledAt: row.autoReviewEnabledAt, autoReviewConcurrency: row.autoReviewConcurrency, autoReviewMaxFiles: row.autoReviewMaxFiles, autoReviewMaxPatchChars: row.autoReviewMaxPatchChars, pickupConcurrency: row.pickupConcurrency,
@@ -46,7 +47,7 @@ const toRepoBoard = (row: BoardRow, starts: string[], cost24h: number): RepoBoar
   pickupCostBudget: row.pickupCostBudget, runCostLimit: row.runCostLimit, runTimeoutMinutes: row.runTimeoutMinutes, cost24h, integration: row.integration, integrationError: row.integrationError, integrationWarning: row.integrationWarning, integrationSyncedAt: row.integrationSyncedAt,
   integrationChosen: row.integrationChosen !== 0, githubMainProtected: row.githubMainProtected === null ? null : row.githubMainProtected !== 0, integrationNote: row.integrationNote,
   autoPickupBudgetReached: budgetReached(limitSettings(row), cost24h),
-  limitsEnabled: row.limitsEnabled !== 0, staleReviewDays: row.staleReviewDays,
+  limitsEnabled: row.limitsEnabled !== 0, staleReviewDays: row.staleReviewDays, reviewerCommand: row.reviewerCommand,
 });
 const limitSettings = (row: BoardRow) => ({ ...row, limitsEnabled: row.limitsEnabled !== 0 });
 // Token and cost columns are NULL for attempts recorded before Topiary tracked usage; new attempts start at 0.
@@ -140,7 +141,7 @@ export type Approval = { cardId: string; runId: string; candidate: string; prepa
  * TaskState reports), the work it saw, its follow-ups (keyed), the changes a request_changes verdict asked for, and
  * how many follow-up key indexes the run has handed out.
  */
-export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; followUps?: FollowUp[]; requests?: Finding[]; followUpsIssued?: number };
+export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; followUps?: FollowUp[]; requests?: Finding[]; criteria?: Criterion[]; followUpsIssued?: number };
 /** Stored JSON with every string in it redacted, decoded first because JSON escapes a secret's newlines; "" and unreadable text stay as they are. */
 function redactedJson(text: string): string {
   try { return text ? JSON.stringify(redactValue(JSON.parse(text))) : text; } catch { return text; }
@@ -188,7 +189,7 @@ function conflictHotspotBody(files: Omit<ConflictHotspot, "lastAt">[], diff: (ca
     "Change no files on this card. End your report with a `topiary-plan` block holding one subtask per fix, or an empty array when every file is ordinary churn. Closing this card, however it closes, dismisses its files until they conflict again.",
   ].join("\n");
 }
-const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoReviewEnabledAt, limitsEnabled, autoReviewConcurrency, autoReviewMaxFiles, autoReviewMaxPatchChars, autoPickupEnabled, pickupConcurrency, pickupDailyLimit, autoPickupResetRunRowid, autoPickupEnabledAt, autoPickupError, agentModels, pickupCostBudget, runCostLimit, runTimeoutMinutes, integration, integrationError, integrationWarning, integrationSyncedAt, integrationChosen, githubMainProtected, integrationNote, pushMainAfterMerge, autoPullRequestEnabled, autoPullRequestEnabledAt, autoMergeEnabled, autoMergePausedSha, mergeMethod, mergeMethodChosen, sharedCaches, staleReviewDays";
+const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoReviewEnabledAt, limitsEnabled, autoReviewConcurrency, autoReviewMaxFiles, autoReviewMaxPatchChars, autoPickupEnabled, pickupConcurrency, pickupDailyLimit, autoPickupResetRunRowid, autoPickupEnabledAt, autoPickupError, agentModels, pickupCostBudget, runCostLimit, runTimeoutMinutes, integration, integrationError, integrationWarning, integrationSyncedAt, integrationChosen, githubMainProtected, integrationNote, pushMainAfterMerge, autoPullRequestEnabled, autoPullRequestEnabledAt, autoMergeEnabled, autoMergePausedSha, mergeMethod, mergeMethodChosen, sharedCaches, staleReviewDays, reviewerCommand";
 /** Where a card was created: the board's own UI, or anywhere else (CLI, chat, agents, GitHub, plans). */
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
@@ -1004,6 +1005,14 @@ export class Board {
     this.db.prepare("UPDATE boards SET staleReviewDays=? WHERE id=?").run(validateStaleReviewDays(days), id);
     return this.getBoard(id)!;
   }
+  /** The command line unattended review runs instead of the built-in reviewer, trimmed; empty for the built-in one. */
+  setReviewerCommand(id: string, command: string): RepoBoard {
+    if (!this.getBoard(id)) throw new Error("Board not found");
+    const trimmed = command.trim();
+    if (trimmed.length > maxReviewerCommandLength) throw new Error(`The reviewer command must be at most ${maxReviewerCommandLength} characters`);
+    this.db.prepare("UPDATE boards SET reviewerCommand=? WHERE id=?").run(trimmed, id);
+    return this.getBoard(id)!;
+  }
   /** Turns the board's spend limits on or off; the stored values are kept either way. */
   setLimitsEnabled(id: string, enabled: boolean): RepoBoard {
     if (!this.getBoard(id)) throw new Error("Board not found");
@@ -1279,7 +1288,7 @@ export class Board {
   /** A card's agent reviews for the UI, newest first, with their findings redacted as `getReviewerChanges` reads them. */
   listAutoReviewJobs(cardId: string): AutoReviewJob[] {
     return (this.db.prepare("SELECT * FROM auto_review_jobs WHERE cardId=? ORDER BY startedAt DESC").all(cardId) as AutoReviewJob[])
-      .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests) }));
+      .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests), criteria: redactedJson(job.criteria) }));
   }
   beginAutoReview(cardId: string, runId: string): void {
     this.db.exec("BEGIN IMMEDIATE");
@@ -1299,10 +1308,10 @@ export class Board {
    */
   finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: Finding[], handoff = "",
     { humanChecks, verdict, reviewedWork = "", work = "", approvedTree = "", noVerdict = false }: { humanChecks?: string[]; verdict?: VerdictContext; reviewedWork?: string; work?: string; approvedTree?: string; noVerdict?: boolean } = {}): void {
-    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, followUps=?, requests=?, followUpsIssued=MAX(followUpsIssued, ?)" : "";
+    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, followUps=?, requests=?, criteria=?, followUpsIssued=MAX(followUpsIssued, ?)" : "";
     this.db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
       .run(state, redact(details).slice(0, 4000), fingerprint, work, now(), changes ? JSON.stringify(redactValue(changes)) : null, redact(handoff), humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, state === "approved" || state === "pull_request" ? approvedTree : "", noVerdict ? 1 : 0,
-        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, verdict.followUps?.length ? JSON.stringify(redactValue(verdict.followUps)) : "", JSON.stringify(redactValue(verdict.requests ?? [])), verdict.followUpsIssued ?? 0] : []), runId);
+        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, verdict.followUps?.length ? JSON.stringify(redactValue(verdict.followUps)) : "", JSON.stringify(redactValue(verdict.requests ?? [])), JSON.stringify(redactValue(verdict.criteria ?? [])), verdict.followUpsIssued ?? 0] : []), runId);
   }
   /**
    * Keeps the reviewer hand-off on `fromRunId` (this run's own, or the card's previous run's) for `runId` at `fingerprint`
@@ -1315,8 +1324,8 @@ export class Board {
         // The same run keeps its row, so its spend and ticked checks stay.
         ? this.db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
         // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
-        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,followUps,requests,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
-          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, followUps, requests, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
+        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,followUps,requests,criteria,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
+          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, followUps, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
       this.db.exec("COMMIT");
@@ -1353,10 +1362,10 @@ export class Board {
   handOffSendBack(runId: string, why: string): void {
     const job = this.getAutoReviewJob(runId);
     if (!job) return;
-    const findings = findingsMarkdown(this.getReviewerChanges(runId));
+    const findings = findingsMarkdown(this.getReviewerChanges(runId)), criteria = criteriaMarkdown(this.getReviewerCriteria(runId));
     const reason = redact(job.details.replace(/^Sent back to the implementer: /, ""));
     this.db.prepare("UPDATE auto_review_jobs SET handoff=?, details=? WHERE runId=?")
-      .run(`The agent reviewer asked for changes, but Topiary could not start the rerun (${why}):\n\n${reason}${findings ? `\n\n${findings}` : ""}`, `Agent requested changes, but the rerun could not start: ${reason}`.slice(0, 4000), runId);
+      .run(`The agent reviewer asked for changes, but Topiary could not start the rerun (${why}):\n\n${reason}${criteria ? `\n\n${criteria}` : ""}${findings ? `\n\n${findings}` : ""}`, `Agent requested changes, but the rerun could not start: ${reason}`.slice(0, 4000), runId);
   }
   /** The operator approved the PR opened for a handoff: the person has decided, so the handoff no longer waits. */
   resolveHandoff(runId: string): void {
@@ -1386,6 +1395,10 @@ export class Board {
    */
   getReviewerChanges(runId: string): StoredFinding[] {
     return redactValue(readFindings(this.getAutoReviewJob(runId)?.changes));
+  }
+  /** The criteria the last verdict on this run judged, with their evidence, redacted as `getReviewerChanges` reads changes. */
+  getReviewerCriteria(runId: string): Criterion[] {
+    return redactValue(readCriteria(this.getAutoReviewJob(runId)?.criteria));
   }
   recordAutoReviewAgent(runId: string, label: string): void {
     const job = this.getAutoReviewJob(runId);

@@ -12,6 +12,7 @@ import { runTimeoutMinutes } from "../shared/run-limits.js";
 import { sharedCaches } from "../shared/shared-caches.js";
 import { repoColors, repoIcons } from "../src/repo-appearance.js";
 import { maxStaleReviewDays } from "../src/stale-review.js";
+import { maxReviewerCommandLength } from "../shared/api.js";
 import { themeNames } from "../src/themes.js";
 import { cardPriority, cardSource, closeReasons } from "./board.js";
 import { isWebhookUrl, webhookUrlRule } from "./webhook.js";
@@ -151,6 +152,7 @@ const staleRule = rule(`Stale review days must be a whole number from 0 (off) to
 const concurrencyRule = rule("Auto-pickup concurrency must be between 1 and 4"), dailyLimitRule = rule("Auto-pickup daily start limit must be 0 (no limit) or between 1 and 99");
 const timeoutRule = rule(`Run time limit must be a whole number of minutes from ${runTimeoutMinutes.min} to ${runTimeoutMinutes.max}`), costLimitRule = rule("Per-run cost limit must be off or between $0.01 and $10,000");
 const budgetRule = rule("Auto-pickup daily cost budget must be off or between $0.01 and $10,000"), reviewConcurrencyRule = rule("Agent review concurrency must be between 1 and 4");
+const reviewerCommandRule = rule(`Update reviewerCommand as a command line of at most ${maxReviewerCommandLength} characters, or empty for the built-in reviewer, separately from other board settings`);
 const diffLimit = (name: string, max: number) => z.int(diffLimitRule).min(0, rule(`${name} must be 0 (no limit) or at most ${max}`)).max(max, rule(`${name} must be 0 (no limit) or at most ${max}`));
 /**
  * Board settings arrive one group per request. The first group the request names, in this order, decides: its keys
@@ -179,6 +181,7 @@ const settingGroups = [
   { name: "staleReviewDays", keys: ["staleReviewDays"], mixed: "Update staleReviewDays separately from other board settings" },
   { name: "limits", keys: ["limitsEnabled"], mixed: alone("limitsEnabled", "a boolean").error },
   { name: "autoReviewConcurrency", keys: ["autoReviewConcurrency"], mixed: alone("autoReviewConcurrency", "an integer from 1 to 4").error },
+  { name: "reviewerCommand", keys: ["reviewerCommand"], mixed: reviewerCommandRule.error },
   { name: "autoReview", keys: ["autoReviewEnabled", "verificationCommand"], mixed: alone("autoReviewEnabled", "a boolean").error },
 ] as const satisfies SettingRule[];
 interface SettingRule { name: string; keys: readonly string[]; required?: readonly string[]; mixed?: string; missing?: string; check?: (input: object) => { field: string; message: string } | undefined }
@@ -236,6 +239,9 @@ const boardSettingFields = z.looseObject({
   limitsEnabled: z.boolean(alone("limitsEnabled", "a boolean")).optional(),
   autoReviewConcurrency: z.int(alone("autoReviewConcurrency", "an integer from 1 to 4")).min(1, reviewConcurrencyRule).max(4, reviewConcurrencyRule).optional(),
   autoReviewEnabled: z.boolean(alone("autoReviewEnabled", "a boolean")).optional(),
+  // Board trims it; the limit holds once trimmed, so surrounding spaces past it are fine here.
+  reviewerCommand: z.string(reviewerCommandRule).refine(value => value.trim().length <= maxReviewerCommandLength, reviewerCommandRule)
+    .describe(`Empty for the built-in Pi reviewer, or a command line Topiary runs with /bin/sh (Git's sh on Windows) in the card worktree instead. ${utf16Limit(maxReviewerCommandLength)} once trimmed.`).optional(),
 });
 // Unknown keys stay, so verificationCommand reaches the handler untouched.
 export const boardSettings = z.unknown().superRefine(oneSettingGroup).pipe(boardSettingFields);

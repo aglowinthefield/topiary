@@ -154,8 +154,15 @@ export const repoBoard = z
     sharedCaches: z.array(z.enum(cacheNames)),
     /** Days a card may sit in Review before the board marks it stale and the push digest lists it; 0 is off. */
     staleReviewDays: z.number(),
+    /**
+     * The command line unattended review runs instead of the built-in Pi reviewer, empty for the built-in one. It runs
+     * in the card worktree and prints a contract Verdict; docs/automation.md describes what it gets.
+     */
+    reviewerCommand: z.string(),
   })
   .meta({ id: "Board" });
+/** The longest reviewer command a board takes, in UTF-16 code units once trimmed. */
+export const maxReviewerCommandLength = 2000;
 export type RepoBoard = z.infer<typeof repoBoard>;
 /** A board in the board list, with its lanes' counts and what is new on it. */
 export const listedBoard = repoBoard.extend({
@@ -381,6 +388,8 @@ export const autoReviewJob = z
      */
     followUps: z.string(),
     requests: z.string(),
+    /** JSON list of the contract criteria (`{ id, verdict, evidence }`) the last verdict judged; empty or `[]` when it judged none. */
+    criteria: z.string(),
     followUpsIssued: z.number(),
     /** What the last verdict on this run said, and its reason; empty for a run no verdict has judged, and on older reviews whose record doesn't show which verdict they reached. */
     verdict: z.enum(["", "approve", "request_changes", "needs_human"]),

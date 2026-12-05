@@ -27,15 +27,15 @@ const openCard = { title: "Make the button blue", body: "It should look nice." }
 test("a verdict may carry follow-ups with any verdict, trimmed, titles capped like a report's", () => {
   const item = { title: "  Match OpenAPI to what the server enforces  ", body: "  Audit every route  " };
   assert.deepEqual(verdict({ verdict: "approve", reason: "AC1 met; AC2 met", followUps: [item] }),
-    { verdict: "approve", reason: "AC1 met; AC2 met", followUps: [{ title: "Match OpenAPI to what the server enforces", body: "Audit every route" }] });
+    { verdict: { contract: 1, verdict: "approve", reason: "AC1 met; AC2 met", criteria: [], findings: [] }, followUps: [{ title: "Match OpenAPI to what the server enforces", body: "Audit every route" }] });
   assert.deepEqual(verdict({ verdict: "needs_human", reason: "x", humanChecks: ["Look"], followUps: [item] }).followUps?.length, 1);
   const change = { severity: "blocker", category: "testing", title: "No test", why: "AC2 asks for one.", fix: "Add the test", path: "a.ts" };
   const sendBack = verdict({ verdict: "request_changes", reason: "AC2 not met", changes: [change], followUps: [item] });
-  assert.deepEqual(sendBack.changes, [change]);
+  assert.deepEqual(sendBack.verdict.findings, [change]);
   assert.equal(sendBack.followUps?.[0].body, "Audit every route", "follow-ups never become changes");
   assert.deepEqual(verdict({ verdict: "approve", reason: "x", followUps: [{ key: " follow-up:r:2 ", title: "t", body: "b" }] }).followUps, [{ title: "t", body: "b", key: "follow-up:r:2" }],
     "a repeated suggestion names the key it had");
-  assert.deepEqual(verdict({ verdict: "approve", reason: "x", followUps: [] }), { verdict: "approve", reason: "x" }, "an empty list means none");
+  assert.deepEqual(verdict({ verdict: "approve", reason: "x", followUps: [] }), { verdict: { contract: 1, verdict: "approve", reason: "x", criteria: [], findings: [] } }, "an empty list means none");
   assert.equal(verdict({ verdict: "approve", reason: "x", followUps: [{ title: "t".repeat(200), body: "b" }] }).followUps?.[0].title, `${"t".repeat(117)}...`);
   assert.equal(verdict({ verdict: "approve", reason: "x", followUps: Array.from({ length: 25 }, (_, i) => ({ title: `t${i}`, body: "b" })) }).followUps?.length, 20,
     "no more than a run report can list");

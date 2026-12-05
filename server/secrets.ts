@@ -11,10 +11,18 @@ const secretName = /TOKEN|SECRET|KEY|PASSWORD|WEBHOOK/;
 const minLength = 12;
 const redacted = "[redacted]";
 
-/** Hides `value` from every later `redact`. A replaced webhook stays hidden too. */
+/**
+ * Hides `value` from every later `redact`, as written and as JSON writers spell it inside a string: quotes, backslashes
+ * and control characters escaped, and optionally "/" as "\/" and every non-ASCII character as "\uXXXX". Output such as
+ * a reviewer's JSON verdict holds the secret in one of those spellings. A replaced webhook stays hidden too.
+ */
 export function addSecret(value: string | undefined): void {
-  if (!value || value.length < minLength || known.includes(value)) return;
-  known.push(value);
+  if (!value || value.length < minLength) return;
+  const json = JSON.stringify(value).slice(1, -1), slashes = json.replaceAll("/", "\\/");
+  const ascii = (text: string) => text.replace(/[\u007f-\uffff]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const added = [value, json, slashes, ascii(json), ascii(slashes)].filter((form, index, forms) => forms.indexOf(form) === index && !known.includes(form));
+  if (!added.length) return;
+  known.push(...added);
   known.sort((a, b) => b.length - a.length);
 }
 
@@ -123,6 +131,82 @@ export function redactingStream() {
       return split.safe;
     },
     end(): string { const rest = settlePending(pending); pending = ""; return rest; },
+  };
+}
+
+/**
+ * `text` with JSON string escapes decoded (`\"`, `\\`, `\/`, `\b\f\n\r\t`, and `\uXXXX` for any character, as Go writes
+ * `<` and Python writes every non-ASCII character), keeping where each decoded UTF-16 unit came from in `text`.
+ */
+function decodeEscapes(text: string): { decoded: string; from: number[]; to: number[] } {
+  const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+  let decoded = "";
+  const from: number[] = [], to: number[] = [];
+  for (let i = 0; i < text.length;) {
+    let char = text[i], length = 1;
+    if (char === "\\" && text[i + 1] !== undefined) {
+      if (text[i + 1] in simple) { char = simple[text[i + 1]]; length = 2; }
+      else if (text[i + 1] === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) { char = String.fromCharCode(parseInt(text.slice(i + 2, i + 6), 16)); length = 6; }
+    }
+    decoded += char; from.push(i); to.push(i + length);
+    i += length;
+  }
+  return { decoded, from, to };
+}
+
+/** Where each known secret occurs in `text`, as written or JSON-escaped, as spans of `text`; with `complete`, also a secret's start the text ends on. */
+function secretSpans(text: string, complete: boolean): [number, number][] {
+  const spans: [number, number][] = [];
+  const find = (haystack: string, span: (start: number, end: number) => [number, number]) => {
+    for (const secret of known)
+      for (let at = haystack.indexOf(secret); at !== -1; at = haystack.indexOf(secret, at + 1)) spans.push(span(at, at + secret.length));
+  };
+  find(text, (start, end) => [start, end]);
+  const { decoded, from, to } = decodeEscapes(text);
+  find(decoded, (start, end) => [from[start], to[end - 1]]);
+  if (complete) {
+    // A stream that ends partway through a secret: a long start is most of it, so it goes too (see `settlePending`).
+    const held = pendingSecretLength(decoded);
+    if (held >= minLength) spans.push([from[decoded.length - held], text.length]);
+  }
+  return spans;
+}
+
+/** `text` with each span replaced by one marker; overlapping spans merge. */
+function replaceSpans(text: string, spans: [number, number][]): string {
+  let out = "", at = 0;
+  for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
+    if (end <= at) continue;
+    out += start >= at ? `${text.slice(at, start)}${redacted}` : "";
+    at = end;
+  }
+  return out + text.slice(at);
+}
+
+/**
+ * Process output that may hold JSON, such as a reviewer's stdout or stderr, with every known secret replaced however
+ * JSON spelled it: as written, or with any of its characters escaped. Run it on the whole output before trimming or
+ * cutting it, since either can break a secret apart. A secret's start at the very end goes too.
+ */
+export function redactOutput(text: string): string {
+  return replaceSpans(text, secretSpans(text, true));
+}
+
+/**
+ * `redactOutput` for a stream: `write` returns what is safe to keep and holds back a tail long enough to hold the start
+ * of any known secret, escaped, and `end` returns that tail redacted. Cap only what `write` returned, never the tail.
+ */
+export function redactingOutput() {
+  let pending = "";
+  return {
+    write(chunk: string): string {
+      const text = pending + chunk, safe = replaceSpans(text, secretSpans(text, false));
+      // An escape takes at most 6 characters for each UTF-16 unit it stands for.
+      const hold = Math.min(safe.length, 6 * (known[0]?.length ?? 0));
+      pending = safe.slice(safe.length - hold);
+      return safe.slice(0, safe.length - hold);
+    },
+    end(): string { const rest = redactOutput(pending); pending = ""; return rest; },
   };
 }
 

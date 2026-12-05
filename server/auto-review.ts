@@ -1,7 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { execFileSync } from "./blocking.js";
-import { killTree, spawnHelper, spawnTree } from "./platform.js";
+import { killTree, posixShell, spawnHelper, spawnTree } from "./platform.js";
 import { Board, DrainingError, RunLimitError, type Attachment, type AutoReviewJob, type Card, type RepoBoard, type Run, type VerdictContext } from "./board.js";
 import { agentsInStream, settledReply, usageInStream } from "./agent.js";
 import { piModelArgs } from "../shared/agent-models.js";
@@ -9,21 +13,23 @@ import { criteriaWords } from "../shared/criteria.js";
 import { Integration } from "./integration.js";
 import { attachmentPath } from "./attachments.js";
 import { atReviewCapacity, loopGuards, needsPatchSize, reviewDiffRefusal } from "./repo-limits.js";
-import { redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
+import { redact, redactingOutput, redactOutput, redactValue } from "./secrets.js";
 import type { ActiveWork } from "./metrics.js";
 import { followUpKey, followUps as reportFollowUps, keyFollowUps, reviewerFollowUps, type FollowUp } from "../src/follow-ups.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, planCatchUp } from "./catch-up.js";
 import { fetchOrigin } from "./github.js";
-import { bySeverity, findingsMarkdown, parseFinding, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
+import { bySeverity, criteriaMarkdown, findingsMarkdown, parseFinding, parseVerdict, readFindings, type Finding, type StoredFinding, type Verdict } from "../shared/findings.js";
 
 // The reviewer is a full Pi agent in the card worktree: it can read code, run builds and tests, and use skills and
 // context files. It is told not to change anything, and the fingerprint checks after review fail closed if it does.
 
 /**
- * `changes` are the findings a request_changes verdict sends back, blockers first. `followUps` is work worth doing that
- * the card did not ask for; Topiary offers each to a person as a follow-up card.
+ * A review's outcome. `verdict` is a contract Verdict, from the built-in reviewer or a board's reviewer command, so
+ * every step after it reads one shape; its findings, blockers first, are what a request_changes verdict sends back.
+ * What the contract has no field for stays beside it: `humanChecks`, checks only a person can do, and `followUps`, from
+ * the built-in reviewer only, work worth doing that the card did not ask for, which Topiary offers as follow-up cards.
  */
-export type ReviewerVerdict = { verdict: "approve" | "needs_human" | "request_changes"; reason: string; changes?: Finding[]; humanChecks?: string[]; followUps?: FollowUp[] };
+type ReviewOutcome = { verdict: Verdict; humanChecks?: string[]; followUps?: FollowUp[] };
 /** The prompt asks for at most this many checks only a person can do, each shorter than `maxHumanCheckLength`. A verdict over either still counts: the review is already paid for. */
 const maxHumanChecks = 8;
 const maxHumanCheckLength = 200;
@@ -317,17 +323,36 @@ class ReviewerError extends Error {}
 class ReviewWithdrawn extends Error {}
 class RetryCancelled extends Error {}
 
-/** The reviewer's findings as text for a person: the reason, then each requested change. */
-function findingsText(verdict: ReviewerVerdict): string {
-  return verdict.changes?.length ? `${verdict.reason}\n\n${findingsMarkdown(verdict.changes)}` : verdict.reason;
+/** The reviewer's verdict as text for a person or a pull request: the reason, then each criterion, then each finding. */
+function findingsText(verdict: Verdict): string {
+  return [verdict.reason, criteriaMarkdown(verdict.criteria), findingsMarkdown(verdict.findings)].filter(Boolean).join("\n\n");
 }
 
-export function reviewerVerdict(stream: string, allowFollowUps = true): ReviewerVerdict {
+/**
+ * A reviewer command's result: it exits 0 and prints one contract Verdict and nothing else. Its needs-run criteria
+ * become checks for a person, since each says what to run and what result settles it. Anything else fails the review,
+ * naming the exit code and stderr, and showing the first 300 characters of the output with every known secret
+ * redacted, however JSON spelled it.
+ */
+export function commandVerdict({ code, stdout, stderr }: ReviewerOutput): ReviewOutcome {
+  let verdict: Verdict | undefined, problem: string;
+  // `stderr` is already redacted (see `reviewerOutput`); stdout is redacted whole here, before it is trimmed or cut.
+  if (code !== 0) problem = `Reviewer command exited with ${code ?? "a signal"}${stderr.trim() ? `; its stderr ends: ${stderr.trim().slice(-1000)}` : ""}`;
+  else {
+    try { verdict = parseVerdict(JSON.parse(stdout)); problem = ""; }
+    catch (error) { problem = `Reviewer command output is ${error instanceof SyntaxError ? "not a contract Verdict: it is not one JSON object" : (error as Error).message}`; }
+  }
+  if (!verdict || problem) throw new Error(`${problem}. Its output starts: ${redactOutput(stdout).trim().slice(0, 300) || "(nothing)"}`);
+  const humanChecks = verdict.criteria.filter(item => item.verdict === "needs-run").map(item => `${item.id}: ${item.evidence}`);
+  return { verdict, ...(humanChecks.length ? { humanChecks } : {}) };
+}
+
+export function reviewerVerdict(stream: string, allowFollowUps = true): ReviewOutcome {
   let text: string;
   try { text = settledReply(stream, { toolUse: true }); }
-  catch (error) { throw new Error(`Agent review did not settle with one complete verdict: ${redactedHead((error as Error).message, 600)}`); }
+  catch (error) { throw new Error(`Agent review did not settle with one complete verdict: ${redactOutput((error as Error).message).slice(0, 600)}`); }
   // These errors reach the review's details and the log, so they name the rule a reply broke and never quote it: a
-  // secret inside a JSON string is escaped there (a newline as \n), where redact cannot find it.
+  // secret is only redacted in the JSON spellings `addSecret` knows, and a reply can spell it another way.
   let answer: unknown;
   try { answer = JSON.parse(text.trim()); }
   catch { throw new Error(`Agent review reply was not a JSON object${text.trim().startsWith("```") ? ": it is wrapped in a Markdown code fence" : ""}`); }
@@ -355,17 +380,17 @@ export function reviewerVerdict(stream: string, allowFollowUps = true): Reviewer
     const checks = fields.humanChecks;
     if (checks !== undefined && (!Array.isArray(checks) || checks.some(check => typeof check !== "string" || !check.trim()))) throw invalid("humanChecks must be a list of non-empty strings");
     const humanChecks = (checks as string[] | undefined)?.map(check => check.trim()) ?? [];
-    return { verdict: fields.verdict as "approve" | "needs_human", reason: fields.reason, ...(humanChecks.length ? { humanChecks } : {}), ...extra };
+    return { verdict: { contract: 1, verdict: fields.verdict as "approve" | "needs_human", reason: fields.reason, criteria: [], findings: [] }, ...(humanChecks.length ? { humanChecks } : {}), ...extra };
   }
   const list = fields.changes;
   if (!Array.isArray(list) || !list.length) throw invalid("request_changes needs a non-empty changes list");
   // Stored, sent back and shown blockers first, so every list numbers them the same way.
-  const changes = bySeverity(list.map((item, index) => {
+  const findings = bySeverity(list.map((item, index) => {
     const finding = parseFinding(item);
     if (!finding) throw invalid(`change ${index + 1} is not a contract finding: severity, category, title, why, fix and path, and an optional line`);
     return finding;
   }));
-  return { verdict: "request_changes", reason: fields.reason, changes, ...extra };
+  return { verdict: { contract: 1, verdict: "request_changes", reason: fields.reason, criteria: [], findings }, ...extra };
 }
 
 export class AutoReview {
@@ -505,13 +530,13 @@ export class AutoReview {
       // The main this review judges the work against, pinned for the whole review: the merge, the diff and its limits,
       // the personas and the recorded base all use it.
       const onMain = await this.onCurrentMain(card, run, worktree, pullRequests, !!retry);
-      let verdict: ReviewerVerdict, previous: PreviousReview | undefined;
+      let outcome: ReviewOutcome, previous: PreviousReview | undefined;
       if (onMain.conflict) {
         // Decided before the diff's own checks: work that cannot merge goes back whatever else is in it. Nothing
         // merged, so the tree is still on its old base; it is left out, so a later review never replays it onto this main.
         ({ fingerprint, work } = this.integration.reviewState(card));
         reviewed = { base: onMain.main, tree: "" };
-        verdict = onMain.conflict;
+        outcome = { verdict: onMain.conflict };
       } else {
         const diff = this.integration.reviewSummary(card, needsPatchSize(repoBoard), onMain.main);
         fingerprint = diff.fingerprint;
@@ -530,34 +555,42 @@ export class AutoReview {
         const attachments: Attachment[] = this.board.listAttachments(card.id);
         previous = await this.previousReview(card, run, prior, worktree, reviewed);
         const evidence: ReviewEvidence = { report: run.report, files: attachments.map(item => ({ path: attachmentPath(this.integration.dataDir, item), name: item.name, type: item.type })), previous };
-        const prompt = reviewerPrompt(card, promptDiff(diff.paths, diff.base), evidence, pullRequests, personaPaths(worktree, onMain.main), { name: onMain.name, sha: onMain.main });
+        const command = repoBoard.reviewerCommand;
+        const prompt = command ? "" : reviewerPrompt(card, promptDiff(diff.paths, diff.base), evidence, pullRequests, personaPaths(worktree, onMain.main), { name: onMain.name, sha: onMain.main });
         // The card can leave Review while Git runs or the earlier review is read; a reviewer must not start on it then.
         this.assertStillReviewing(card, run);
         if (retry) sameRetryWork(this.currentFingerprint(card.id));
-        this.board.setAutoReviewProgress(run.id, "The reviewer agent is reading the diff and running checks…");
+        this.board.setAutoReviewProgress(run.id, command ? "The reviewer command is reviewing the work…" : "The reviewer agent is reading the diff and running checks…");
         try {
-          const stream = await this.review(prompt, card.repo, worktree, run.id, piModelArgs(this.board.agentModelFor(card.repo, "review")));
-          verdict = reviewerVerdict(stream, !!acceptanceCriteria(card.body ?? ""));
+          outcome = command
+            ? await this.commandReview(command, {
+              cardId: card.id, key: card.idempotencyKey, title: card.title, body: card.body, criteria: acceptanceCriteria(card.body ?? ""),
+              worktree, base: diff.base, main: { name: onMain.name, sha: onMain.main }, changedFiles: diff.paths,
+              report: run.report?.trim() || null, attachments: evidence.files ?? [], previousFindings: previous?.changes ?? [],
+            }, card.repo, run.id)
+            : reviewerVerdict(await this.review(prompt, card.repo, worktree, run.id, piModelArgs(this.board.agentModelFor(card.repo, "review"))), !!acceptanceCriteria(card.body ?? ""));
         } catch (error) { throw new ReviewerError(error instanceof Error ? error.message : String(error)); }
       }
       verdictGiven = true;
       // Redacted field by field before anything formats it: indenting a multiline why or JSON-escaping it would hide a
       // secret from a redact of the formatted text, which then reaches the card and the pull request.
-      verdict = redactValue(verdict);
+      outcome = redactValue(outcome);
+      const { verdict } = outcome;
       const latest = this.board.getCard(card.id);
       if (!latest || latest.title !== card.title || latest.body !== card.body) throw new PublicReviewError("Card changed during agent review");
       stillSameWork(latest, "agent review");
       // Every follow-up key index this run has handed out stays taken: the report's follow-ups, cards made, and every
       // earlier review's suggestions, counted in `followUpsIssued`.
       const taken = [...reportFollowUps(run.report ?? "").map((_, index) => followUpKey(run.id, index)), ...this.board.listFollowUps(card.repo, run.id).map(item => item.idempotencyKey ?? "")];
-      const keyed = keyFollowUps(verdict.followUps ?? [], run.id, previous?.followUps ?? [], taken, prior?.followUpsIssued ?? 0);
-      if (verdict.followUps) verdict.followUps = keyed.items;
+      const keyed = keyFollowUps(outcome.followUps ?? [], run.id, previous?.followUps ?? [], taken, prior?.followUpsIssued ?? 0);
+      if (outcome.followUps) outcome.followUps = keyed.items;
       // What the next review of this card starts from: the work this one saw, its follow-ups, and what it asked for.
-      const context: VerdictContext = { verdict: verdict.verdict, reason: verdict.reason, reviewed, followUps: verdict.followUps, requests: verdict.changes, followUpsIssued: keyed.issued };
+      const context: VerdictContext = { verdict: verdict.verdict, reason: verdict.reason, reviewed, followUps: outcome.followUps, requests: verdict.findings, criteria: verdict.criteria, followUpsIssued: keyed.issued };
       // Topiary's own conflict repair on a local board is never sent back for another run: its findings go to a person.
       const repair = !pullRequests && this.board.repairMergeRun(card.id) === run.id;
-      if (verdict.verdict === "request_changes" && this.sendBack && !repair && this.board.reviewerSendBacks(card.id) < maxReviewerSendBacks) {
-        this.board.finishAutoReview(run.id, "needs_human", `Sent back to the implementer: ${verdict.reason}`, fingerprint, verdict.changes, "", { verdict: context });
+      // The implementer gets the findings, so a request for changes that names none goes to a person instead.
+      if (verdict.verdict === "request_changes" && verdict.findings.length && this.sendBack && !repair && this.board.reviewerSendBacks(card.id) < maxReviewerSendBacks) {
+        this.board.finishAutoReview(run.id, "needs_human", `Sent back to the implementer: ${verdict.reason}`, fingerprint, verdict.findings, "", { verdict: context });
         try { this.sendBack(latest); console.log(`Auto-review sent card ${card.id} back to its implementer`); }
         catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -581,17 +614,18 @@ export class AutoReview {
       if (verdict.verdict !== "approve") {
         // On a pull-request board with automatic pull requests this hand-off opens a PR carrying these findings.
         const findings = findingsText(verdict);
-        const checks = { humanChecks: verdict.humanChecks, verdict: context };
+        const checks = { humanChecks: outcome.humanChecks, verdict: context };
         if (repair) this.board.takeRepairMerge(card.id);
         const handoff = verdict.verdict !== "request_changes" ? `The agent reviewer left this for a person:\n\n${findings}`
           : repair ? `The agent reviewer asked for changes to Topiary's automatic conflict repair, which goes to a person instead of another run:\n\n${findings}`
-            : `The agent reviewer asked for changes, and the card is out of reruns:\n\n${findings}`;
+            : !verdict.findings.length ? `The reviewer asked for changes but listed no findings for the implementer to fix:\n\n${findings}`
+              : `The agent reviewer asked for changes, and the card is out of reruns:\n\n${findings}`;
         this.board.finishAutoReview(run.id, "needs_human", `Agent requested ${verdict.verdict === "request_changes" ? "changes" : "human review"}: ${verdict.reason}`, fingerprint, undefined, handoff, { ...checks, reviewedWork });
         console.error(`Auto-review left card ${card.id} for a human: ${verdict.verdict}`);
         return;
       }
       // Keep the verdict on a failed push, but authorize auto-merge only for the exact approved tree (delivery/I5).
-      approved = { humanChecks: verdict.humanChecks, verdict: context };
+      approved = { humanChecks: outcome.humanChecks, verdict: context };
       const checks = { ...approved, approvedTree: reviewed.tree };
       // On a local board, and on a pull-request board where Topiary cannot push, the agent's approval is advice and the
       // card waits in Review for Approve. The exception is the automatic repair of a local card's conflict with main,
@@ -599,7 +633,7 @@ export class AutoReview {
       if (!pullRequests || !this.openPullRequest) {
         this.board.finishAutoReview(run.id, "approved", verdict.reason, fingerprint, undefined, "", { ...checks, work });
         if (retry && repair) this.board.takeRepairMerge(card.id);
-        if (!retry && !pullRequests && await this.integration.mergeRepairedConflict(latest, fingerprint, verdict.humanChecks ?? [], () => settingsChanged().toLowerCase())) this.board.markAutoReviewMerged(run.id);
+        if (!retry && !pullRequests && await this.integration.mergeRepairedConflict(latest, fingerprint, outcome.humanChecks ?? [], () => settingsChanged().toLowerCase())) this.board.markAutoReviewMerged(run.id);
         return;
       }
       // A card it depends on merged during this review, so the approved tree is on an old main. The next tick brings
@@ -642,7 +676,7 @@ export class AutoReview {
    * the card's, in Review, with this review running. Work that does not merge cleanly changes nothing and comes back as
    * `conflict`, a request for changes naming the files, never an approval.
    */
-  private async onCurrentMain(card: Card, run: Run, worktree: string, pullRequests: boolean, retry: boolean): Promise<{ main: string; name: string; conflict?: ReviewerVerdict }> {
+  private async onCurrentMain(card: Card, run: Run, worktree: string, pullRequests: boolean, retry: boolean): Promise<{ main: string; name: string; conflict?: Verdict }> {
     const name = pullRequests ? "origin/main" : "main", branch = `topiary/${card.id}`;
     this.board.setAutoReviewProgress(run.id, `Bringing the work up to date with ${name}…`);
     if (pullRequests) {
@@ -674,9 +708,11 @@ export class AutoReview {
         : planned.what.startsWith("conflicts with changes staged") ? `Merging current ${label} conflicts with the changes staged in this file.`
           : `Current ${label} adds this path, where a local file Git ignores sits in the worktree.`;
       return { main, name, conflict: {
+        contract: 1,
         verdict: "request_changes",
         reason: `The work does not merge cleanly with current ${label}: merging it ${planned.what} ${planned.files.join(", ")}. Topiary changed nothing in the card worktree.`,
-        changes: planned.files.slice(0, 10).map((path): Finding => ({ severity: "blocker", category: "bug", title: `Merge conflict with ${name}`, why: problem, fix: `Bring the work up to date with ${name} and resolve it, keeping both the card's change and main's.`, path })),
+        criteria: [],
+        findings: planned.files.slice(0, 10).map((path): Finding => ({ severity: "blocker", category: "bug", title: `Merge conflict with ${name}`, why: problem, fix: `Bring the work up to date with ${name} and resolve it, keeping both the card's change and main's.`, path })),
       } };
     }
     let merged: boolean;
@@ -741,42 +777,84 @@ export class AutoReview {
     // A reviewer that exits without reading it fails on its exit code below, not on a broken pipe.
     child.stdin?.on("error", () => {});
     child.stdin?.end(prompt);
-    this.reviewers.set(runId, child);
-    try { return await new Promise<string>((resolve, reject) => {
-      // `stopped` says which limit ended the review. The time limit is the board's run time limit: the reviewer runs the
-      // same checks a work run does, so it needs about as long.
-      // `stdout` keeps only the events the verdict, agent and usage readers use. Tool output, such as screenshots the
-      // reviewer opens, can run to tens of MB and is never read after its progress line.
-      let stdout = "", stderr = "", stopped = "", pending = "";
-      const keep = (line: string) => {
-        progress.feed(line);
-        if (verdictEvent(line)) stdout += `${line}\n`;
-      };
-      const progress = new ReviewProgress(Date.now());
-      let reportedAt = 0;
-      const minutes = this.board.runLimitsFor(repo).timeoutMinutes;
-      const timer = setTimeout(() => { stopped = `Agent review timed out after ${minutes} min, the board's run time limit`; killTree(child); }, minutes * 60_000);
-      child.stdout?.on("data", (chunk: Buffer) => {
-        pending += chunk.toString();
-        const lines = pending.split("\n"); pending = lines.pop() ?? "";
-        for (const line of lines) keep(line);
-        const active = this.activeReviews.get(runId);
-        if (active) active.tool = progress.tool;
-        // A status line every few seconds is enough for the card to show the reviewer is alive and what it is doing.
-        if (Date.now() - reportedAt >= 3000) { reportedAt = Date.now(); this.board.setAutoReviewProgress(runId, progress.text(Date.now())); }
-      });
-      child.stderr?.on("data", (chunk: Buffer) => { stderr = redactedTail(stderr + chunk.toString(), 4000); });
-      child.once("error", error => { clearTimeout(timer); reject(error); });
-      child.once("close", code => {
-        clearTimeout(timer);
-        if (pending) keep(pending);
-        // Record which agent reviewed and what it cost, even when its verdict is unusable.
-        for (const label of agentsInStream(stdout).split(", ").filter(Boolean)) this.board.recordAutoReviewAgent(runId, label);
-        this.board.recordAutoReviewUsage(runId, usageInStream(stdout));
-        if (stopped) reject(new Error(stopped));
-        else if (code !== 0) reject(new Error(`Agent review failed (${code}): ${stderr.slice(-1000)}`));
-        else resolve(stdout);
-      });
-    }); } finally { this.reviewers.delete(runId); }
+    const progress = new ReviewProgress(Date.now());
+    let reportedAt = 0;
+    // `stdout` keeps only the events the verdict, agent and usage readers use. Tool output, such as screenshots the
+    // reviewer opens, can run to tens of MB and is never read after its progress line.
+    const { code, stdout, stderr, stopped } = await this.watch(child, runId, repo, "Agent review", line => {
+      progress.feed(line);
+      const active = this.activeReviews.get(runId);
+      if (active) active.tool = progress.tool;
+      // A status line every few seconds is enough for the card to show the reviewer is alive and what it is doing.
+      if (Date.now() - reportedAt >= 3000) { reportedAt = Date.now(); this.board.setAutoReviewProgress(runId, progress.text(Date.now())); }
+      return verdictEvent(line);
+    });
+    // Record which agent reviewed and what it cost, even when its verdict is unusable.
+    for (const label of agentsInStream(stdout).split(", ").filter(Boolean)) this.board.recordAutoReviewAgent(runId, label);
+    this.board.recordAutoReviewUsage(runId, usageInStream(stdout));
+    if (stopped) throw new Error(stopped);
+    if (code !== 0) throw new Error(`Agent review failed (${code}): ${stderr.slice(-1000)}`);
+    return stdout;
   }
+  /**
+   * Runs the board's reviewer command in the card worktree with the POSIX shell, so one command line works on every
+   * platform. It gets the worktree, the base to diff the work against and the Task file (the card as JSON, written
+   * outside the worktree so it never counts as a change) in TOPIARY_WORKTREE, TOPIARY_BASE and TOPIARY_TASK, and prints
+   * a contract Verdict on stdout.
+   */
+  private async commandReview(command: string, task: Record<string, unknown> & { worktree: string; base: string }, repo: string, runId: string): Promise<ReviewOutcome> {
+    const shell = posixShell();
+    if (!shell) throw new Error("Topiary found no POSIX shell to run the reviewer command; install Git for Windows, which ships sh.exe");
+    const dir = mkdtempSync(join(tmpdir(), "topiary-review-")), taskFile = join(dir, "task.json");
+    try {
+      writeFileSync(taskFile, `${JSON.stringify(task, null, 2)}\n`, { mode: 0o600 });
+      const child = spawnTree(shell, ["-c", command], { cwd: task.worktree, stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, ...this.board.sharedCacheEnvFor(repo), IMPRESSION_SESSION: "off", TOPIARY_WORKTREE: task.worktree, TOPIARY_BASE: task.base, TOPIARY_TASK: taskFile } });
+      this.board.recordAutoReviewAgent(runId, "reviewer command");
+      const output = await this.watch(child, runId, repo, "Reviewer command");
+      if (output.stopped) throw new Error(output.stopped);
+      return commandVerdict(output);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+  /** `reviewerOutput` under the board's run time limit, holding the reviewer so shutdown can stop it. */
+  private async watch(child: ChildProcess, runId: string, repo: string, name: string, line?: (line: string) => boolean): Promise<ReviewerOutput> {
+    this.reviewers.set(runId, child);
+    try { return await reviewerOutput(child, name, this.board.runLimitsFor(repo).timeoutMinutes, line); }
+    finally { this.reviewers.delete(runId); }
+  }
+}
+
+/** What a reviewer process left: its exit code, its stdout, the last 4,000 characters of its stderr redacted, and which limit `stopped` it. */
+type ReviewerOutput = { code: number | null; stdout: string; stderr: string; stopped?: string };
+
+/**
+ * Collects a reviewer's output until it exits. Each stream is decoded as one UTF-8 stream, so a character split
+ * between two chunks arrives whole. The time limit is the board's run time limit: the reviewer runs the same checks a
+ * work run does, so it needs about as long, and it is what bounds the output. Past it, the reviewer is stopped with
+ * everything it started, and `stopped` says why, starting with `name`. Given `line`, each stdout line goes to it as it
+ * arrives, and `stdout` holds only the lines it returns true for; without it, `stdout` is the whole stream.
+ */
+export function reviewerOutput(child: ChildProcess, name: string, minutes: number, line?: (line: string) => boolean): Promise<ReviewerOutput> {
+  return new Promise((resolve, reject) => {
+    let stdout = "", stderr = "", stopped = "", pending = "";
+    // stderr is redacted as one stream before its cap, so a secret split between chunks, or escaped, never survives it.
+    const out = new StringDecoder("utf8"), err = new StringDecoder("utf8"), safeErr = redactingOutput();
+    const timer = setTimeout(() => { stopped = `${name} timed out after ${minutes} min, the board's run time limit`; killTree(child); }, minutes * 60_000);
+    const read = (text: string, last = false) => {
+      if (!line) { stdout += text; return; }
+      pending += text;
+      const lines = pending.split("\n"); pending = lines.pop() ?? "";
+      if (last && pending) { lines.push(pending); pending = ""; }
+      for (const each of lines) if (line(each)) stdout += `${each}\n`;
+    };
+    child.stdout?.on("data", (chunk: Buffer) => read(out.write(chunk)));
+    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + safeErr.write(err.write(chunk))).slice(-4000); });
+    child.once("error", error => { clearTimeout(timer); reject(error); });
+    child.once("close", code => {
+      clearTimeout(timer);
+      read(out.end(), true);
+      stderr = (stderr + safeErr.write(err.end()) + safeErr.end()).slice(-4000);
+      resolve({ code, stdout, stderr, ...(stopped ? { stopped } : {}) });
+    });
+  });
 }

@@ -12,7 +12,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.close(); });
 
-type Job = { details: string; changes?: object[]; requests?: object[] };
+type Job = { details: string; changes?: object[]; requests?: object[]; criteria?: object[] };
 
 /** Opens the Reviews tab of a card whose attempts, newest first, carry these agent reviews; returns each attempt's text and its findings. */
 async function reviews(jobs: Job[]) {
@@ -30,6 +30,7 @@ async function reviews(jobs: Job[]) {
     "/api/boards/board/cards/card/auto-review": jobs.map((job, index) => ({
       cardId: "card", runId: `run${attempts - index}`, state: "needs_human", details: job.details, fingerprint: "", startedAt: `2026-01-0${attempts - index}`, finishedAt: `2026-01-0${attempts - index}`,
       agent: "", interruptions: 0, requeued: 0, changes: job.changes ? JSON.stringify(job.changes) : "", requests: JSON.stringify(job.requests ?? job.changes ?? []),
+      ...(job.criteria ? { criteria: JSON.stringify(job.criteria) } : {}),
     })),
   };
   await page.route("**/api/**", async route => {
@@ -45,6 +46,7 @@ async function reviews(jobs: Job[]) {
   const shown = await Promise.all(jobs.map(async (_, index) => ({
     text: await entries.nth(index).innerText(),
     findings: (await entries.nth(index).getByTestId("reviewer-finding").allInnerTexts()).map(lines),
+    criteria: (await entries.nth(index).getByTestId("reviewer-criterion").allInnerTexts()).map(text => text.trim()),
   })));
   await page.close();
   return shown;
@@ -81,4 +83,15 @@ test("a hand-off shows its requested changes from the stored requests, blockers 
   assert.deepEqual(old.findings, [["Requested change on src/c.ts", "Old hand-off comment"]]);
   assert.match(old.text, /Agent requested changes: Old reason\n/);
   assert.doesNotMatch(old.text, /\[\{/, "no raw JSON");
+});
+
+test("a review shows each criterion a reviewer command judged with its evidence, and a review without criteria shows none", async () => {
+  const [latest, old] = await reviews([
+    { details: "Sent back to the implementer: orders/I1 is broken", changes: [{ severity: "blocker", category: "bug", title: "No audit rows", why: "Support can't tell who archived.", fix: "Call audit()", path: "src/archive.ts" }],
+      criteria: [{ id: "AC2", verdict: "met", evidence: "src/archive.ts:14 throws a 400." }, { id: "orders/I1", verdict: "unmet", evidence: "src/archive.ts:22 never calls audit()." }, { id: "AC3", verdict: "after-deploy", evidence: "" }] },
+    { details: "Agent requested human review: older review" },
+  ]);
+  assert.deepEqual(latest.criteria, ["AC2 met: src/archive.ts:14 throws a 400.", "orders/I1 unmet: src/archive.ts:22 never calls audit().", "AC3 after-deploy"]);
+  assert.equal(latest.findings.length, 1, "findings still show once, beside the criteria");
+  assert.deepEqual(old.criteria, []);
 });

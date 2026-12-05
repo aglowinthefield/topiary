@@ -4562,6 +4562,43 @@ export function App() {
                   ))}
                 </Select>
               </label>
+              <label className="mt-3 block text-xs">
+                Reviewer command
+                <input
+                  key={`${editingBoard.id}-${editingBoard.reviewerCommand}`}
+                  type="text"
+                  aria-label="Reviewer command"
+                  spellCheck={false}
+                  placeholder="Built-in Pi reviewer"
+                  defaultValue={editingBoard.reviewerCommand ?? ""}
+                  disabled={busy}
+                  onBlur={(event) => {
+                    const reviewerCommand = event.target.value.trim();
+                    if (
+                      reviewerCommand === (editingBoard.reviewerCommand ?? "")
+                    )
+                      return;
+                    void action(async () => {
+                      updateBoard(
+                        await api<Board>(
+                          `/boards/${editingBoard.id}/settings`,
+                          {
+                            method: "PATCH",
+                            body: JSON.stringify({ reviewerCommand }),
+                          },
+                        ),
+                      );
+                    });
+                  }}
+                  className="mt-1 block w-full rounded-md border border-border bg-background px-2 py-1 font-mono"
+                />
+                <span className="mt-1 block text-muted-foreground">
+                  Leave empty for the built-in reviewer. A command runs with sh
+                  in the card worktree, gets <code>$TOPIARY_BASE</code> and a
+                  Task file at <code>$TOPIARY_TASK</code>, and must print a
+                  contract Verdict.
+                </span>
+              </label>
               <Button
                 className="mt-3"
                 variant={editingBoard.autoReviewEnabled ? "secondary" : "main"}

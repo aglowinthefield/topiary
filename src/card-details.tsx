@@ -71,6 +71,7 @@ import type {
 import {
   findingHeading,
   findingPlace,
+  readCriteria,
   readFindings,
 } from "../shared/findings.js";
 import {
@@ -2697,6 +2698,19 @@ function ReviewHistory({
                 )}
               </div>
             )}
+            {job &&
+              readCriteria(job.criteria).map((criterion, index) => (
+                <p
+                  key={index}
+                  data-testid="reviewer-criterion"
+                  className="mt-2 whitespace-pre-wrap break-words text-muted-foreground"
+                >
+                  <span className="font-medium text-foreground/80">
+                    {criterion.id} {criterion.verdict}
+                  </span>
+                  {criterion.evidence && `: ${criterion.evidence}`}
+                </p>
+              ))}
             {job &&
               reviewerFindings(job).map((finding, index) => (
                 <div

@@ -1385,6 +1385,9 @@
                       "staleReviewDays": {
                         "type": "number"
                       },
+                      "reviewerCommand": {
+                        "type": "string"
+                      },
                       "cardCounts": {
                         "type": "object",
                         "propertyNames": {
@@ -1453,6 +1456,7 @@
                       "autoPullRequestEnabledAt",
                       "sharedCaches",
                       "staleReviewDays",
+                      "reviewerCommand",
                       "cardCounts",
                       "newCards",
                       "chatUnread"
@@ -2834,6 +2838,20 @@
                     ],
                     "additionalProperties": false,
                     "title": "autoReviewConcurrency"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "reviewerCommand": {
+                        "type": "string",
+                        "description": "Empty for the built-in Pi reviewer, or a command line Topiary runs with /bin/sh (Git's sh on Windows) in the card worktree instead. At most 2000 UTF-16 code units: a character outside the Basic Multilingual Plane, such as most emoji, counts as 2. once trimmed."
+                      }
+                    },
+                    "required": [
+                      "reviewerCommand"
+                    ],
+                    "additionalProperties": false,
+                    "title": "reviewerCommand"
                   },
                   {
                     "type": "object",
@@ -7885,6 +7903,9 @@
           "requests": {
             "type": "string"
           },
+          "criteria": {
+            "type": "string"
+          },
           "followUpsIssued": {
             "type": "number"
           },
@@ -7976,6 +7997,7 @@
           "humanChecksGeneration",
           "followUps",
           "requests",
+          "criteria",
           "followUpsIssued",
           "verdict",
           "verdictReason",
@@ -8068,6 +8090,9 @@
           "requests": {
             "type": "string"
           },
+          "criteria": {
+            "type": "string"
+          },
           "followUpsIssued": {
             "type": "number"
           },
@@ -8156,6 +8181,7 @@
           "humanChecksGeneration",
           "followUps",
           "requests",
+          "criteria",
           "followUpsIssued",
           "verdict",
           "verdictReason",
@@ -8511,6 +8537,9 @@
           },
           "staleReviewDays": {
             "type": "number"
+          },
+          "reviewerCommand": {
+            "type": "string"
           }
         },
         "required": [
@@ -8553,7 +8582,8 @@
           "autoPullRequestEnabled",
           "autoPullRequestEnabledAt",
           "sharedCaches",
-          "staleReviewDays"
+          "staleReviewDays",
+          "reviewerCommand"
         ],
         "additionalProperties": false
       },

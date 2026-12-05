@@ -15,7 +15,7 @@ import type { Integration } from "../server/integration.js";
 import { LogBuffer } from "../server/logs.js";
 import { parseDraftReply } from "../server/pr-draft.js";
 import { Readiness } from "../server/readiness.js";
-import { addSecret, addWebhookSecret, redact, redactingStream } from "../server/secrets.js";
+import { addSecret, addWebhookSecret, redact, redactingOutput, redactingStream, redactOutput } from "../server/secrets.js";
 import { startServer } from "./server.js";
 
 async function until<T>(read: () => Promise<T | undefined | false>, what: string): Promise<T> {
@@ -304,6 +304,55 @@ test("a webhook with a query is hidden whole, without its query, and as its bare
   assert.equal(redact("a https://discord.com/api/webhooks/77/query-secret-token-for-the-test?wait=true b"), "a [redacted] b");
   assert.equal(redact("a https://discord.com/api/webhooks/77/query-secret-token-for-the-test b"), "a [redacted] b");
   assert.equal(redact("token query-secret-token-for-the-test"), "token [redacted]");
+});
+
+test("a secret is hidden in each way a JSON writer spells it inside a string", () => {
+  const secret = 'json "quoted" back\\slash/path\nline-é-for-the-test';
+  addSecret(secret);
+  const spellings = [
+    secret,
+    JSON.stringify(secret).slice(1, -1),
+    JSON.stringify(secret).slice(1, -1).replaceAll("/", "\\/"),
+    JSON.stringify(secret).slice(1, -1).replace("é", "\\u00e9"),
+    JSON.stringify(secret).slice(1, -1).replaceAll("/", "\\/").replace("é", "\\u00e9"),
+  ];
+  for (const spelling of spellings) assert.equal(redact(`{"reason":"a ${spelling} b"}`), '{"reason":"a [redacted] b"}', spelling);
+});
+
+/** Every UTF-16 unit of `text` as a JSON \\uXXXX escape, as a writer that escapes everything spells it. */
+const allEscaped = (text: string) => [...text].map(char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+
+test("reviewer output loses a secret however JSON escaped it, Go's <, > and & escapes included", () => {
+  const secret = "go<output>&secret-for-the-test-é";
+  addSecret(secret);
+  const go = "go\\u003coutput\\u003e\\u0026secret-for-the-test-\\u00e9";
+  for (const spelling of [secret, go, allEscaped(secret), JSON.stringify(secret).slice(1, -1)])
+    assert.equal(redactOutput(`{"reason":"token ${spelling} here"}`), '{"reason":"token [redacted] here"}', spelling);
+  assert.equal(redactOutput("a \\u0041 b \\ c"), "a \\u0041 b \\ c", "escapes that spell no secret are left as written");
+  assert.equal(redactOutput(`ends with ${go.slice(0, 30)}`), "ends with [redacted]", "a long start of a secret the output ends on goes too");
+});
+
+test("reviewer output loses a secret that ends in a newline, before anything trims it", () => {
+  const secret = "newline-ended-secret-for-the-test\n";
+  addSecret(secret);
+  assert.equal(redactOutput(`token ${secret}`).trim(), "token [redacted]");
+  assert.equal(redactOutput(`{"token":${JSON.stringify(secret)}}`), '{"token":"[redacted]"}');
+});
+
+test("a reviewer's stream loses a secret split between chunks, mid-escape or past its cap, before the cap applies", () => {
+  const secret = "split<stderr>secret-for-the-test";
+  addSecret(secret);
+  const escaped = secret.replace("<", "\\u003c").replace(">", "\\u003e");
+  const cap = 4000;
+  for (const at of [1, 7, 8, escaped.length - 1]) {
+    const stream = redactingOutput();
+    let kept = "";
+    // The first chunk fills the cap and ends partway through the secret, inside an escape for some cuts; the second
+    // alone would overflow the cap.
+    for (const chunk of [`${"x".repeat(cap)}${escaped.slice(0, at)}`, `${escaped.slice(at)}${"y".repeat(cap - 20)}`]) kept = (kept + stream.write(chunk)).slice(-cap);
+    kept = (kept + stream.end()).slice(-cap);
+    assert.equal(kept, `${"x".repeat(10)}[redacted]${"y".repeat(cap - 20)}`, `cut at ${at}: the secret is one marker, nothing of it kept`);
+  }
 });
 
 test("the reviewer's narration is redacted before Markdown is stripped, so a token with underscores stays hidden", () => {

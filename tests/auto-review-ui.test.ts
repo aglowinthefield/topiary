@@ -59,5 +59,15 @@ test("unattended review is configured per repository, not in global Settings", a
     await dialog.getByRole("button", { name: "Turn off unattended review" }).waitFor();
     assert.match(confirms[0] ?? "", /Turn on unattended review for \/tmp\/second\/app\?/);
     assert.deepEqual(patches, [{ autoReviewEnabled: true }]);
+
+    // A reviewer command replaces the built-in reviewer; it saves trimmed when the field loses focus.
+    const command = dialog.getByRole("textbox", { name: "Reviewer command" });
+    assert.equal(await command.getAttribute("placeholder"), "Built-in Pi reviewer");
+    await command.fill("  shadow --verdict  ");
+    const saved = page.waitForResponse(response => response.request().method() === "PATCH");
+    await command.blur();
+    await saved;
+    assert.deepEqual(patches.at(-1), { reviewerCommand: "shadow --verdict" });
+    await dialog.getByRole("textbox", { name: "Reviewer command" }).and(page.locator('[value="shadow --verdict"]')).waitFor();
   } finally { await browser.close(); await server.close(); }
 });

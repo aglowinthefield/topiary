@@ -99,6 +99,7 @@ export type AutoReviewJob = Pick<
       | "humanChecks"
       | "followUps"
       | "requests"
+      | "criteria"
       | "reviewedTree"
       | "humanChecksTicked"
       | "humanChecksRevision"

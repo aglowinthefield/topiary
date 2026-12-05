@@ -21,8 +21,8 @@ const major = { severity: "major", category: "security", title: "Token in logs",
 
 test("a send-back's findings carry the contract's fields and come back blockers first, in the reviewer's order within a severity", () => {
   const second = { ...minor, title: "No test for null", path: "src/b.test.ts" };
-  assert.deepEqual(sendBack([minor, major, second, blocker]).changes, [blocker, major, minor, second]);
-  assert.equal("line" in sendBack([minor]).changes![0], false, "line is optional and not invented");
+  assert.deepEqual(sendBack([minor, major, second, blocker]).verdict.findings, [blocker, major, minor, second]);
+  assert.equal("line" in sendBack([minor]).verdict.findings[0], false, "line is optional and not invented");
 });
 
 test("a finding with a missing, empty, unknown or malformed field rejects the whole verdict", () => {
