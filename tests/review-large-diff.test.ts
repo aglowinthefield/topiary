@@ -212,6 +212,8 @@ test("comments, Request changes and Approve work on a diff past the display budg
       return { status: response.status, data: await response.json() };
     }
     const board = (await request("/boards", "POST", { repo })).data;
+    // A new board starts with the agent reviewer on. Its review of each attempt holds Approve, and this test plays the person.
+    assert.equal((await request(`/boards/${board.id}/settings`, "PATCH", { autoReviewEnabled: false })).status, 200);
     const card = (await request(`/boards/${board.id}/cards`, "POST", { title: "Generate files", body: "" })).data;
     const base = `/boards/${board.id}/cards/${card.id}`;
     await request(`${base}/status`, "POST", { status: "ready" });
