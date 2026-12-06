@@ -12,6 +12,7 @@ import { Integration } from "../server/integration.js";
 import { agentApproved, approveInOrder } from "../shared/card-state.js";
 import { AutoReview, personaPaths, promptDiff, reviewerPrompt, reviewerVerdict, sinceInstruction } from "../server/auto-review.js";
 import { addSecret } from "../server/secrets.js";
+import { findingsMarkdown } from "../shared/findings.js";
 import { DrainingError, RunLimitError, StaleChecklistError } from "../server/board.js";
 import { AutoPickup } from "../server/auto-pickup.js";
 import { cardHistory } from "../server/card-history.js";
@@ -74,7 +75,7 @@ test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguo
   assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"Looks correct"}')), { verdict: "approve", reason: "Looks correct" });
   assert.throws(() => reviewerVerdict(settle('```json\n{"verdict":"approve","reason":"fine"}\n```')), /^Error: Agent review reply was not a JSON object: it is wrapped in a Markdown code fence$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')),
-    /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason and optional humanChecks, and optional followUps$/);
+    /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason, and optional humanChecks and knownGaps$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"aborted":false', '"aborted":true')), /did not settle.*aborted/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"length"')), /did not settle.*stop reason was "length"/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"agent_settled"', '"message_end"')), /did not settle.*never reported agent_settled/);
@@ -487,8 +488,8 @@ test("reviewer can leave a checklist only a person can do, and malformed lists a
     '"humanChecks":[1]',
     '"humanChecks":["  "]',
   ]) assert.throws(() => reviewerVerdict(settle(`{"verdict":"needs_human","reason":"x",${bad}}`)), /invalid or ambiguous/, bad);
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[{"severity":"minor","category":"bug","title":"t","why":"w","fix":"f","path":"a"}],"humanChecks":["y"]}')), /invalid or ambiguous/,
-    "a send-back goes to the implementer, not a person");
+  assert.deepEqual(reviewerVerdict(settle('{"verdict":"request_changes","reason":"x","changes":[{"severity":"minor","category":"bug","title":"t","why":"w","fix":"f","path":"a"}],"humanChecks":["y"]}')).humanChecks, ["y"],
+    "a request for changes may carry checks, kept if a re-review's request becomes an approval");
   assert.match(reviewerPrompt({ title: "t", body: "b" }, "diff"), /"humanChecks"/);
 });
 
@@ -1023,7 +1024,8 @@ test("an approval recorded before the reviewed work was kept stops Approve all o
   } finally { item.close(); }
 });
 
-const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"severity":"major","category":"testing","title":"Missing test","why":"Missing test.","fix":"Add a regression test"}]}';
+// `fixItem` is dropped on a first review; on a re-review it says the fix list's first item is still unresolved.
+const requestChanges = '{"verdict":"request_changes","reason":"Missing test","changes":[{"path":"README.md","line":1,"severity":"major","category":"testing","title":"Missing test","why":"Missing test.","fix":"Add a regression test","fixItem":1}]}';
 /** A bare `origin` holding local main, which a pull-request board's review fetches. Idempotent. */
 function withOrigin(item: ReturnType<typeof fixture>) {
   const origin = join(item.dir, "origin.git");
@@ -1404,24 +1406,23 @@ test("a binary-file hand-off is reused when only main moved, but a reviewer fail
   } finally { failing.item.close(); }
 });
 
-test("the reviewer can send back any concrete problem on a first review, but only blockers on a re-review", () => {
+test("the reviewer can send back any concrete problem on a first review, but only fix-list items, criteria, regressions and blockers on a re-review", () => {
   const fresh = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it" });
   assert.match(fresh, /make them one change: its why names the kind, and its fix gives the rule every instance must follow/);
   const firstReviewRule = /Use request_changes for a concrete problem in the code/;
   assert.match(fresh, firstReviewRule);
   assert.doesNotMatch(fresh, /re-review/);
   const changes = [{ severity: "blocker" as const, category: "security" as const, title: "Secrets in logs", why: "Every place a secret is written to a log", fix: "Redact it", path: "server/log.ts", line: 4 }];
-  const again = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it", previous: { changes, since: "run `git diff aaa111 bbb222`" } });
-  assert.ok(again.includes(JSON.stringify(changes)), again);
+  const again = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it", fixList: changes, previous: { changes, since: "run `git diff aaa111 bbb222`" } });
+  assert.match(again, /The fix list, numbered:\n1\. Blocker · Security: Secrets in logs \(`server\/log\.ts:4`\)/);
   assert.match(again, /an earlier reviewer's claims, not facts, so verify each one/);
-  assert.match(again, /First check each earlier change against the current work: fixed, partly fixed, not fixed, or not a real problem/);
-  assert.match(again, /Second, review what changed since that attempt: run `git diff aaa111 bbb222`\. If Git cannot find a tree/);
+  assert.match(again, /First check each fix-list item against the current work: done, partly done, not done, or not valid/);
+  assert.match(again, /Then review what changed since the last review: run `git diff aaa111 bbb222`\. If Git cannot find a tree/);
   assert.doesNotMatch(again, firstReviewRule);
-  assert.match(again, /request_changes only for[^.]*unresolved earlier finding[^.]*unmet card requirement[^.]*repository invariant or core safety guarantee/);
-  assert.match(again, /approve\. Record other findings as follow-ups in "reason"/);
-  assert.match(again, /Start your reason with the status of each earlier change/);
+  assert.match(again, /Use request_changes only for an unmet criterion, an unresolved fix-list item, a regression you reproduced, or a blocker/);
+  assert.match(again, /Start your reason with that status for each, in order/);
   assert.match(again, /\n\nDIFF$/, "the diff instructions stay last");
-  assert.match(reviewerPrompt({ title: "t", body: "b" }, "DIFF", { previous: { changes } }), /start from the paths the earlier changes name/, "without the earlier tree");
+  assert.match(reviewerPrompt({ title: "t", body: "b" }, "DIFF", { fixList: changes }), /start from the paths the fix list names/, "without the earlier tree");
 });
 
 /** Sends the fixture's card back once, then reaches Review again as the implementer's next attempt would. */
@@ -1453,8 +1454,8 @@ test("a second review gets the changes the first one sent back, the implementer'
     const { first, prompt, before, after } = await sentBackOnce(item, requestChanges);
     assert.equal(git(first.worktree, "cat-file", "-t", before.reviewedTree), "tree", "the send-back records the tree it reviewed");
     assert.equal(before.reviewedBase, after.reviewedBase);
-    assert.ok(prompt.includes(`starts with its answers to them:\n${JSON.stringify(item.board.getReviewerChanges(first.run.id))}`), prompt);
-    assert.match(prompt, /fixed, partly fixed, not fixed, or not a real problem/);
+    assert.ok(prompt.includes(`The fix list, numbered:\n${findingsMarkdown(item.board.getReviewerChanges(first.run.id))}`), prompt);
+    assert.match(prompt, /done, partly done, not done, or not valid/);
     assert.match(prompt, /implementer's report for this run[^\n]*\n1\. Added regression\.test\.txt/);
     assert.ok(prompt.includes(`git diff ${before.reviewedTree} ${after.reviewedTree}`), prompt);
     assert.equal(git(first.worktree, "diff", "--name-only", before.reviewedTree, after.reviewedTree), "regression.test.txt", "the diff covers the untracked fix");
@@ -1543,7 +1544,7 @@ test("on a pull-request board the diff of what changed since is measured from or
 });
 
 test("the reviewer prompt reaches Pi whole on stdin, past Windows' command-line limit, with all ten earlier findings", async () => {
-  const changes = Array.from({ length: 10 }, (_, index) => ({ severity: "major", category: "bug", title: `Problem ${index}`, why: "Wrong.", fix: `${"x".repeat(1900)} END${index}`, path: `file${index}.ts` }));
+  const changes = Array.from({ length: 10 }, (_, index) => ({ severity: "major", category: "bug", title: `Problem ${index}`, why: "Wrong.", fix: `${"x".repeat(1900)} END${index}`, path: `file${index}.ts`, fixItem: index + 1 }));
   const item = fixture();
   try {
     // A long card and report: the reviewer reads the whole body and up to 6,000 characters of the report.
@@ -1552,7 +1553,7 @@ test("the reviewer prompt reaches Pi whole on stdin, past Windows' command-line 
       item.board.updateCard(card.id, { title: card.title, body: "b".repeat(8000), repo: card.repo });
     }, "r".repeat(6000));
     assert.ok(prompt.length > 32_767, `prompt is ${prompt.length} characters`);
-    for (let index = 0; index < 10; index++) assert.match(prompt, new RegExp(`END${index}"`));
+    for (let index = 0; index < 10; index++) assert.match(prompt, new RegExp(`END${index}\n`));
     assert.match(prompt, /\nChanged files \(2\):\nREADME\.md\nregression\.test\.txt$/, "nothing is cut off the end");
   } finally { item.close(); }
 });

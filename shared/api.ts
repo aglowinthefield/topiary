@@ -374,14 +374,11 @@ export const autoReviewJob = z
     /** Goes up only when a re-review is queued, starts or finishes, so a client knows a list was replaced even when its checks read the same. */
     humanChecksGeneration: z.number(),
     /**
-     * The context of the last verdict on this run, which a review that fails, or starts again, leaves alone: its
-     * follow-ups (JSON `{ title, body, key }`, work the card did not ask for), the changes a request_changes verdict asked
-     * for (JSON, sent back or handed off; only `changes` counts as a send-back), and how many follow-up key indexes of the
-     * run have been handed out. Empty for a run no verdict has judged.
+     * The context of the last verdict on this run, which a review that fails, or starts again, leaves alone: the changes
+     * a request_changes verdict asked for (JSON, sent back or handed off; only `changes` counts as a send-back). Empty for
+     * a run no verdict has judged.
      */
-    followUps: z.string(),
     requests: z.string(),
-    followUpsIssued: z.number(),
     /** What the last verdict on this run said, and its reason; empty for a run no verdict has judged, and on older reviews whose record doesn't show which verdict they reached. */
     verdict: z.enum(["", "approve", "request_changes", "needs_human"]),
     verdictReason: z.string(),

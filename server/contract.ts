@@ -427,10 +427,7 @@ export const api = {
     body: cardEdit,
     responses: { 200: card },
   },
-  "GET /api/boards/:board/cards/:card/follow-ups": {
-    query: { runId: z.array(z.string().min(1)).min(1).describe("One of the card's runs. Repeat it to list the follow-ups of several runs, as a reviewer suggestion carried over from an earlier attempt keeps that attempt's key.") },
-    responses: { 200: z.array(card) },
-  },
+
   "GET /api/boards/:board/cards/:card/runs": {
     responses: { 200: z.array(run) },
   },
@@ -617,7 +614,7 @@ export const api = {
     body: statusMove,
     request: statusMove.extend({
       withDependencies: statusMove.shape.withDependencies.describe(
-        "Only true requests moving dependencies when moving to Ready without from or followUp. Other values are ignored.",
+        "Only true requests moving dependencies when moving to Ready without from. Other values are ignored.",
       ),
     }),
     responses: { 200: z.union([card, z.array(card)]) },

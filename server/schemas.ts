@@ -85,16 +85,13 @@ export const chatModel = destructured({ model: modelName("chat").optional(), thi
 
 const cardText = rule("Title and description are required");
 export const cardFields = z.object({ title: z.string(cardText).max(200, cardText).trim().min(1, cardText).meta(nonBlank), body: z.string(cardText).max(16000, cardText), priority: cardPriority.optional() });
-/** A change sent with `from: "triage"` applies only while the card is still in Triage (a follow-up decided in review). */
-const fromTriage = z.literal("triage", rule("from must be triage")).optional();
-const followUpRule = rule("followUp must hold the follow-up's key and the title you saw");
-/** A Start or Drop from a follow-up row: `from` plus the row's key and the title it showed; see Board's Expected. */
-const expected = { from: fromTriage, followUp: z.object({ key: z.string(followUpRule), title: z.string(followUpRule) }, followUpRule).optional() };
+/** A change sent with `from: "triage"` applies only while the card is still in Triage; see Board's Expected. */
+const expected = { from: z.literal("triage", rule("from must be triage")).optional() };
 /** A status move. The expected state is checked before the status, as the hand-written check did. */
 export const statusMove = z.object({ ...expected, status: z.enum(["triage", "ready", "done"], rule("Status must be triage, ready, or done")), withDependencies: z.unknown().optional() });
 const checkedRule = rule("checked must hold the title and body you checked");
 /** An edit to a card. `checked` is the title and body the edit was based on; see Board.updateCard. */
-export const cardEdit = cardFields.extend({ from: fromTriage, checked: z.object({ title: z.string(checkedRule), body: z.string(checkedRule) }, checkedRule).optional() });
+export const cardEdit = cardFields.extend({ ...expected, checked: z.object({ title: z.string(checkedRule), body: z.string(checkedRule) }, checkedRule).optional() });
 const keyRule = rule("Idempotency key must be 1 to 200 characters"), dependsOnRule = rule("dependsOn must be an array of card IDs");
 const uploadsRule = rule("uploads must be an array of upload IDs");
 const idempotencyKeyValue = z.string(keyRule).max(200, keyRule).refine(value => value.trim() !== "", keyRule).meta(nonBlank);
