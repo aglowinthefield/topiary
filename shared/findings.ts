@@ -101,6 +101,24 @@ export function readFindings(json: string | null | undefined): StoredFinding[] {
   );
 }
 
+/**
+ * What the agent reviewer asked for in one review, blockers first: a send-back's changes, or a hand-off's requests
+ * (kept out of `changes`, which counts toward the send-back limit). A review whose details are not a hand-off has none
+ * of its own requests: a failed retry of a review keeps the earlier verdict's there.
+ */
+export function reviewFindings(review: {
+  changes: string;
+  requests?: string;
+  details: string;
+}): StoredFinding[] {
+  return readFindings(
+    review.changes ||
+      (review.details.startsWith("Agent requested changes: ")
+        ? review.requests
+        : ""),
+  );
+}
+
 /** The same findings in the same order, such as a send-back that is exactly the card's fix list. */
 export const sameFindings = (a: StoredFinding[], b: StoredFinding[]) =>
   JSON.stringify(a) === JSON.stringify(b);

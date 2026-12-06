@@ -47,11 +47,12 @@ test("structured tool arguments are redacted before JSON escapes a secret's quot
   assert.match(detail, /redacted/);
 });
 
-test("a reply's provider error is redacted before each caller cuts it", () => {
+test("a reply's provider error is named by its kind, never quoted, in each caller's error", () => {
   const settle = `${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: `${"e".repeat(490)}${token}`, content: [] } })}\n${JSON.stringify({ type: "agent_settled", aborted: false })}\n`;
   for (const parse of [reviewerVerdict, parseDraftReply]) {
     const error = (() => { try { parse(settle); } catch (caught) { return (caught as Error).message; } return ""; })();
-    assertNoPart(error);
+    assert.match(error, /the provider failed: provider error$/);
+    assert.ok(!error.includes("eeee") && !error.includes(token.slice(0, 6)), error);
   }
   // A reply that is not JSON is never quoted in the agent review's error, so no cut can keep part of a secret in it.
   const notJson = `${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: `${"t".repeat(290)}${token}` }] } })}\n${JSON.stringify({ type: "agent_settled", aborted: false })}\n`;

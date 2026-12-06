@@ -11,10 +11,14 @@ const secretName = /TOKEN|SECRET|KEY|PASSWORD|WEBHOOK/;
 const minLength = 12;
 const redacted = "[redacted]";
 
-/** Hides `value` from every later `redact`. A replaced webhook stays hidden too. */
+/**
+ * Hides `value` from every later `redact`. A replaced webhook stays hidden too. So does `value` as it reads inside a JSON
+ * string, where a newline or quote in it is escaped: an agent's stderr or reply often prints the secret that way.
+ */
 export function addSecret(value: string | undefined): void {
   if (!value || value.length < minLength || known.includes(value)) return;
-  known.push(value);
+  const escaped = JSON.stringify(value).slice(1, -1);
+  known.push(...(escaped === value ? [value] : [value, escaped]));
   known.sort((a, b) => b.length - a.length);
 }
 

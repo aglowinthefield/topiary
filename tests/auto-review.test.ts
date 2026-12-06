@@ -77,12 +77,12 @@ test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguo
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')),
     /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason, and optional humanChecks and knownGaps$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"aborted":false', '"aborted":true')), /did not settle.*aborted/);
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"length"')), /did not settle.*stop reason was "length"/);
+  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"length"')), /did not settle.*the reply hit the model's output limit$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"agent_settled"', '"message_end"')), /did not settle.*never reported agent_settled/);
   // A reviewer that used tools sends earlier assistant messages; only the final one is the verdict.
   const toolCall = JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "read" }] } });
   assert.deepEqual(reviewerVerdict(`${toolCall}\n${settle('{"verdict":"approve","reason":"Imports checked"}')}`), { verdict: "approve", reason: "Imports checked" });
-  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"toolUse"')), /did not settle.*stop reason was "toolUse"/);
+  assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"toolUse"')), /did not settle.*the last message called a tool instead of replying$/);
 });
 
 test("on a local board an agent approval is advice: the card waits in Review for Approve, with the verdict and spend recorded", async () => {
@@ -588,15 +588,16 @@ test("reviewer progress reports elapsed time, turns, tool counts and narration w
   for (const event of [
     { type: "turn_start" },
     { type: "tool_execution_start", toolName: "read", args: { path: "SECRET" } },
-    { type: "tool_execution_start", toolName: "bash" },
+    { type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Checking the migration. Now running the tests." }, { type: "toolCall", id: "call-1", name: "bash" }] } },
+    { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash" },
     { type: "tool_execution_start", toolName: "read" },
-    { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Checking the migration. Now running the tests." }] } },
+    { type: "message_start", message: { role: "assistant" } },
   ]) progress.feed(JSON.stringify(event));
   progress.feed("not json");
   assert.equal(progress.tool, "read", "the latest tool, for topiary running");
   const text = progress.text(95_000);
   assert.equal(text, "Reviewer agent working · 1m 35s · turn 1 · read ×2, bash ×1\nNow running the tests.");
-  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: '{"verdict":"approve","reason":"ok"}' }] } }));
+  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: '{"verdict":"approve","reason":"ok"}' }] } }));
   assert.match(progress.text(95_000), /Now running the tests\.$/);
   assert.doesNotMatch(text, /SECRET/);
 });
@@ -1159,7 +1160,7 @@ test("a long handoff keeps every requested change", async () => {
   } finally { item.close(); }
 });
 
-test("reviewer stderr never reaches the public handoff", async () => {
+test("reviewer stderr never reaches the handoff or the stored details", async () => {
   const item = fixture();
   try {
     pullRequestBoard(item);
@@ -1170,7 +1171,7 @@ test("reviewer stderr never reaches the public handoff", async () => {
     const handoff = item.board.autoReviewHandoff(current.run.id) ?? "";
     assert.match(handoff, /stopped before a verdict/);
     assert.doesNotMatch(handoff, /SECRET-MARKER/);
-    assert.match(item.board.getAutoReviewJob(current.run.id)!.details, /SECRET-MARKER/, "raw diagnostics stay local");
+    assert.equal(item.board.getAutoReviewJob(current.run.id)!.details, "Agent review failed (3)", "a fixed diagnostic, without stderr");
   } finally { item.close(); }
 });
 

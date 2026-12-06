@@ -64,6 +64,7 @@ import {
   findingHeading,
   findingPlace,
   readFindings,
+  reviewFindings,
   type StoredFinding,
 } from "../shared/findings.js";
 import {
@@ -2263,22 +2264,6 @@ function HumanChecks({
   );
 }
 
-/**
- * What the agent reviewer asked for: a send-back's changes, or a hand-off's requests (kept out of `changes`, which
- * counts toward the send-back limit). Blockers first.
- */
-function reviewerFindings(job: AutoReviewJob) {
-  return readFindings(job.changes || job.requests);
-}
-
-/** A review's details without the findings JSON an older hand-off appended to its reason; the findings show below it. */
-function reviewDetails(job: AutoReviewJob): string {
-  return job.details.startsWith("Agent requested changes: ") &&
-    reviewerFindings(job).length
-    ? job.details.replace(/ \[\{(?:"path":[\s\S]*|"?[a-z]*)$/, "")
-    : job.details;
-}
-
 /** One finding: its heading and place, why it matters, and the fix. `unlabelled` heads one stored before severities. */
 function FindingItem({
   finding,
@@ -2398,7 +2383,7 @@ function ReviewHistory({
                 <CostBadge usage={job} label="Review cost" />
                 {job.details && (
                   <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {reviewDetails(job)}
+                    {job.details}
                   </p>
                 )}
                 {humanChecks(job).length > 0 && (
@@ -2412,7 +2397,7 @@ function ReviewHistory({
               </div>
             )}
             {job &&
-              reviewerFindings(job).map((finding, index) => (
+              reviewFindings(job).map((finding, index) => (
                 <FindingItem
                   key={index}
                   finding={finding}
