@@ -397,6 +397,8 @@ export const autoReviewJob = z
      * a run no verdict has judged.
      */
     requests: z.string(),
+    /** JSON list of contract criteria the last verdict on this run checked (acceptance criteria, fix-list items, persona invariants); empty when it listed none. */
+    criteria: z.string(),
     /** What the last verdict on this run said, and its reason; empty for a run no verdict has judged, and on older reviews whose record doesn't show which verdict they reached. */
     verdict: z.enum(["", "approve", "request_changes", "needs_human"]),
     verdictReason: z.string(),

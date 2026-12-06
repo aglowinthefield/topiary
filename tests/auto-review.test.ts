@@ -75,7 +75,7 @@ test("strict agent verdict rejects missing settlement, invalid JSON, and ambiguo
   assert.deepEqual(reviewerVerdict(settle('{"verdict":"approve","reason":"Looks correct"}')), { verdict: "approve", reason: "Looks correct" });
   assert.throws(() => reviewerVerdict(settle('```json\n{"verdict":"approve","reason":"fine"}\n```')), /^Error: Agent review reply was not a JSON object: it is wrapped in a Markdown code fence$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine","extra":true}')),
-    /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason, and optional humanChecks and knownGaps$/);
+    /^Error: Agent review verdict is invalid or ambiguous: a verdict of approve has a field missing or one it may not carry; it takes verdict, reason, and optional criteria, humanChecks and knownGaps$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"aborted":false', '"aborted":true')), /did not settle.*aborted/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"stopReason":"stop"', '"stopReason":"length"')), /did not settle.*the reply hit the model's output limit$/);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"fine"}').replace('"agent_settled"', '"message_end"')), /did not settle.*never reported agent_settled/);
@@ -830,7 +830,7 @@ test("with personas, the reviewer still reviews for any bug and checks main's in
   assert.match(bound, /Look for correctness regressions/);
   assert.match(bound, /Read the repository's personas too, as they are on main \(`git show refs\/heads\/main:<path>`\): docs\/personas\/runs\.md/);
   assert.match(bound, /never the rule you judge it by/);
-  assert.match(bound, /cite its id \(for example runs\/I1\)/);
+  assert.match(bound, /cite its id with the rule in a few words in that change's why \(for example "runs\/I1, one run per card at a time"\)/);
   assert.match(bound, /\(a bug, a failing check, a missing test, an unrelated change to drop\)/);
 
   const open = reviewerPrompt({ title: "t", body: "b" }, "DIFF");
@@ -1421,7 +1421,8 @@ test("the reviewer can send back any concrete problem on a first review, but onl
   assert.match(again, /Then review what changed since the last review: run `git diff aaa111 bbb222`\. If Git cannot find a tree/);
   assert.doesNotMatch(again, firstReviewRule);
   assert.match(again, /Use request_changes only for an unmet criterion, an unresolved fix-list item, a regression you reproduced, or a blocker/);
-  assert.match(again, /Start your reason with that status for each, in order/);
+  assert.match(again, /Record each item in "criteria" as "Fix 1", "Fix 2" and so on, in order/);
+  assert.match(again, /\(its id, or a short quote when the card numbers none\), each fix-list item and each persona invariant/);
   assert.match(again, /\n\nDIFF$/, "the diff instructions stay last");
   assert.match(reviewerPrompt({ title: "t", body: "b" }, "DIFF", { fixList: changes }), /start from the paths the fix list names/, "without the earlier tree");
 });

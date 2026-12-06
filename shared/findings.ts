@@ -1,5 +1,6 @@
-// A reviewer finding: the Verdict `findings` item of the UD contract (docs/contract/verdict.schema.json). The server
-// checks reviewer output against it, and the server and the card view both read stored findings through `readFindings`.
+// A reviewer finding and a checked criterion: the Verdict `findings` and `criteria` items of the UD contract
+// (docs/contract/verdict.schema.json). The server checks reviewer output against them, and the server and the card view
+// both read stored ones through `readFindings` and `readCriteria`.
 
 const severities = ["blocker", "major", "minor"] as const;
 const categories = [
@@ -130,6 +131,53 @@ export function findingHeading(finding: StoredFinding): string {
   return finding.severity && finding.category && finding.title
     ? `${capital(finding.severity)} · ${capital(finding.category)}: ${finding.title}`
     : "";
+}
+
+const criterionVerdicts = [
+  "met",
+  "unmet",
+  "needs-run",
+  "after-deploy",
+] as const;
+
+/**
+ * What a review checked and found: the Verdict `criteria` item of the UD contract. Its id is an acceptance criterion
+ * (AC2), a fix-list item (Fix 3) or a persona invariant (runs/I1).
+ */
+export type CriterionCheck = {
+  id: string;
+  verdict: (typeof criterionVerdicts)[number];
+  evidence: string;
+};
+
+/** `value` as a contract criterion, or null when the schema rejects it: only after-deploy may leave evidence empty. */
+export function parseCriterion(value: unknown): CriterionCheck | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { id, verdict, evidence, ...rest } = value as Record<string, unknown>;
+  if (
+    Object.keys(rest).length ||
+    !text(id) ||
+    !criterionVerdicts.includes(verdict as CriterionCheck["verdict"]) ||
+    typeof evidence !== "string" ||
+    (verdict !== "after-deploy" && !evidence)
+  )
+    return null;
+  return { id, verdict: verdict as CriterionCheck["verdict"], evidence };
+}
+
+/** Stored criteria (JSON) in the reviewer's order. Anything that is not a list of contract criteria reads as none. */
+export function readCriteria(
+  json: string | null | undefined,
+): CriterionCheck[] {
+  let list: unknown;
+  try {
+    list = JSON.parse(json || "[]");
+  } catch {
+    return [];
+  }
+  return Array.isArray(list)
+    ? list.flatMap((value) => parseCriterion(value) ?? [])
+    : [];
 }
 
 /** The file and line a finding points at, as `path:line`. */

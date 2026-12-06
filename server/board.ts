@@ -14,7 +14,7 @@ import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
 import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
-import { bySeverity, findingsMarkdown, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
+import { bySeverity, findingsMarkdown, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
@@ -138,7 +138,7 @@ export type Approval = { cardId: string; runId: string; candidate: string; prepa
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
  * TaskState reports), the work it saw, and the changes a request_changes verdict asked for.
  */
-export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; requests?: Finding[] };
+export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; requests?: Finding[]; criteria?: CriterionCheck[] };
 /** Findings in one list once each: a re-review often repeats a gap an earlier one recorded. */
 const findingKey = (finding: StoredFinding) => JSON.stringify([finding.title ?? "", finding.path, finding.line ?? 0, finding.why]);
 /** Stored JSON with every string in it redacted, decoded first because JSON escapes a secret's newlines; "" and unreadable text stay as they are. */
@@ -1275,7 +1275,7 @@ export class Board {
   /** A card's agent reviews for the UI, newest first, with their findings redacted as `getReviewerChanges` reads them. */
   listAutoReviewJobs(cardId: string): AutoReviewJob[] {
     return (this.db.prepare("SELECT * FROM auto_review_jobs WHERE cardId=? ORDER BY startedAt DESC").all(cardId) as AutoReviewJob[])
-      .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests) }));
+      .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests), criteria: redactedJson(job.criteria) }));
   }
   beginAutoReview(cardId: string, runId: string): void {
     this.db.exec("BEGIN IMMEDIATE");
@@ -1295,10 +1295,10 @@ export class Board {
    */
   finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: Finding[], handoff = "",
     { humanChecks, verdict, reviewedWork = "", work = "", approvedTree = "", noVerdict = false }: { humanChecks?: string[]; verdict?: VerdictContext; reviewedWork?: string; work?: string; approvedTree?: string; noVerdict?: boolean } = {}): void {
-    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, requests=?" : "";
+    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, requests=?, criteria=?" : "";
     this.db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
       .run(state, redact(details).slice(0, 4000), fingerprint, work, now(), changes ? JSON.stringify(redactValue(changes)) : null, redact(handoff), humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, state === "approved" || state === "pull_request" ? approvedTree : "", noVerdict ? 1 : 0,
-        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, JSON.stringify(redactValue(verdict.requests ?? []))] : []), runId);
+        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, JSON.stringify(redactValue(verdict.requests ?? [])), verdict.criteria?.length ? JSON.stringify(redactValue(verdict.criteria)) : ""] : []), runId);
   }
   /**
    * Keeps the reviewer hand-off on `fromRunId` (this run's own, or the card's previous run's) for `runId` at `fingerprint`
@@ -1311,8 +1311,8 @@ export class Board {
         // The same run keeps its row, so its spend and ticked checks stay.
         ? this.db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
         // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
-        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,requests,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
-          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
+        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,requests,criteria,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
+          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
       this.db.exec("COMMIT");

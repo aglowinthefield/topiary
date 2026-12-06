@@ -7836,6 +7836,9 @@
           "requests": {
             "type": "string"
           },
+          "criteria": {
+            "type": "string"
+          },
           "verdict": {
             "type": "string",
             "enum": [
@@ -7923,6 +7926,7 @@
           "humanChecksRevision",
           "humanChecksGeneration",
           "requests",
+          "criteria",
           "verdict",
           "verdictReason",
           "reviewedWork",
@@ -8011,6 +8015,9 @@
           "requests": {
             "type": "string"
           },
+          "criteria": {
+            "type": "string"
+          },
           "verdict": {
             "type": "string",
             "enum": [
@@ -8095,6 +8102,7 @@
           "humanChecksRevision",
           "humanChecksGeneration",
           "requests",
+          "criteria",
           "verdict",
           "verdictReason",
           "reviewedWork",

@@ -1,5 +1,6 @@
 import type { TaskState } from "../shared/api.js";
 import type { Board } from "./board.js";
+import { readCriteria } from "../shared/findings.js";
 
 // A card as unconscious-development's contract TaskState (docs/contract/task-state.schema.json), found by the key UD
 // created it with. docs/contract/README.md says how each field is filled.
@@ -38,7 +39,7 @@ export function taskState(board: Board, repo: string, key: string): TaskState | 
       contract: 1,
       verdict: review.verdict as Verdict["verdict"],
       reason: review.verdictReason,
-      criteria: [],
+      criteria: readCriteria(review.criteria),
       findings: Array.isArray(requests) ? requests.filter(isFinding) : [],
     } : null,
     mergedSha: merged && commit.test(merged) ? merged : null,

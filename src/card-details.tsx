@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { checkBeforeReady, turnIntoPlans } from "./ready-check.js";
 import {
   Check,
+  ChevronRight,
   Copy,
   Maximize2,
   Minimize2,
@@ -21,7 +22,7 @@ import { DiscussionPanel } from "./discussion.js";
 import { CardLinks, Markdown } from "./markdown-view.js";
 import { formatRoute } from "./route.js";
 import { Button } from "./components/ui/button";
-import { Badge } from "./components/ui/badge";
+import { Badge, type Tone } from "./components/ui/badge";
 import { Card as HouseCard } from "./components/ui/card";
 import { Checkbox } from "./components/ui/checkbox";
 import { Input, Select, Textarea } from "./components/ui/input";
@@ -61,10 +62,11 @@ import type {
   ReviewFingerprint,
 } from "../shared/api.js";
 import {
-  findingHeading,
   findingPlace,
+  readCriteria,
   readFindings,
   reviewFindings,
+  type CriterionCheck,
   type StoredFinding,
 } from "../shared/findings.js";
 import {
@@ -2264,29 +2266,50 @@ function HumanChecks({
   );
 }
 
-/** One finding: its heading and place, why it matters, and the fix. `unlabelled` heads one stored before severities. */
+const severityTone: Record<NonNullable<StoredFinding["severity"]>, Tone> = {
+  blocker: "danger",
+  major: "warning",
+  minor: "neutral",
+};
+const capital = (word: string) => word[0].toUpperCase() + word.slice(1);
+
+/**
+ * One finding: its severity and kind, its title and place, why it matters, and the fix, each on its own line so a list
+ * of them scans by title. `unlabelled` heads one stored before severities.
+ */
 function FindingItem({
   finding,
   unlabelled,
   testId,
-  className = "",
 }: {
   finding: StoredFinding;
   unlabelled: string;
   testId: string;
-  className?: string;
 }) {
   return (
-    <div
-      data-testid={testId}
-      className={`${className} whitespace-pre-wrap break-words text-muted-foreground`}
-    >
-      <span className="font-medium text-foreground/80">
-        {findingHeading(finding) || unlabelled}
-        {finding.path && ` on ${findingPlace(finding)}`}
-      </span>
-      <p>{finding.why}</p>
-      {finding.fix && <p>Fix: {finding.fix}</p>}
+    <div data-testid={testId} className="min-w-0 break-words leading-6">
+      {finding.severity && (
+        <Badge tone={severityTone[finding.severity]}>
+          {capital(finding.severity)}
+          {finding.category && ` · ${capital(finding.category)}`}
+        </Badge>
+      )}
+      <div className="font-medium text-foreground">
+        {finding.title || unlabelled}
+      </div>
+      {finding.path && (
+        <div className="font-mono text-xs text-muted-foreground wrap-anywhere">
+          {findingPlace(finding)}
+        </div>
+      )}
+      <p className="mt-1 whitespace-pre-wrap text-foreground/85">
+        {finding.why}
+      </p>
+      {finding.fix && (
+        <p className="mt-1 whitespace-pre-wrap text-foreground/85">
+          <span className="small-print text-ink-muted">Fix</span> {finding.fix}
+        </p>
+      )}
     </div>
   );
 }
@@ -2332,7 +2355,113 @@ function ScopeFindings({
   );
 }
 
-/** Each attempt's agent review and the changes a person requested, newest attempt first. */
+/** Prefixes the server puts before a review's reason; the outcome badge says the same thing. */
+const outcomePrefix =
+  /^(?:Sent back to the implementer|Agent requested (?:changes|human review)(?:, but the rerun could not start)?): /;
+
+/**
+ * What a review came to, in a few words, and the rest of its details to read. A hand-off says why it came to you
+ * instead of only "needs you".
+ */
+function reviewOutcome(job: AutoReviewJob): {
+  label: string;
+  tone: Tone;
+  moving: boolean;
+  reason: string;
+} {
+  const reason = job.details.replace(outcomePrefix, "");
+  const is = (label: string, tone: Tone, moving = false) => ({
+    label,
+    tone,
+    moving,
+    reason,
+  });
+  if (job.state === "running") return is("Checking", "info", true);
+  if (job.state === "merged") return is("Approved · merged locally", "success");
+  if (job.state === "pull_request")
+    return is("Approved · pull request opened", "success");
+  if (job.state === "approved")
+    return is("Approved · waiting for your Approve", "success");
+  if (job.requeued)
+    return is("Interrupted by a restart · queued again", "warning", true);
+  if (readFindings(job.changes).length)
+    return is("Sent back to the implementer", "info");
+  if (job.details.startsWith("Agent requested changes, but the rerun"))
+    return is("Asked for changes · the rerun could not start", "attention");
+  if (job.details.startsWith("Agent requested changes: "))
+    return is(
+      job.handoff?.includes("automatic conflict repair")
+        ? "Asked for changes · conflict repairs come to you"
+        : "Asked for changes · out of reruns, so it's yours",
+      "attention",
+    );
+  if (job.noVerdict) return is("Stopped without a verdict", "danger");
+  return is("Needs you", "attention");
+}
+
+const criterionWords: Record<CriterionCheck["verdict"], [string, Tone]> = {
+  met: ["met", "success"],
+  unmet: ["not met", "danger"],
+  "needs-run": ["needs a person", "attention"],
+  "after-deploy": ["after deploy", "neutral"],
+};
+
+/** One checked criterion per row, ids in one column so the evidence lines up. */
+function CriteriaRows({ criteria }: { criteria: CriterionCheck[] }) {
+  return (
+    <ul className="grid grid-cols-[max-content_1fr] gap-x-3">
+      {criteria.map((item, index) => {
+        const [word, tone] = criterionWords[item.verdict];
+        return (
+          <li
+            key={index}
+            data-testid="review-criterion"
+            className="col-span-2 grid grid-cols-subgrid items-baseline border-b border-border py-1 leading-6 last:border-b-0"
+          >
+            <Badge tone={tone}>
+              {item.id} · {word}
+            </Badge>
+            <span className="min-w-0 break-words text-foreground/85">
+              {item.evidence}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * What a review checked. What was not met shows; what was met folds behind its count, since a long run of "met" rows
+ * hides the one that matters.
+ */
+function CheckedCriteria({ json }: { json?: string }) {
+  const criteria = readCriteria(json);
+  if (!criteria.length) return null;
+  const met = criteria.filter((item) => item.verdict === "met");
+  const open = criteria.filter((item) => item.verdict !== "met");
+  return (
+    <section aria-label="Checked" className="mt-3">
+      <div className="small-print text-ink-muted">
+        Checked · {met.length} of {criteria.length} met
+      </div>
+      {open.length > 0 && <CriteriaRows criteria={open} />}
+      {met.length > 0 && (
+        <details>
+          <summary className="small-print cursor-pointer py-1 text-ink-muted">
+            {open.length ? `The ${met.length} met` : "Show them"}
+          </summary>
+          <CriteriaRows criteria={met} />
+        </details>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Each attempt's agent review and the changes a person requested, newest attempt first. Only the newest is open:
+ * older attempts are the history behind it, one line each until opened.
+ */
 function ReviewHistory({
   entries,
   onTick,
@@ -2352,76 +2481,91 @@ function ReviewHistory({
       <p className="mt-4 text-sm text-muted-foreground">No reviews yet.</p>
     );
   return (
-    <ol className="mt-4 space-y-4 text-xs">
-      {entries.map(({ attempt, job, requested }) => (
-        <li key={attempt}>
-          <HouseCard>
-            <div className="font-semibold">Attempt {attempt}</div>
-            {job && (
-              <div className="mt-2">
-                <strong>
-                  Agent review:{" "}
-                  {job.state === "running"
-                    ? "checking"
-                    : job.state === "merged"
-                      ? "merged locally"
-                      : job.state === "pull_request"
-                        ? "approved; pull request opened"
-                        : job.state === "approved"
-                          ? "approved; waiting for your Approve"
-                          : job.requeued
-                            ? "interrupted by a restart, queued again"
-                            : readFindings(job.changes).length
-                              ? "sent back to the implementer"
-                              : "needs you"}
-                </strong>{" "}
-                <AgentBadge
-                  phase="Review"
-                  agent={job.agent}
-                  pending={job.state === "running"}
-                />{" "}
-                <CostBadge usage={job} label="Review cost" />
-                {job.details && (
-                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {job.details}
+    <ol aria-label="Reviews" className="mt-4 space-y-4 text-sm">
+      {entries.map(({ attempt, job, requested }, index) => {
+        const outcome = job && reviewOutcome(job);
+        const findings = job ? reviewFindings(job) : [];
+        return (
+          <li key={attempt}>
+            <HouseCard>
+              <details open={index === 0} className="group">
+                <summary className="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-semibold">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="mr-1 inline size-3.5 align-[-2px] text-ink-muted transition-transform group-open:rotate-90"
+                    />
+                    Attempt {attempt}
+                  </span>
+                  {outcome && (
+                    <Badge tone={outcome.tone} hollow={outcome.moving}>
+                      {outcome.label}
+                    </Badge>
+                  )}
+                  {/* Topiary's own merge check, and reviews from before agents were recorded, name no agent and cost nothing. */}
+                  <span className="ml-auto flex flex-wrap gap-2">
+                    {job && (job.agent || job.state === "running") && (
+                      <AgentBadge
+                        phase="Review"
+                        agent={job.agent}
+                        pending={job.state === "running"}
+                      />
+                    )}
+                    {job && (job.cost ?? 0) > 0 && (
+                      <CostBadge usage={job} label="Review cost" />
+                    )}
+                  </span>
+                </summary>
+                {outcome?.reason && (
+                  <p className="mt-2 leading-6 whitespace-pre-wrap text-foreground">
+                    {outcome.reason}
                   </p>
                 )}
-                {humanChecks(job).length > 0 && (
-                  <div className="mt-2">
+                {job && <CheckedCriteria json={job.criteria} />}
+                {job && humanChecks(job).length > 0 && (
+                  <div className="mt-3">
                     <HumanChecks
                       job={job}
                       onToggle={job.runId === tickRunId ? onTick : undefined}
                     />
                   </div>
                 )}
-              </div>
-            )}
-            {job &&
-              reviewFindings(job).map((finding, index) => (
-                <FindingItem
-                  key={index}
-                  finding={finding}
-                  unlabelled="Requested change"
-                  testId="reviewer-finding"
-                  className="mt-2"
-                />
-              ))}
-            {requested.map((comment) => (
-              <p
-                key={comment.id}
-                className="mt-2 whitespace-pre-wrap text-muted-foreground"
-              >
-                <span className="font-medium text-foreground/80">
-                  {comment.path
-                    ? `Requested change on ${comment.path}:${comment.fileLine ?? comment.line}:`
-                    : "Requested change:"}
-                </span>{" "}
-                {comment.body}
-              </p>
-            ))}
-          </HouseCard>
-        </li>
-      ))}
+                {findings.length > 0 && (
+                  <section aria-label="Requested changes" className="mt-3">
+                    <div className="small-print text-ink-muted">
+                      Requested changes · {findings.length}
+                    </div>
+                    <ol className="divide-y divide-border">
+                      {findings.map((finding, findingIndex) => (
+                        <li key={findingIndex} className="py-2">
+                          <FindingItem
+                            finding={finding}
+                            unlabelled="Requested change"
+                            testId="reviewer-finding"
+                          />
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                )}
+                {requested.map((comment) => (
+                  <p
+                    key={comment.id}
+                    className="mt-2 whitespace-pre-wrap text-muted-foreground"
+                  >
+                    <span className="font-medium text-foreground/80">
+                      {comment.path
+                        ? `Requested change on ${comment.path}:${comment.fileLine ?? comment.line}:`
+                        : "Requested change:"}
+                    </span>{" "}
+                    {comment.body}
+                  </p>
+                ))}
+              </details>
+            </HouseCard>
+          </li>
+        );
+      })}
     </ol>
   );
 }
