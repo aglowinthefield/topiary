@@ -41,7 +41,7 @@ import { acquireLock } from "./lock.js";
 import { parseDiff } from "../src/diff-lines.js";
 import { parseModelList, piModelArgs, validateAgentModels } from "../shared/agent-models.js";
 import { LogBuffer } from "./logs.js";
-import { Updates, installScript, promoteStagedUi } from "./updates.js";
+import { Updates, installScript, promoteStagedUi, updateChannel } from "./updates.js";
 import { PushNotifications } from "./push.js";
 import { Telemetry, doctorCheck, errorType, runOutcome } from "./telemetry.js";
 import { machineChecks, sharedRun } from "./doctor.js";
@@ -186,7 +186,7 @@ board.onRun((event, run) => {
   if (outcome) telemetry.count(outcome);
 });
 integration.onDelivered = kind => telemetry.count(kind === "merge" ? "topiary.merges" : "topiary.pull_requests.opened");
-const updates = process.send ? null : new Updates(process.cwd(), installScript(process.cwd()), () => startDrain(() => shutdown("SIGTERM")));
+const updates = process.send ? null : new Updates(process.cwd(), updateChannel(process.env.TOPIARY_UPDATE_CHANNEL), installScript(process.cwd()), () => startDrain(() => shutdown("SIGTERM")));
 let updateTimer: NodeJS.Timeout | undefined;
 // Browser notifications through Web Push, for browsers that turned them on in Settings. See server/push.ts.
 const push = new PushNotifications(board, board.sqlite, dataDir);

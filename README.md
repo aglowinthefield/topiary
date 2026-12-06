@@ -10,9 +10,12 @@ You need Node 24.10, Git, and [Pi](https://docs.pi.dev/latest/quickstart) 1.0.4 
 
 ```sh
 git clone https://github.com/aglowinthefield/topiary.git && cd topiary
-npm install
-npm link       # puts the topiary command on your PATH
+node scripts/latest-release.mjs checkout && npm install && npm link
 ```
+
+This installs the latest published release, and a service keeps installing new releases. `latest-release.mjs checkout` moves `main` to that release, and `npm link` puts the `topiary` command on your `PATH`. If there is no release to move to, it stops there and installs nothing.
+
+To run every commit on `main` instead, run `npm install && npm link` in the clone without the `latest-release` step. For a service, also set `TOPIARY_UPDATE_CHANNEL=main` in `~/.config/topiary/topiary.env` (see [update channels](docs/upgrading.md#a-service-updates-itself)).
 
 Then start one server. Both of these use port 4317 and the same data directory:
 

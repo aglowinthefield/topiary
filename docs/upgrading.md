@@ -1,6 +1,6 @@
 # Upgrading
 
-Topiary runs from a Git checkout, so upgrading means moving that checkout forward on `main`, rebuilding the UI, and restarting the server. A service does this for you when you click **Update and restart**. Each release is a `v*` tag on `main`, and [CHANGELOG.md](../CHANGELOG.md) lists what each one changed.
+Topiary runs from a Git checkout, so upgrading means moving that checkout forward on `main`, rebuilding the UI, and restarting the server. A service does this for you when you click **Update and restart**. Each release is a published GitHub release of a `v*` tag on `main`, and [CHANGELOG.md](../CHANGELOG.md) lists what each one changed.
 
 ## Before you upgrade
 
@@ -26,9 +26,16 @@ Then start the server again (`topiary service start` for a service) and upgrade.
 
 ## A service updates itself
 
-`topiary service install` checks for updates every 2 minutes by running `scripts/update.sh`, which only fetches `origin/main`. `npm start` on its own has no file watcher and never checks.
+`topiary service install` checks for updates every 2 minutes by running `scripts/update.sh`, which only fetches. `npm start` on its own has no file watcher and never checks.
 
-When the fetch brings new commits, a notice in the bottom-left corner says how many and opens their subjects as a changelog. **Update and restart** runs `scripts/update.sh install`: it fast-forwards `main`, runs `npm install`, and builds the UI into `dist-next`.
+The server installs from one of two update channels, set with `TOPIARY_UPDATE_CHANNEL` in `~/.config/topiary/topiary.env`:
+
+- `release`, the default, follows the latest published GitHub release of `origin`, as GitHub's API reports it, and installs the commit that release's tag points at on `origin`. GitHub never reports a draft or a pre-release as the latest. Tags without a published release, and tags only your checkout has, play no part. The check asks `api.github.com` without a token; a check that finds nothing new doesn't count toward GitHub's limit of 60 requests an hour.
+- `main` fetches `origin/main` and follows every commit on it, for running Topiary ahead of its releases.
+
+**Settings > Updates** shows the channel. After changing it, run `topiary service restart`. Switching from `main` to `release` never moves a checkout back: it waits until a release newer than the checkout comes out.
+
+When a new release is out, a notice in the bottom-left corner names it and opens the notes published with it. They stay up until the server serves the release's build, through restarts too, so an install that fails can be retried. On the `main` channel the notice says how many commits are new and opens their subjects instead. **Update and restart** runs `scripts/update.sh install` with the commit to install: it fast-forwards `main` to it, runs `npm install`, and builds the UI into `dist-next`.
 
 The server then refuses new runs, chat messages, Approve, Publish and pull request drafts, pauses pickup, waits for agent reviews, chat replies and pull request work in progress to finish, and exits. Card runs keep going, and the restarted server picks them up. Until then it keeps serving the UI that matches its own API. The service manager restarts it, and the new server moves `dist-next` over `dist`.
 
@@ -41,7 +48,7 @@ To run Topiary under your own service manager instead, have it restart the serve
 Use these steps to update a checkout without the service, to roll back, and to move an Alice install across.
 
 1. [Stop every server](#stop-every-server), so none serves files you're about to replace.
-2. Move the checkout: `git pull --ff-only origin main` to update, or `git checkout <tag or commit>` for an older version.
+2. Move the checkout: `node scripts/latest-release.mjs checkout` to update to the latest release (it refuses while the checkout has uncommitted changes), `git pull --ff-only origin main` to update on the `main` channel, or `git checkout <tag or commit>` for an older version.
 3. Run `npm install`.
 4. If the server serves the built UI (a service, Windows, or `TOPIARY_SERVE_UI=1 npm start`), delete `dist-next` if it exists, then run `npx vite build`. A server moves a leftover `dist-next` over `dist` when it starts, which would bring back another version's UI, and `npm install` doesn't rebuild `dist`.
 5. Start the server again: `topiary service start`, `npm start`, `npm run dev`, or your Task Scheduler task.

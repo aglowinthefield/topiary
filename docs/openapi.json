@@ -90,6 +90,13 @@
                         {
                           "type": "object",
                           "properties": {
+                            "channel": {
+                              "type": "string",
+                              "enum": [
+                                "release",
+                                "main"
+                              ]
+                            },
                             "commits": {
                               "type": "array",
                               "items": {
@@ -108,6 +115,29 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "release": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "tag": {
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "tag",
+                                    "notes"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
                             "installing": {
                               "type": "boolean"
@@ -129,7 +159,9 @@
                             }
                           },
                           "required": [
+                            "channel",
                             "commits",
+                            "release",
                             "installing",
                             "error",
                             "restart",
@@ -359,6 +391,13 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "main"
+                      ]
+                    },
                     "commits": {
                       "type": "array",
                       "items": {
@@ -377,6 +416,29 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "release": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string"
+                            },
+                            "notes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "notes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "installing": {
                       "type": "boolean"
@@ -398,7 +460,9 @@
                     }
                   },
                   "required": [
+                    "channel",
                     "commits",
+                    "release",
                     "installing",
                     "error",
                     "restart",
