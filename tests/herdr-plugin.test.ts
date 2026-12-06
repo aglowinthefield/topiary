@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const toggleScript = fileURLToPath(new URL("../herdr/toggle.mjs", import.meta.url));
+const paneScript = fileURLToPath(new URL("../herdr/pane.mjs", import.meta.url));
 
 // A stand-in for the herdr CLI: each session (socket) numbers its panes from w1:p2, as real sessions do, and closes
 // only its own plugin panes. With FAKE_HERDR_HOLD set, \`plugin pane open\` reports itself in that directory and waits
@@ -41,7 +42,7 @@ if (args.startsWith("plugin pane open")) {
 } else process.exit(2);
 `;
 
-test("the Herdr toggle closes only the view its own session opened, though sessions share a state directory", { skip: process.platform === "win32" && "the plugin runs on Linux and macOS" }, () => {
+test("the Herdr toggle closes only the view its own session opened, though sessions share a state directory", { skip: process.platform === "win32" && "the fake herdr is a script, which Windows cannot run as HERDR_BIN_PATH" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-herdr-")), fake = join(dir, "herdr"), states = join(dir, "state");
   writeFileSync(fake, fakeHerdr);
   chmodSync(fake, 0o755);
@@ -73,7 +74,7 @@ test("the Herdr toggle closes only the view its own session opened, though sessi
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("two toggles at once take turns: the second closes the view the first opened", { skip: process.platform === "win32" && "the plugin runs on Linux and macOS" }, async () => {
+test("two toggles at once take turns: the second closes the view the first opened", { skip: process.platform === "win32" && "the fake herdr is a script, which Windows cannot run as HERDR_BIN_PATH" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-herdr-")), fake = join(dir, "herdr"), hold = join(dir, "hold");
   writeFileSync(fake, fakeHerdr);
   chmodSync(fake, 0o755);
@@ -101,5 +102,32 @@ test("two toggles at once take turns: the second closes the view the first opene
     const panes = JSON.parse(readFileSync(join(dir, encodeURIComponent(socket) + ".json"), "utf8")).panes;
     assert.deepEqual(panes, [], "and the second toggle closed it");
     assert.deepEqual(readdirSync(join(dir, "state")), [], "no saved ID or lock is left behind");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the Herdr pane runs topiary from PATH, the npm shim on Windows too, and stays open on a failure until Enter", () => {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-herdr-")), bin = join(dir, "bin"), empty = join(dir, "empty");
+  mkdirSync(bin);
+  mkdirSync(empty);
+  // As npm link installs it: a .cmd shim on Windows, an executable elsewhere.
+  if (process.platform === "win32") writeFileSync(join(bin, "topiary.cmd"), "@echo ran %*\r\n@exit /b %FAKE_EXIT%\r\n");
+  else {
+    writeFileSync(join(bin, "topiary"), "#!/bin/sh\necho \"ran $*\"\nexit $FAKE_EXIT\n");
+    chmodSync(join(bin, "topiary"), 0o755);
+  }
+  // Windows spells it Path, and a second PATH key would leave the child's lookup ambiguous.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
+  const pane = (path: string, exit: number) => {
+    const child = spawnSync(process.execPath, [paneScript], { env: { ...env, PATH: path, FAKE_EXIT: String(exit) }, input: "\n", encoding: "utf8" });
+    return { status: child.status, stdout: child.stdout.replaceAll("\r\n", "\n") }; // cmd.exe's echo ends lines in CRLF
+  };
+  try {
+    const ran = pane(bin, 0);
+    assert.deepEqual([ran.status, ran.stdout.trim()], [0, "ran running --watch"], "a clean exit closes the pane at once");
+    const failed = pane(bin, 3);
+    assert.deepEqual([failed.status, failed.stdout.trim()], [1, "ran running --watch\nPress Enter to close."]);
+    const missing = pane(empty, 0);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stdout, /topiary is not on PATH\. Run npm link[^\n]*\nPress Enter to close\./);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

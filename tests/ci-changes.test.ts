@@ -55,8 +55,8 @@ test("every server module that spawns processes selects macOS and Windows, and s
   }
 });
 
-test("the process-tree and fresh-base tests select Windows", () => {
-  for (const file of ["tests/kill-tree-callers.test.ts", "tests/fresh-base.test.ts"]) {
+test("the process-tree, fresh-base and Herdr plugin tests, and the plugin, select Windows", () => {
+  for (const file of ["tests/kill-tree-callers.test.ts", "tests/fresh-base.test.ts", "tests/herdr-plugin.test.ts", "herdr/pane.mjs"]) {
     assert.deepEqual(plan([file]), { test: true, os: [linux, windows] }, file);
   }
 });
