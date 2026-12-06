@@ -150,36 +150,49 @@ export function pullRequestBody(body: string, card: Pick<Card, "id" | "idempoten
 }
 
 /**
- * An open pull request's `body` with Topiary's Known gaps section brought up to date with the card's, or null when there
- * is nothing to change or Topiary can't tell which text is its own. Its section is the one directly above the card's
- * footer, the "---" rule and "Opened by Topiary for card `ID`" line outside fenced code: it is replaced there, or added
- * there when missing. Text anywhere else, marker pairs and fenced examples of them included, stays as people wrote it,
- * and a body without the card's footer is left alone.
+ * What `withKnownGaps` found: the body with Topiary's section brought up to date, the section already current, or a
+ * body where Topiary can't tell which text is its own, with why.
  */
-export function withKnownGaps(body: string, card: Pick<Card, "id" | "knownGaps">): string | null {
+export type KnownGapsEdit = { body: string } | { current: true } | { refused: string };
+
+/**
+ * An open pull request's `body` with Topiary's Known gaps section brought up to date with the card's. Its section sits
+ * directly above the card's footer, the "---" rule and "Opened by Topiary for card `ID`" line outside fenced code, and is
+ * only ever the generated one: its markers with "## Known gaps" right after the opening one. It is replaced there, or
+ * added there when the body has no generated section anywhere. Anything else is refused and changes nothing: no
+ * footer, other text between markers above the footer, or a generated section somewhere else. Text outside the
+ * section, fenced examples of it included, stays as people wrote it.
+ */
+export function withKnownGaps(body: string, card: Pick<Card, "id" | "knownGaps">): KnownGapsEdit {
   const section = githubMarkdown(knownGapsSection(card));
-  if (!section) return null;
+  if (!section) return { current: true };
   const lines = body.split("\n"), roles = fenceRoles(lines), prose = (index: number) => roles[index] === null;
   const opened = `Opened by Topiary for card \`${card.id}\``;
   let at = lines.length - 1;
   while (at >= 0 && !(prose(at) && lines[at].startsWith(opened))) at--;
   const rule = at - 2;
-  if (rule < 0 || lines[at - 1].trim() || lines[rule].trim() !== "---" || !prose(rule)) return null;
+  if (rule < 0 || lines[at - 1].trim() || lines[rule].trim() !== "---" || !prose(rule)) return { refused: "it has no Topiary footer for this card" };
+  const marker = (index: number, text: string) => prose(index) && lines[index].trim() === text;
+  // Where a generated section starts: the opening marker with the heading Topiary writes right after it.
+  const generated = lines.flatMap((_, index) => marker(index, gapsStart) && lines[index + 1]?.trim() === "## Known gaps" ? [index] : []);
   let end = rule - 1;
   while (end >= 0 && !lines[end].trim()) end--;
-  const marker = (index: number, text: string) => prose(index) && lines[index].trim() === text;
   let next: string[];
   if (end >= 0 && marker(end, gapsEnd)) {
     let start = end - 1;
     while (start >= 0 && !marker(start, gapsStart)) {
-      if (marker(start, gapsEnd)) return null;
+      if (marker(start, gapsEnd)) return { refused: "the marked text above its footer is not one section" };
       start--;
     }
-    if (start < 0) return null;
+    if (start < 0 || !generated.includes(start)) return { refused: "the marked text above its footer is not Topiary's Known gaps section" };
+    if (generated.length > 1) return { refused: "it has more than one Known gaps section" };
     next = [...lines.slice(0, start), section, ...lines.slice(end + 1)];
-  } else next = [...lines.slice(0, end + 1), "", section, "", ...lines.slice(rule)];
+  } else {
+    if (generated.length) return { refused: "its Known gaps section is not directly above its footer" };
+    next = [...lines.slice(0, end + 1), "", section, "", ...lines.slice(rule)];
+  }
   const text = next.join("\n");
-  return text === body ? null : text;
+  return text === body ? { current: true } : { body: text };
 }
 
 /** The drafter has no tools, so it gets the start of the patch and a per-file summary. */

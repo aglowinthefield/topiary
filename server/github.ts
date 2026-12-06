@@ -698,14 +698,15 @@ export function syncKnownGaps(github: GitHub, board: Board, cardId: string, repo
       : pr.state !== "OPEN" ? "it is not open"
         : owner?.repo.toLowerCase() !== repo.toLowerCase() || owner.number !== number ? `GitHub returned ${pr.url || "no URL"} for it`
           : pr.headRefName !== `topiary/${cardId}` || pr.isCrossRepository ? `it is from ${pr.headRefName || "another branch"}, not this card's branch` : "";
-    if (refusal) {
-      const key = `${cardId} ${repo}#${number} ${refusal}`;
-      if (!refusedKnownGaps.has(key)) console.error(`Did not update the known gaps on ${repo}#${number} for card ${cardId}: ${refusal}`);
+    const edit = refusal ? { refused: refusal } : withKnownGaps(pr.body, card);
+    // Refused, the gaps stay due, so the next sync publishes them once the body is Topiary's to edit again.
+    if ("refused" in edit) {
+      const key = `${cardId} ${repo}#${number} ${edit.refused}`;
+      if (!refusedKnownGaps.has(key)) console.error(`Did not update the known gaps on ${repo}#${number} for card ${cardId}: ${edit.refused}`);
       refusedKnownGaps.add(key);
       return;
     }
-    const body = withKnownGaps(pr.body, card);
-    if (body !== null) await github.editPullRequestBody(repo, number, body);
+    if ("body" in edit) await github.editPullRequestBody(repo, number, edit.body);
     board.clearKnownGapsPending(cardId, pending);
   }).catch(error => console.error(`Could not update the known gaps on ${repo}#${number}: ${error instanceof Error ? error.message : String(error)} (retrying)`));
   knownGapsQueues.set(cardId, next);

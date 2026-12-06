@@ -207,10 +207,23 @@ const flat = (text: string) => text.toLowerCase().replace(/[\s*_`>]+/g, " ").tri
 /** A line's own text: without its list marker, checkbox, or criterion id such as "AC2:". */
 const itemText = (line: string) => flat(line.replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ xX]\]\s*)?(?:(?:\*\*|__)?AC-?\s?\d+(?:\*\*|__)?\s*[:.)-]?)?\s*/i, ""));
 
-/** The lines of `text` that are prose: never fenced code or an indented code block, which hold examples. */
+const listItem = /^\s*(?:[-*+]|\d+[.)])\s/;
+
+/**
+ * The lines of `text` that are prose, as Markdown blocks place them. Examples are left out: fenced code at any
+ * indentation, a blockquote and anything in it, and an indented code block. An indented line inside a list, such as
+ * a nested item or its continuation, is prose.
+ */
 function proseLines(text: string): string[] {
-  const lines = text.split("\n"), roles = fenceRoles(lines);
-  return lines.filter((line, index) => roles[index] === null && !/^(?: {4}|\t)/.test(line));
+  const lines = text.split("\n"), roles = fenceRoles(lines.map(line => line.trimStart()));
+  let inList = false;
+  return lines.filter((line, index) => {
+    if (!line.trim() || roles[index] !== null) return false;
+    if (/^\s{0,3}>/.test(line)) { inList = false; return false; }
+    if (listItem.test(line)) { inList = true; return true; }
+    if (!/^(?: {4}|\t)/.test(line)) { inList = false; return true; }
+    return inList;
+  });
 }
 
 /** The criterion ids `text` defines: a prose line that starts with one, such as "- AC2: …" or "**AC3** …". */

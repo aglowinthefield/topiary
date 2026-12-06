@@ -97,6 +97,16 @@ test("a re-review keeps a change that names a criterion by id or by quote, a who
   assert.equal(namesCriterion("## Acceptance criteria\n- AC10: x", "AC1"), false, "AC1 is not AC10");
   assert.equal(namesCriterion("Make the button blue.\n\n## Non-goals\n- dark mode", "Make the button blue"), true, "without criteria the stated goal counts");
   assert.equal(namesCriterion("Make the button blue.\n\n## Non-goals\n- dark mode support", "dark mode support"), false);
+  // Markdown blocks decide: a nested item is a criterion, a quoted or fenced example inside a blockquote is not.
+  const blocks = "## Acceptance criteria\n- AC1: returns 404\n    - AC2: a deleted card returns 410\n\n> Example:\n> ```md\n> - AC8: a lookup retries forever on a miss\n> ```\n> a lookup loads twice on a miss";
+  const cited = reviewerVerdict(settle({ verdict: "request_changes", reason: "x", changes: [
+    finding("Deleted card is 404", { criterion: "AC2" }),
+    finding("Returns 404 for gone", { criterion: "a deleted card returns 410" }),
+    finding("Retries", { criterion: "AC8" }),
+    finding("Loops", { criterion: "a lookup retries forever on a miss" }),
+    finding("Loads twice", { criterion: "a lookup loads twice on a miss" }),
+  ] }), { body: blocks, fixList: 0 });
+  assert.deepEqual([titles(cited.changes), titles(cited.knownGaps)], [["Deleted card is 404", "Returns 404 for gone"], ["Retries", "Loops", "Loads twice"]]);
 });
 
 test("a change that cites a Non-goal is a known gap on any review, so it never joins the fix list or sends a card back", () => {
@@ -114,6 +124,14 @@ test("a change that cites a Non-goal is a known gap on any review, so it never j
     const verdict = reviewerVerdict(settle({ verdict: "request_changes", reason: "x", changes: [finding("Retries", { criterion: "AC9", severity: "blocker" })] }), { body: nested, fixList });
     assert.deepEqual([verdict.verdict, titles(verdict.knownGaps)], ["approve", ["Retries"]], `fixList ${fixList}`);
   }
+  // A nested Non-goal item is a Non-goal too, cited either way, so the first review's fix list leaves it out.
+  const nestedItem = "Do it.\n\n## Acceptance criteria\n- AC1: returns 404\n\n## Non-goals\n- Faults:\n    - a Redis partition while Postgres is up";
+  const viaNested = reviewerVerdict(settle({ verdict: "request_changes", reason: "x", changes: [
+    finding("Partition", { nonGoal: "a Redis partition while Postgres is up" }),
+    finding("Partition again", { criterion: "a Redis partition while Postgres is up" }),
+    finding("Not 404", { criterion: "AC1" }),
+  ] }), { body: nestedItem, fixList: null });
+  assert.deepEqual([titles(viaNested.changes), titles(viaNested.knownGaps)], [["Not 404"], ["Partition", "Partition again"]]);
   const unknown = firstReview({ verdict: "request_changes", reason: "x", changes: [finding("Other", { nonGoal: "Something the card never said" })] });
   assert.deepEqual(titles(unknown.changes), ["Other"], "a citation that quotes no Non-goal changes nothing");
 });
@@ -148,31 +166,44 @@ test("the pull request body lists the card's known gaps, and an update replaces 
   assert.equal(pullRequestBody("What changed.", { id: "card", idempotencyKey: null }, { output: "" }), "What changed.\n\n---\n\nOpened by Topiary for card `card`.", "no gaps, no section");
   const card = (list: object[]) => ({ id: "card", knownGaps: JSON.stringify(list) });
   const more = card([finding("Bind limit"), finding("Expiry race")]);
-  const updated = withKnownGaps(`${opened}\n\nEdited by a person.`, more)!;
+  /** The edited body, failing when withKnownGaps finds it current or refuses it. */
+  const edited = (text: string, gaps: ReturnType<typeof card>) => {
+    const edit = withKnownGaps(text, gaps);
+    assert.ok("body" in edit, JSON.stringify(edit));
+    return edit.body;
+  };
+  const updated = edited(`${opened}\n\nEdited by a person.`, more);
   assert.match(updated, /2\. Minor · Bug: Expiry race/);
   assert.equal(updated.match(/## Known gaps/g)?.length, 1);
   assert.match(updated, /^What changed\.\n\n<!-- topiary-known-gaps -->[\s\S]*Opened by Topiary for card `card`\.\n\nEdited by a person\.$/, "the rest of the body is kept");
-  assert.equal(withKnownGaps(updated, more), null, "an unchanged section is not edited");
-  assert.match(withKnownGaps("Hand-written.\n\n---\n\nOpened by Topiary for card `card`.", more)!, /^Hand-written\.\n\n<!-- topiary-known-gaps -->[\s\S]*<!-- \/topiary-known-gaps -->\n\n---\n\nOpened by Topiary/, "added above the footer");
+  assert.deepEqual(withKnownGaps(updated, more), { current: true }, "an unchanged section is not edited");
+  assert.match(edited("Hand-written.\n\n---\n\nOpened by Topiary for card `card`.", more), /^Hand-written\.\n\n<!-- topiary-known-gaps -->[\s\S]*<!-- \/topiary-known-gaps -->\n\n---\n\nOpened by Topiary/, "added above the footer");
 
   // A fenced example of the markers above the section is left alone.
   const example = "How the section looks:\n\n```md\n<!-- topiary-known-gaps -->\n## Known gaps\nexample\n<!-- /topiary-known-gaps -->\n```";
-  const withExample = withKnownGaps(updated.replace("What changed.", `What changed.\n\n${example}`), card([finding("Expiry race")]))!;
+  const withExample = edited(updated.replace("What changed.", `What changed.\n\n${example}`), card([finding("Expiry race")]));
   assert.ok(withExample.includes(example));
   assert.doesNotMatch(withExample, /Bind limit/, "the generated section is the one replaced");
   // A marker pair a person wrote after the footer is theirs, text inside it included.
   const appended = `${updated}\n\n<!-- topiary-known-gaps -->\nA person's notes on the gaps.\n<!-- /topiary-known-gaps -->`;
-  const afterFooter = withKnownGaps(appended, card([finding("Expiry race")]))!;
+  const afterFooter = edited(appended, card([finding("Expiry race")]));
   assert.ok(afterFooter.endsWith("<!-- topiary-known-gaps -->\nA person's notes on the gaps.\n<!-- /topiary-known-gaps -->"));
   assert.doesNotMatch(afterFooter, /Bind limit/);
   // Inline triple backticks open no fence, so the section after them is still found and replaced, not duplicated.
-  const inline = withKnownGaps(updated.replace("What changed.", "What changed.\n```npm test``` passes."), card([finding("Expiry race")]))!;
+  const inline = edited(updated.replace("What changed.", "What changed.\n```npm test``` passes."), card([finding("Expiry race")]));
   assert.equal(inline.match(/<!-- topiary-known-gaps -->/g)?.length, 1);
   assert.doesNotMatch(inline, /Bind limit/);
   // Without this card's footer Topiary can't tell its own text, so it changes nothing.
-  assert.equal(withKnownGaps("A person rewrote the whole body.", more), null);
-  assert.equal(withKnownGaps(opened.replace("`card`", "`other`"), more), null, "another card's footer");
-  assert.equal(withKnownGaps(`\`\`\`\n${opened}\n\`\`\``, more), null, "a footer inside fenced code");
+  assert.ok("refused" in withKnownGaps("A person rewrote the whole body.", more));
+  assert.ok("refused" in withKnownGaps(opened.replace("`card`", "`other`"), more), "another card's footer");
+  assert.ok("refused" in withKnownGaps(`\`\`\`\n${opened}\n\`\`\``, more), "a footer inside fenced code");
+  // A person's notes between markers above the footer are not Topiary's section, so they are refused, not replaced.
+  const notes = "What changed.\n\n<!-- topiary-known-gaps -->\nA person's notes.\n<!-- /topiary-known-gaps -->\n\n---\n\nOpened by Topiary for card `card`.";
+  assert.ok("refused" in withKnownGaps(notes, more), "notes between markers");
+  // A generated section that is not directly above the footer, or a second one, is ambiguous.
+  assert.ok("refused" in withKnownGaps(updated.replace("\n\n---\n\nOpened", "\n\nA person's line.\n\n---\n\nOpened"), more), "section moved up");
+  const section = opened.slice(opened.indexOf("<!-- topiary-known-gaps -->"), opened.indexOf("<!-- /topiary-known-gaps -->") + 28);
+  assert.ok("refused" in withKnownGaps(`${section}\n\n${opened}`, more), "two generated sections");
 });
 
 /** A reviewer that records its prompt and answers `verdict`. */
@@ -253,6 +284,17 @@ test("after both send-backs, a third request hands off, an attempt a person star
     await f.sync.syncBoard(f.repoBoard.id);
     assert.match(f.prs()[0].body, /Minor · Bug: Bind limit/);
     assert.equal(f.prs()[0].body.match(/## Known gaps/g)?.length, 1);
+    assert.equal(f.board.knownGapsPending(card.id), 0);
+    // A person removes the footer: nothing is edited and the gaps stay due, then restoring it publishes them.
+    const full = f.prs()[0].body, footer = full.slice(full.lastIndexOf("\n\n---\n\nOpened by Topiary"));
+    f.setPrs([{ ...f.prs()[0], body: full.replace(footer, "") }]);
+    f.board.recordReviewScope(card.id, { knownGaps: [finding("Cold start") as Finding] });
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.doesNotMatch(f.prs()[0].body, /Cold start/);
+    assert.ok(f.board.knownGapsPending(card.id) > 0, "still due while the footer is gone");
+    f.setPrs([{ ...f.prs()[0], body: `${f.prs()[0].body}${footer}` }]);
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.match(f.prs()[0].body, /Minor · Bug: Cold start/);
     assert.equal(f.board.knownGapsPending(card.id), 0);
   } finally { f.cleanup(); }
 });
