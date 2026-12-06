@@ -6,7 +6,7 @@ import { Worker } from "../server/worker.js";
 import { Integration } from "../server/integration.js";
 import { PullRequestFeed } from "../server/pull-request-feed.js";
 import { StaleMergeError, detectMergeMethod, mergeMethodOf, mergePullRequest } from "../server/github.js";
-import { fixture, type Fixture, git, commitArgs, mainEdits, reviewedCard, approve, waitFor } from "./github-pr-fixture.js";
+import { fixture, type Fixture, git, commitArgs, mainEdits, reviewedCard, approve, waitFor, waitForRun } from "./github-pr-fixture.js";
 
 // A board's merge method: read from main's config on GitHub unless the operator chose one, used by the Pull requests
 // page's merge button and automatic merging. A PR Topiary queued is taken out with the queue's own command before any
@@ -196,8 +196,9 @@ async function queuedWithNewAttempt(f: Fixture, { queue = true } = {}) {
   const morePi = join(f.dir, "pi-more");
   writeFileSync(morePi, `#!/bin/sh\necho more >> feature.txt\nprintf '%s\\n' '{"type":"agent_settled","aborted":false}'\n`);
   chmodSync(morePi, 0o755);
-  new Worker(f.board, f.data, morePi).start(f.board.getCard(card.id)!);
-  await waitFor(() => f.board.listRuns(card.id)[0].attempt === 2 && f.board.listRuns(card.id)[0].status === "review");
+  const run = new Worker(f.board, f.data, morePi).start(f.board.getCard(card.id)!);
+  await waitForRun(f.board, run.id);
+  assert.deepEqual([run.attempt, f.board.getRun(run.id)?.status], [2, "review"], f.board.getRun(run.id)?.error ?? "");
   return { card, pushed };
 }
 
@@ -267,11 +268,13 @@ test("dequeue: a fork push waits for an upstream queue comment, then takes the P
   try {
     const { card, pushed } = await queuedWithNewAttempt(f, { queue: false });
     const post = f.github.comment.bind(f.github), seen: { body: string; branch: string }[] = [];
-    let release!: () => void;
+    // Each wait is on the event itself, not a deadline: on a Windows runner the Git and gh calls before each event take seconds.
+    let release!: () => void, posting!: () => void, locking!: () => void;
     const slow = new Promise<void>(resolve => { release = resolve; });
+    const posted = new Promise<void>(resolve => { posting = resolve; }), locked = new Promise<void>(resolve => { locking = resolve; });
     f.github.comment = async (repo, number, body) => {
       seen.push({ body, branch: git(f.origin, "rev-parse", `topiary/${card.id}`) });
-      if (body === "@mergifyio queue") await slow;
+      if (body === "@mergifyio queue") { posting(); await slow; }
       return post(repo, number, body);
     };
     const target = f.board.addRepo(f.upstream), repo = "upstream/widgets", url = `https://github.com/${repo}/pull/20`;
@@ -280,10 +283,14 @@ test("dequeue: a fork push waits for an upstream queue comment, then takes the P
     const original = f.prs()[0];
     f.setPrs([original, { ...original, repo, number: 20, url, headRepo: "acme/widgets" }]);
     const queued = mergePullRequest(f.board, f.github, f.board.getBoard(target.id)!, 20, { url, method: "mergify", head: pushed });
-    await waitFor(() => seen.length === 1);
+    await Promise.race([posted, queued]);
+    assert.equal(seen.length, 1, "the queue comment is being posted");
+    const lock = f.github.exclusive.bind(f.github);
+    f.github.exclusive = (repo, branch, work) => { if (branch === `topiary/${card.id}`) locking(); return lock(repo, branch, work); };
     const integration = new Integration(f.board, f.data), fresh = f.board.getCard(card.id)!;
     const pushing = integration.openPullRequest(fresh, integration.review(fresh).fingerprint, f.github);
-    await waitFor(() => /Waiting for Topiary's earlier queue comments and pushes on topiary\//.test(integration.pushProgress(card.id)?.step ?? ""));
+    await Promise.race([locked, pushing]);
+    assert.match(integration.pushProgress(card.id)?.step ?? "", /Waiting for Topiary's earlier queue comments and pushes on topiary\//);
     assert.equal(git(f.origin, "rev-parse", `topiary/${card.id}`), pushed, "the push waits for the queue comment");
     release();
     await Promise.all([queued, pushing]);
