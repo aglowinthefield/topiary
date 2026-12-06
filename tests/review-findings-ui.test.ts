@@ -86,15 +86,15 @@ test("a hand-off shows its requested changes from the stored requests, blockers 
     ] },
     // An older hand-off from before findings had a severity, its details as the server returns them once the
     // review-details-without-findings migration has dropped the JSON it appended.
-    { details: "Agent requested changes: Old reason", requests: [{ path: "src/c.ts", comment: "Old hand-off comment" }] },
+    { details: "Agent requested changes: Old reason", requests: [{ path: "src/c.ts", comment: "Old hand-off comment" }], verdict: "request_changes" },
   ]);
   assert.deepEqual(failed.findings, []);
   assert.deepEqual(latest.findings.map(lines => lines.slice(0, 3).join(" ")), ["BLOCKER · BUG Problem 2 src/2.ts", "MAJOR · BUG Problem 0 src/0.ts", "MAJOR · BUG Problem 1 src/1.ts"]);
   assert.deepEqual(latest.findings.map(lines => lines[3]), [long(2), long(0), long(1)], "every finding shows whole");
-  assert.match(latest.text, /^Attempt 2\nASKED FOR CHANGES · OUT OF RERUNS, SO IT'S YOURS\nMany problems\nCHECKED · 1 OF 3 MET\nFIX 1 · NOT MET\nThe contract test is still missing.\nAC2 · NEEDS A PERSON\nNeeds a phone.\nTHE 1 MET\nREQUESTED CHANGES · 3\n/,
+  assert.match(latest.text, /^Attempt 2\nCHANGES REQUESTED · OUT OF RERUNS, SO IT'S YOURS\nMany problems\nCHECKED · 1 OF 3 MET\nFIX 1 · NOT MET\nThe contract test is still missing.\nAC2 · NEEDS A PERSON\nNeeds a phone.\nTHE 1 MET\nREQUESTED CHANGES · 3\n/,
     "a hand-off says why it is yours, its reason reads alone, and only what was not met shows");
   assert.deepEqual(latest.criteria.map(text => text.replace(/\s+/g, " ")), ["FIX 1 · NOT MET The contract test is still missing.", "AC2 · NEEDS A PERSON Needs a phone.", ""], "the met one is folded");
   assert.deepEqual(old.findings, [["Requested change", "src/c.ts", "Old hand-off comment"]]);
-  assert.match(old.text, /^Attempt 1\nASKED FOR CHANGES · OUT OF RERUNS, SO IT'S YOURS\nOld reason\n/);
+  assert.match(old.text, /^Attempt 1\nCHANGES REQUESTED · OUT OF RERUNS, SO IT'S YOURS\nOld reason\n/);
   assert.doesNotMatch(old.text, /\[\{/, "no raw JSON");
 });

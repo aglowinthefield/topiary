@@ -20,6 +20,8 @@ final class DecodingTests: XCTestCase {
             ("accept_findings", .accept_findings, "Accept findings"),
             ("agent_approved", .agent_approved, "Agent approved"),
             ("needs_you", .needs_you, "Needs you"),
+            ("changes_requested", .changes_requested, "Changes requested"),
+            ("review_stopped", .review_stopped, "Review stopped"),
             ("some_future_action", .unknown, nil),
         ]
         let decoded = try cards(expected.map(\.0))

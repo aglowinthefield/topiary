@@ -6,6 +6,7 @@ import type { AutoReviewJob } from "../shared/api.js";
 import type { CardStatus, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
 import type { CiFeedbackSource, IntegrationMode } from "./board.js";
 import { redact } from "./secrets.js";
+import { handoffAction } from "../shared/card-state.js";
 
 /** See "Stage derivation". Review sub-stages after `review.rerun_queued` refine "no wait" and leave the wire values alone. */
 export type Stage =
@@ -26,7 +27,7 @@ export type Facts = {
   /** The latest run, the one with the highest attempt. */
   run?: Pick<Run, "id" | "status" | "finishedAt" | "changedFiles">;
   /** The agent review of the latest run. */
-  job?: Pick<AutoReviewJob, "state" | "changes" | "handoff" | "requeued" | "retry">;
+  job?: Pick<AutoReviewJob, "state" | "changes" | "handoff" | "requeued" | "retry"> & Partial<Pick<AutoReviewJob, "verdict" | "noVerdict">>;
   /** The card's `approvals` row: in progress (`merged=0`) or merged. */
   approval: "pending" | "merged" | null;
   externalIntegration: boolean;
@@ -55,7 +56,7 @@ type FactsRow = {
   status: CardStatus; autoRetryAt: string | null; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null;
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
-  jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null;
+  jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
   approval: number | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; untilSlot: number | null;
 };
 
@@ -64,7 +65,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
   const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl,
       b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt,
       r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles,
-      j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry,
+      j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry, j.verdict, j.noVerdict,
       (SELECT merged FROM approvals WHERE cardId=c.id) AS approval,
       EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id) AS externalIntegration,
       EXISTS (SELECT 1 FROM merge_failures WHERE cardId=c.id) AS mergeFailure,
@@ -83,7 +84,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     pr: { state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl },
     board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt },
     run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles },
-    job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry! },
+    job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments,
@@ -170,10 +171,10 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
   if (facts.status !== "review" || wait || run?.status !== "review" || run.changedFiles === null) return null;
   if (approvalPending(facts) || facts.mergeFailure) return null;
   if (run.changedFiles === 0) return "accept_findings";
-  if (pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return "needs_you";
+  if (job && pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return handoffAction(job);
   if (pr.state === "CLOSED" || pr.checks === "failing") return null;
   if (job?.state === "approved") return "agent_approved";
-  if (job?.state === "needs_human") return "needs_you";
+  if (job?.state === "needs_human") return handoffAction(job);
   return "pr_ready";
 }
 

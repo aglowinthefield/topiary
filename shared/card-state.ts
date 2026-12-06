@@ -65,7 +65,26 @@ export const reviewActionLabels: Record<ReviewAction, string> = {
   accept_findings: "Accept findings",
   agent_approved: "Agent approved",
   needs_you: "Needs you",
+  changes_requested: "Changes requested",
+  review_stopped: "Review stopped",
 };
+
+/**
+ * What the agent reviewer's hand-off asks of you, from its job: the review stopped before a verdict, its last verdict
+ * asked for changes, or anything else. The card's `reviewAction` and its Reviews tab both read it.
+ */
+export const handoffAction = (job: {
+  verdict?: string;
+  noVerdict?: number;
+}): Extract<
+  ReviewAction,
+  "needs_you" | "changes_requested" | "review_stopped"
+> =>
+  job.noVerdict
+    ? "review_stopped"
+    : job.verdict === "request_changes"
+      ? "changes_requested"
+      : "needs_you";
 export const reviewWaitLabels: Record<ReviewWait, string> = {
   agent_review: "Agent reviewing",
   ci_fix: "CI fix queued",

@@ -42,6 +42,7 @@ import {
   PRIORITY_MAX,
   PRIORITY_MIN,
   parsePriorityInput,
+  handoffAction,
   needsYourReview,
   reviewActionLabels,
   type AutoReviewJob,
@@ -613,8 +614,9 @@ export function CardDetails({
               </Badge>
             )}
             {card &&
-              (card.reviewAction === "agent_approved" ||
-                card.reviewAction === "needs_you") &&
+              card.reviewAction &&
+              card.reviewAction !== "pr_ready" &&
+              card.reviewAction !== "accept_findings" &&
               needsYourReview(card) && (
                 <Badge tone="success" data-testid="review-action-chip">
                   {reviewActionLabels[card.reviewAction]}
@@ -2386,17 +2388,17 @@ function reviewOutcome(job: AutoReviewJob): {
     return is("Interrupted by a restart · queued again", "warning", true);
   if (readFindings(job.changes).length)
     return is("Sent back to the implementer", "info");
-  if (job.details.startsWith("Agent requested changes, but the rerun"))
-    return is("Asked for changes · the rerun could not start", "attention");
-  if (job.details.startsWith("Agent requested changes: "))
-    return is(
-      job.handoff?.includes("automatic conflict repair")
-        ? "Asked for changes · conflict repairs come to you"
-        : "Asked for changes · out of reruns, so it's yours",
-      "attention",
-    );
-  if (job.noVerdict) return is("Stopped without a verdict", "danger");
-  return is("Needs you", "attention");
+  // The same words as the card's tile and `topiary running`, with why it came to you.
+  const action = handoffAction(job),
+    label = reviewActionLabels[action];
+  if (action === "review_stopped") return is(label, "danger");
+  if (action === "needs_you") return is(label, "attention");
+  const why = job.details.startsWith("Agent requested changes, but the rerun")
+    ? "the rerun could not start"
+    : job.handoff?.includes("automatic conflict repair")
+      ? "conflict repairs come to you"
+      : "out of reruns, so it's yours";
+  return is(`${label} · ${why}`, "attention");
 }
 
 const criterionWords: Record<CriterionCheck["verdict"], [string, Tone]> = {
