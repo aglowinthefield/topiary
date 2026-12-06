@@ -634,12 +634,6 @@ const routes = routeTable([
     const { repoBoard, item } = cardOf(params), input = await body();
     send(res, 200, board.updateCard(item.id, { ...cardInput(input), repo: repoBoard.repo, from: input.from, checked: input.checked }));
   }),
-  route("GET", "/api/boards/:board/cards/:card/follow-ups", {}, ({ res, params, query }) => {
-    // One runId per run whose follow-ups are shown: a reviewer suggestion carried over from an earlier attempt keeps its key.
-    const { repoBoard, item } = cardOf(params), runIds = [...new Set(query.getAll("runId"))], runs = new Set(board.listRuns(item.id).map(run => run.id));
-    if (!runIds.length || runIds.some(runId => !runs.has(runId))) throw new Error("runId must name one of this card's runs");
-    send(res, 200, runIds.flatMap(runId => board.listFollowUps(repoBoard.repo, runId)));
-  }),
   route("GET", "/api/boards/:board/cards/:card/runs", {}, ({ res, params }) => send(res, 200, board.listRunsWithKinds(cardOf(params).item.id))),
   route("GET", "/api/boards/:board/cards/:card/auto-review", {}, async ({ res, params }) => {
     const { item } = cardOf(params), again = (await integration.reviewAgainJob(item))?.runId;
@@ -791,14 +785,14 @@ const routes = routeTable([
   }),
   // Both optional: skipping the reason, or sending no body at all, still closes the card.
   route("POST", "/api/boards/:board/cards/:card/close", {}, async ({ res, params, body }) => {
-    const { item } = cardOf(params), { reason, note, from, followUp } = await body();
-    send(res, 200, board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from, followUp }));
+    const { item } = cardOf(params), { reason, note, from } = await body();
+    send(res, 200, board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from }));
   }),
   route("POST", "/api/boards/:board/cards/:card/status", {}, async ({ res, params, body }) => {
-    const { item } = cardOf(params), { status, withDependencies, from, followUp } = await body();
+    const { item } = cardOf(params), { status, withDependencies, from } = await body();
     // Drag-to-Ready also brings the Triage cards this one waits on; the reply lists every card that moved, this one first.
-    if (withDependencies === true && status === "ready" && !from && !followUp) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
-    send(res, 200, board.setStatus(item.id, status, undefined, { from, followUp }));
+    if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
+    send(res, 200, board.setStatus(item.id, status, undefined, { from }));
   }),
   route("POST", "/api/boards/:board/cards/:card/stop", {}, ({ res, params }) => {
     const run = board.listRuns(cardOf(params).item.id)[0];

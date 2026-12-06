@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AutoReviewJob, Board, Card, RepoBoard, Run } from "./board.js";
 import { githubRepo, parsePullRequestUrl } from "./github-url.js";
 import { githubMarkdown } from "./github-markdown.js";
+import { withKnownGaps } from "./pr-draft.js";
 import { adviseOnFirstLine } from "./failure-summary.js";
 import { conflictRepairRefusal, loopGuards } from "./repo-limits.js";
 import { redact } from "./secrets.js";
@@ -593,6 +594,15 @@ ${checkFragment}`;
   async editComment(repo: string, commentId: string, body: string): Promise<void> {
     await this.gh(["api", "-X", "PATCH", `repos/${repo}/issues/comments/${commentId}`, "-f", `body=${commentBody(body)}`]);
   }
+  /** A PR as GitHub has it now: its body, and what says whose it is. */
+  async pullRequestForEdit(repo: string, number: number): Promise<{ body: string; state: string; url: string; headRefName: string; isCrossRepository?: boolean }> {
+    const pr = JSON.parse(await this.gh(["pr", "view", String(number), "--repo", repo, "--json", "body,state,url,headRefName,isCrossRepository"])) as { body?: string; state?: string; url?: string; headRefName?: string; isCrossRepository?: boolean };
+    return { body: pr.body ?? "", state: pr.state ?? "", url: pr.url ?? "", headRefName: pr.headRefName ?? "", isCrossRepository: pr.isCrossRepository };
+  }
+  /** Replaces a PR's body, redacted. */
+  async editPullRequestBody(repo: string, number: number, body: string): Promise<void> {
+    await this.gh(["pr", "edit", String(number), "--repo", repo, "--body", redact(body)]);
+  }
   /** Opens a PR ready for review and returns its URL. The title and body are redacted. `gh` errors (title rules, permissions) are thrown verbatim. */
   async create(repo: string, branch: string, title: string, body: string): Promise<string> {
     const output = await this.gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main", "--title", redact(title), "--body", redact(body)]);
@@ -663,6 +673,45 @@ async function appendStatus(github: GitHub, store: StatusCommentStore, cardId: s
   }
   const created = await github.createComment(repo, number, statusBody(cardId, [entry], summary));
   store.setPrStatusComment(cardId, `${key}${created}`);
+}
+/** Per card, so a push and a sync never refresh one pull request body at once and the older write never lands last. */
+const knownGapsQueues = new Map<string, Promise<void>>();
+/** Refusals already logged, so a pull request that stays refused is not reported on every sync. */
+const refusedKnownGaps = new Set<string>();
+
+/**
+ * Brings the Known gaps section of card `cardId`'s open pull request `repo#number` up to date when a review recorded gaps
+ * it may not list yet, whether or not anything was pushed. Refreshes for one card run one at a time, each reading the
+ * card's gaps when its turn comes and clearing only the version it published, so a later addition stays due.
+ *
+ * The live pull request must be the card's own before anything changes: open, in `repo` under `number`, from the card's
+ * `topiary/<card>` branch in that repository. Otherwise (the board's remote changed, say, so the number names another
+ * pull request) nothing is edited and the gaps stay due. A failure is logged and leaves them due, so the next GitHub sync
+ * retries it; it never blocks delivery (delivery/I4). Only Topiary's own section changes; see `withKnownGaps`.
+ */
+export function syncKnownGaps(github: GitHub, board: Board, cardId: string, repo: string, number: number): Promise<void> {
+  const next = (knownGapsQueues.get(cardId) ?? Promise.resolve()).then(async () => {
+    const pending = board.knownGapsPending(cardId), card = board.getCard(cardId);
+    if (!pending || !card) return;
+    const pr = await github.pullRequestForEdit(repo, number), owner = parsePullRequestUrl(pr.url);
+    const refusal = card.prOverrideUrl ? "the card is linked to another pull request"
+      : pr.state !== "OPEN" ? "it is not open"
+        : owner?.repo.toLowerCase() !== repo.toLowerCase() || owner.number !== number ? `GitHub returned ${pr.url || "no URL"} for it`
+          : pr.headRefName !== `topiary/${cardId}` || pr.isCrossRepository ? `it is from ${pr.headRefName || "another branch"}, not this card's branch` : "";
+    const edit = refusal ? { refused: refusal } : withKnownGaps(pr.body, card);
+    // Refused, the gaps stay due, so the next sync publishes them once the body is Topiary's to edit again.
+    if ("refused" in edit) {
+      const key = `${cardId} ${repo}#${number} ${edit.refused}`;
+      if (!refusedKnownGaps.has(key)) console.error(`Did not update the known gaps on ${repo}#${number} for card ${cardId}: ${edit.refused}`);
+      refusedKnownGaps.add(key);
+      return;
+    }
+    if ("body" in edit) await github.editPullRequestBody(repo, number, edit.body);
+    board.clearKnownGapsPending(cardId, pending);
+  }).catch(error => console.error(`Could not update the known gaps on ${repo}#${number}: ${error instanceof Error ? error.message : String(error)} (retrying)`));
+  knownGapsQueues.set(cardId, next);
+  void next.then(() => { if (knownGapsQueues.get(cardId) === next) knownGapsQueues.delete(cardId); });
+  return next;
 }
 /** Like `commentOnPullRequest`, but a failure to post is thrown, for comments that must not be lost. */
 export function postPullRequestComment(github: GitHub, repo: string, number: number, body: string): Promise<void> {
@@ -980,6 +1029,7 @@ export class GitHubSync {
         try { await postPullRequestComment(this.github, repo, pending.prNumber, pending.handoff); this.board.setHandoffPending(pending.runId, false); }
         catch (error) { console.error(`Could not post the reviewer's findings on ${repo}#${pending.prNumber}: ${error instanceof Error ? error.message : String(error)} (retrying)`); }
       }
+      for (const due of this.board.listKnownGapsPending(repoBoard.repo)) await syncKnownGaps(this.github, this.board, due.cardId, repo, due.prNumber);
       await this.settleCards(repoBoard, repo);
       // After the fast-forward, not from `onMerged`: a card checked against main must see the main the merge produced.
       if (await fastForwardMain(repoBoard.repo)) {

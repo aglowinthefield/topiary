@@ -5110,69 +5110,6 @@
         }
       }
     },
-    "/api/boards/{board}/cards/{card}/follow-ups": {
-      "get": {
-        "parameters": [
-          {
-            "name": "board",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[\\w-]+$"
-            }
-          },
-          {
-            "name": "card",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[\\w-]+$"
-            }
-          },
-          {
-            "name": "runId",
-            "in": "query",
-            "required": true,
-            "description": "One of the card's runs. Repeat it to list the follow-ups of several runs, as a reviewer suggestion carried over from an earlier attempt keeps that attempt's key.",
-            "schema": {
-              "minItems": 1,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Card"
-                  }
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/boards/{board}/cards/{card}/runs": {
       "get": {
         "parameters": [
@@ -7581,21 +7518,6 @@
                   "from": {
                     "type": "string",
                     "const": "triage"
-                  },
-                  "followUp": {
-                    "type": "object",
-                    "properties": {
-                      "key": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "key",
-                      "title"
-                    ]
                   }
                 },
                 "anyOf": [
@@ -7686,21 +7608,6 @@
                     "type": "string",
                     "const": "triage"
                   },
-                  "followUp": {
-                    "type": "object",
-                    "properties": {
-                      "key": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "key",
-                      "title"
-                    ]
-                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -7710,7 +7617,7 @@
                     ]
                   },
                   "withDependencies": {
-                    "description": "Only true requests moving dependencies when moving to Ready without from or followUp. Other values are ignored."
+                    "description": "Only true requests moving dependencies when moving to Ready without from. Other values are ignored."
                   }
                 },
                 "required": [
@@ -7926,14 +7833,8 @@
           "humanChecksGeneration": {
             "type": "number"
           },
-          "followUps": {
-            "type": "string"
-          },
           "requests": {
             "type": "string"
-          },
-          "followUpsIssued": {
-            "type": "number"
           },
           "verdict": {
             "type": "string",
@@ -8021,9 +7922,7 @@
           "humanChecksTicked",
           "humanChecksRevision",
           "humanChecksGeneration",
-          "followUps",
           "requests",
-          "followUpsIssued",
           "verdict",
           "verdictReason",
           "reviewedWork",
@@ -8109,14 +8008,8 @@
           "humanChecksGeneration": {
             "type": "number"
           },
-          "followUps": {
-            "type": "string"
-          },
           "requests": {
             "type": "string"
-          },
-          "followUpsIssued": {
-            "type": "number"
           },
           "verdict": {
             "type": "string",
@@ -8201,9 +8094,7 @@
           "humanChecksTicked",
           "humanChecksRevision",
           "humanChecksGeneration",
-          "followUps",
           "requests",
-          "followUpsIssued",
           "verdict",
           "verdictReason",
           "reviewedWork",
@@ -8657,6 +8548,12 @@
               }
             ]
           },
+          "fixList": {
+            "type": "string"
+          },
+          "knownGaps": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string"
           },
@@ -9007,6 +8904,8 @@
           "priority",
           "idempotencyKey",
           "createdCardIds",
+          "fixList",
+          "knownGaps",
           "createdAt",
           "updatedAt",
           "turns",

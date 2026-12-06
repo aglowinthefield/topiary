@@ -78,7 +78,7 @@ export type Board = Pick<
   | "autoPickupError"
 > &
   Partial<ListedBoard>;
-/** An agent review (shared/api.ts); the hand-off, human-check and follow-up fields are optional for reviews from older servers. */
+/** An agent review (shared/api.ts); the hand-off and human-check fields are optional for reviews from older servers. */
 export type AutoReviewJob = Pick<
   AutoReviewJobWire,
   | "cardId"
@@ -97,7 +97,6 @@ export type AutoReviewJob = Pick<
     Pick<
       AutoReviewJobWire,
       | "humanChecks"
-      | "followUps"
       | "requests"
       | "reviewedTree"
       | "humanChecksTicked"

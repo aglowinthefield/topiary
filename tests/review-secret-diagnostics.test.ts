@@ -153,7 +153,7 @@ test("opening an older database drops only a verified finding list from hand-off
       [row(`${prefix}${quoted}`, quoted, JSON.stringify(findings)), [quoted, quoted]],
     ]);
     // Back to before this migration, then opened as any older database is, through the migration runner.
-    board.sqlite.prepare("DELETE FROM migrations WHERE name='20261205T0448-review-details-without-findings'").run();
+    board.sqlite.prepare("DELETE FROM migrations WHERE name='20261206T0245-review-details-without-findings'").run();
     board.close();
     board = new Board(path);
 

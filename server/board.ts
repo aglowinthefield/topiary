@@ -14,8 +14,7 @@ import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
 import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
-import type { FollowUp } from "../src/follow-ups.js";
-import { findingsMarkdown, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
+import { bySeverity, findingsMarkdown, readFindings, type Finding, type StoredFinding } from "../shared/findings.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
@@ -133,14 +132,15 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
- * TaskState reports), the work it saw, its follow-ups (keyed), the changes a request_changes verdict asked for, and
- * how many follow-up key indexes the run has handed out.
+ * TaskState reports), the work it saw, and the changes a request_changes verdict asked for.
  */
-export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; followUps?: FollowUp[]; requests?: Finding[]; followUpsIssued?: number };
+export type VerdictContext = { verdict: "approve" | "request_changes" | "needs_human"; reason: string; reviewed: { base: string; tree: string }; requests?: Finding[] };
+/** Findings in one list once each: a re-review often repeats a gap an earlier one recorded. */
+const findingKey = (finding: StoredFinding) => JSON.stringify([finding.title ?? "", finding.path, finding.line ?? 0, finding.why]);
 /** Stored JSON with every string in it redacted, decoded first because JSON escapes a secret's newlines; "" and unreadable text stay as they are. */
 function redactedJson(text: string): string {
   try { return text ? JSON.stringify(redactValue(JSON.parse(text))) : text; } catch { return text; }
@@ -269,15 +269,10 @@ export const approvalInProgress = "Approval is in progress; wait for Approve to 
 export class StaleChecklistError extends Error {}
 /** A conditional change found the card in another status, or with other text, than the caller saw: someone changed it first. */
 export class CardChangedError extends Error {}
-/**
- * What a conditional change expects of the card: still in status `from`, and for a follow-up row, still that run's
- * follow-up (`key`) under the title the row showed, so a rename made meanwhile is not acted on under the old title.
- */
-export type Expected = { from?: CardStatus; followUp?: { key: string; title: string } };
-function expectCard(card: Card, { from, followUp }: Expected) {
+/** What a conditional change expects of the card: still in status `from`. */
+export type Expected = { from?: CardStatus };
+function expectCard(card: Card, { from }: Expected) {
   if (from && card.status !== from) throw new CardChangedError(`This card is ${card.status} now, not ${from}, so nothing changed`);
-  if (followUp && (card.idempotencyKey !== followUp.key || card.title !== followUp.title))
-    throw new CardChangedError(`This follow-up is "${card.title}" now, not "${followUp.title}", so nothing changed`);
 }
 
 /**
@@ -1230,9 +1225,10 @@ export class Board {
     };
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
-      const { failedError, failedKind, ...fields } = row;
+      const { failedError, failedKind, knownGapsPending: _pending, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
-      const card = { ...fields, failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
+      // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
+      const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
       const facts = card.status === "review" ? readFacts(this.db, card.id) : undefined;
       const { wait: reviewWait, action: reviewAction } = facts ? deriveStage({ ...facts, hold: this.holds.has(card.id) ? "approve" : null, approvingPullRequest: this.approvingPullRequests.has(card.id) }) : { wait: null, action: null };
       return { ...card, reviewWait, reviewQueue: reviewQueue(card, reviewWait), reviewAction, startQueued: queued.has(card.id), startQueuedForSlot: queued.get(card.id) ?? false };
@@ -1299,10 +1295,10 @@ export class Board {
    */
   finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: Finding[], handoff = "",
     { humanChecks, verdict, reviewedWork = "", work = "", approvedTree = "", noVerdict = false }: { humanChecks?: string[]; verdict?: VerdictContext; reviewedWork?: string; work?: string; approvedTree?: string; noVerdict?: boolean } = {}): void {
-    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, followUps=?, requests=?, followUpsIssued=MAX(followUpsIssued, ?)" : "";
+    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, requests=?" : "";
     this.db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
       .run(state, redact(details).slice(0, 4000), fingerprint, work, now(), changes ? JSON.stringify(redactValue(changes)) : null, redact(handoff), humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, state === "approved" || state === "pull_request" ? approvedTree : "", noVerdict ? 1 : 0,
-        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, verdict.followUps?.length ? JSON.stringify(redactValue(verdict.followUps)) : "", JSON.stringify(redactValue(verdict.requests ?? [])), verdict.followUpsIssued ?? 0] : []), runId);
+        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, JSON.stringify(redactValue(verdict.requests ?? []))] : []), runId);
   }
   /**
    * Keeps the reviewer hand-off on `fromRunId` (this run's own, or the card's previous run's) for `runId` at `fingerprint`
@@ -1315,8 +1311,8 @@ export class Board {
         // The same run keeps its row, so its spend and ticked checks stay.
         ? this.db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
         // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
-        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,followUps,requests,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
-          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, followUps, requests, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
+        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,requests,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
+          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
       this.db.exec("COMMIT");
@@ -1386,6 +1382,43 @@ export class Board {
    */
   getReviewerChanges(runId: string): StoredFinding[] {
     return redactValue(readFindings(this.getAutoReviewJob(runId)?.changes));
+  }
+  /**
+   * The card's fix list: its first agent review's requested changes, part of its scope like its acceptance criteria.
+   * Null until a review of the card gives a verdict, and an empty list when that review asked for nothing.
+   */
+  fixList(cardId: string): StoredFinding[] | null {
+    const row = this.db.prepare("SELECT fixList FROM cards WHERE id=?").get(cardId) as { fixList: string } | undefined;
+    return row?.fixList ? redactValue(readFindings(row.fixList)) : null;
+  }
+  /**
+   * Records what a review that gave a verdict leaves on the card's scope: `fixList` freezes the fix list unless an
+   * earlier review already did, and `knownGaps` joins the card's known gaps, each finding once. New gaps mark the card's
+   * pull request body as due for its Known gaps section; see `syncKnownGaps`.
+   */
+  recordReviewScope(cardId: string, { fixList, knownGaps = [] }: { fixList?: Finding[]; knownGaps?: Finding[] }): void {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (fixList) this.db.prepare("UPDATE cards SET fixList=? WHERE id=? AND fixList=''").run(JSON.stringify(redactValue(fixList)), cardId);
+      const row = this.db.prepare("SELECT knownGaps FROM cards WHERE id=?").get(cardId) as { knownGaps: string } | undefined;
+      const known = readFindings(row?.knownGaps), seen = new Set(known.map(findingKey));
+      const added = redactValue(knownGaps).filter(finding => !seen.has(findingKey(finding)) && seen.add(findingKey(finding)));
+      if (row && added.length) this.db.prepare("UPDATE cards SET knownGaps=?, knownGapsPending=knownGapsPending+1 WHERE id=?").run(JSON.stringify(bySeverity([...known, ...added])), cardId);
+      this.db.exec("COMMIT");
+    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+  /** Nonzero while the card has known gaps its pull request body may not list yet; it grows with each addition. */
+  knownGapsPending(cardId: string): number {
+    return (this.db.prepare("SELECT knownGapsPending FROM cards WHERE id=?").get(cardId) as { knownGapsPending: number } | undefined)?.knownGapsPending ?? 0;
+  }
+  /** Cards on this repository whose open pull request, from their own branch, is due for its Known gaps section. */
+  listKnownGapsPending(repo: string): { cardId: string; prNumber: number }[] {
+    return this.db.prepare("SELECT id AS cardId, prNumber FROM cards WHERE repo=? AND knownGapsPending>0 AND prNumber IS NOT NULL AND prState='OPEN' AND prOverrideUrl IS NULL")
+      .all(repo) as { cardId: string; prNumber: number }[];
+  }
+  /** The pull request body lists the gaps as they were at `pending`; gaps added since keep the card due. */
+  clearKnownGapsPending(cardId: string, pending: number): void {
+    this.db.prepare("UPDATE cards SET knownGapsPending=0 WHERE id=? AND knownGapsPending=?").run(cardId, pending);
   }
   recordAutoReviewAgent(runId: string, label: string): void {
     const job = this.getAutoReviewJob(runId);
@@ -1504,14 +1537,7 @@ export class Board {
     const row = this.db.prepare("SELECT id FROM cards WHERE repo=? AND idempotencyKey=?").get(repo, key) as { id: string } | undefined;
     return row && this.getCard(row.id);
   }
-  /** Cards made from run `runId`'s report follow-ups (key `follow-up:<runId>:<index>`), in any status including archived. */
-  listFollowUps(repo: string, runId: string): Card[] {
-    const prefix = `follow-up:${runId}:`;
-    // Only `<prefix><index>`: a key such as `follow-up:<runId>:other:0` is some other card's.
-    return (this.db.prepare(`SELECT id FROM cards WHERE repo=? AND substr(idempotencyKey, 1, ?)=?
-        AND substr(idempotencyKey, ? + 1) <> '' AND substr(idempotencyKey, ? + 1) NOT GLOB '*[^0-9]*'`)
-      .all(repo, prefix.length, prefix, prefix.length, prefix.length) as { id: string }[]).map(row => this.getCard(row.id)!);
-  }
+
   /** `dependsOn` lists cards on the same board that must be Done before this one starts. */
   createCard(input: { title: string; body: string; repo: string; idempotencyKey?: string | null; priority?: CardPriority; dependsOn?: string[]; origin?: CardOrigin;
     /** Defaults to what the key's prefix implies (see `sourceFromKey`), then `ui` or `api` by origin. */ source?: CardSource;
