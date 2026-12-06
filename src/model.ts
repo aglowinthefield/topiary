@@ -26,6 +26,7 @@ export {
   atSendBackLimit,
   cardActivity,
   maxReviewerSendBacks,
+  handoffAction,
   mergesLocally,
   sendBackText,
   needsYouLabels,
@@ -99,6 +100,7 @@ export type AutoReviewJob = Pick<
       | "humanChecks"
       | "requests"
       | "criteria"
+      | "verdict"
       | "handoff"
       | "noVerdict"
       | "reviewedTree"

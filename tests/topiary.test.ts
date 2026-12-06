@@ -67,6 +67,8 @@ const allCards = [
   { id: "card-draft", title: "Draft me", repo: boardTwo.repo, status: "review", reviewAction: "pr_ready", updatedAt: "2026-01-04" },
   { id: "card-broken", title: "Broken build", repo: board.repo, status: "failed", failureSummary: "Timed out", updatedAt: "2026-01-02" },
   { id: "card-approved", title: "Agent liked it", repo: boardTwo.repo, status: "review", reviewAction: "agent_approved", updatedAt: "2026-01-03" },
+  // The agent reviewer's hand-off says what it asks of you, as the card's tile does.
+  { id: "card-handed", title: "Out of reruns", repo: board.repo, status: "review", reviewAction: "changes_requested", updatedAt: "2026-01-06" },
   // Queued: Ready under pickup, a start held for a slot, and an agent review in line. The rest wait for nothing.
   { id: "card-next", title: "Next up", repo: board.repo, status: "ready", updatedAt: "2026-01-01" },
   { id: "card-slot", title: "Held for a slot", repo: boardTwo.repo, status: "ready", startQueued: true, updatedAt: "2026-01-01" },
@@ -898,6 +900,7 @@ test("running lists work on every board, then what waits for you, then the queue
       "waiting\tcard-approved\t/tmp/other-project\tAgent approved\tAgent liked it",
       "waiting\tcard-draft\t/tmp/other-project\tPR ready\tDraft me",
       "waiting\tcard-pr-failed\t/tmp/other-project\tPR ready\tOpen failed",
+      `waiting\tcard-handed\t${board.repo}\tChanges requested\tOut of reruns`,
       `waiting\tcard-broken\t${board.repo}\tfailed\tBroken build`,
       "queued\t7\truns:4\treviews:1\tdrafts:1\tprs:1",
     ]);
@@ -906,7 +909,7 @@ test("running lists work on every board, then what waits for you, then the queue
     assert.ok(!f.requests.some(item => item.path.includes("/api/boards/")), "one request per source covers every board");
     assert.deepEqual(f.requests.filter(item => item.path.startsWith("/api/running")).map(item => item.path).slice(0, 2), ["/api/running/view", "/api/running"], "it asks for the view first and falls back on this older server's 404");
     const json = JSON.parse((await f.run("running", "--json")).stdout);
-    assert.deepEqual([json.active.length, json.waiting.length, json.queued], [6, 4, { total: 7, runs: 4, reviews: 1, drafts: 1, prs: 1 }]);
+    assert.deepEqual([json.active.length, json.waiting.length, json.queued], [6, 5, { total: 7, runs: 4, reviews: 1, drafts: 1, prs: 1 }]);
     // Each queue rule on its own, so one mistake cannot hide behind another in the totals.
     const { runningView } = await import(new URL("../shared/card-state.ts", import.meta.url).href);
     const runs = (...ids: string[]) => runningView([], allCards.filter(card => ids.includes(card.id)), [board, boardTwo, boardThree]).queued.runs;
@@ -964,7 +967,7 @@ test("watch lays out its last data again when the pane shrinks during a server o
     const shrunk = screens()[2];
     assert.equal(shrunk.length, 10, "fills the shorter pane");
     assert.deepEqual(shrunk.filter(line => width(line) > 40), [], "no row wraps at 40 columns");
-    assert.equal(shrunk[0], "Running 6 · Waiting 4 · Queued 7", "the counts stay pinned at the top");
+    assert.equal(shrunk[0], "Running 6 · Waiting 5 · Queued 7", "the counts stay pinned at the top");
     assert.match(shrunk.at(-1)!, /^Cannot reach Topiary at .*…$/, "and the footer still says why it is stale");
   } finally { if (before === undefined) delete process.env.FORCE_COLOR; else process.env.FORCE_COLOR = before; }
 });

@@ -4987,9 +4987,13 @@ function ActivityBadge({
             ? "The run changed no files; accept its findings to finish the card"
             : card.reviewAction === "pr_ready"
               ? "The run's changes are ready for you to review and approve"
-              : card.reviewAction === "needs_you"
-                ? "The agent reviewer left this attempt for you; see its Reviews tab"
-                : "Ready for your review"
+              : card.reviewAction === "changes_requested"
+                ? "The agent reviewer asked for changes and the card is out of reruns; see its Reviews tab"
+                : card.reviewAction === "review_stopped"
+                  ? "The agent review stopped before a verdict; Review again may be all it needs"
+                  : card.reviewAction === "needs_you"
+                    ? "The agent reviewer left this attempt for you; see its Reviews tab"
+                    : "Ready for your review"
         }
       >
         {reviewActionText(card) || "Your turn"}

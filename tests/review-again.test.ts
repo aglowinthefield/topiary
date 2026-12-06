@@ -219,7 +219,7 @@ async function assertBackToStopped(item: ReturnType<typeof fixture>, board: Boar
   assert.deepEqual(pick(job), pick(stopped), "back to the stopped review's hand-off");
   const card = board.getCard(stopped.cardId)!;
   assert.equal(card.reviewWait, null, "the person's turn again");
-  assert.equal(card.reviewAction, "needs_you");
+  assert.equal(card.reviewAction, "review_stopped", "the stopped review, as before");
   assert.ok(board.listCardEvents(card.id).some(event => /Cancelled Review again: the work changed/.test(event.reason)));
   assert.equal(await integration.reviewAgainJob(card), undefined, "changed work is not offered");
   writeFileSync(join(worktree, "README.md"), `original\nnew ${card.id}\n`);

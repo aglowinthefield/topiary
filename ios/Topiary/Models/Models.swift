@@ -31,7 +31,7 @@ enum ReviewWait: String, Codable, Hashable { case agent_review, ci_fix, github, 
 /// The next step on a Review card that is your turn (server/board.ts ReviewAction). Values this app doesn't know
 /// decode as `.unknown` so a newer server never fails the whole card list.
 enum ReviewAction: String, Codable, CaseIterable, Hashable {
-    case pr_ready, accept_findings, agent_approved, needs_you, unknown
+    case pr_ready, accept_findings, agent_approved, needs_you, changes_requested, review_stopped, unknown
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -45,6 +45,8 @@ enum ReviewAction: String, Codable, CaseIterable, Hashable {
         case .accept_findings: "Accept findings"
         case .agent_approved: "Agent approved"
         case .needs_you: "Needs you"
+        case .changes_requested: "Changes requested"
+        case .review_stopped: "Review stopped"
         case .unknown: nil
         }
     }

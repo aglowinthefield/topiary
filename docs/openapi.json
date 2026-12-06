@@ -1745,7 +1745,9 @@
                                   "pr_ready",
                                   "accept_findings",
                                   "agent_approved",
-                                  "needs_you"
+                                  "needs_you",
+                                  "changes_requested",
+                                  "review_stopped"
                                 ]
                               },
                               {
@@ -8684,7 +8686,9 @@
                   "pr_ready",
                   "accept_findings",
                   "agent_approved",
-                  "needs_you"
+                  "needs_you",
+                  "changes_requested",
+                  "review_stopped"
                 ]
               },
               {

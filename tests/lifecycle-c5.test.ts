@@ -20,7 +20,7 @@ type Facts = {
   /** Moves the card here last: "ready" through `setStatus`, "review" by hand, a state no writer makes after a failed attempt. */
   status?: "ready" | "review";
   /** `retry`: a person's Review again is queued on this review. */
-  job?: { state: "running" | "needs_human" | "approved"; changes?: string; handoff?: string; requeued?: boolean; retry?: boolean };
+  job?: { state: "running" | "needs_human" | "approved"; changes?: string; handoff?: string; requeued?: boolean; retry?: boolean; verdict?: "request_changes" | "needs_human"; noVerdict?: boolean };
   /** A person's PR Approve is between its checks and its push. */
   approvingPullRequest?: boolean;
   /** Approve holds the card in memory before it writes its approval (`Board.hold`). */
@@ -58,8 +58,8 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   }
   // Agent review jobs are written straight to the table: their writer, AutoReview, runs a real reviewer.
   const insertJob = (cardId: string, runId: string, job: NonNullable<Facts["job"]>) => board.sqlite
-    .prepare("INSERT INTO auto_review_jobs(cardId, runId, state, startedAt, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost, changes, handoff, requeued, retry) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, ?, ?)")
-    .run(cardId, runId, job.state, new Date().toISOString(), job.changes ?? "", job.handoff ?? "", job.requeued ? 1 : 0, job.retry ? "{}" : "");
+    .prepare("INSERT INTO auto_review_jobs(cardId, runId, state, startedAt, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost, changes, handoff, requeued, retry, verdict, noVerdict) VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)")
+    .run(cardId, runId, job.state, new Date().toISOString(), job.changes ?? "", job.handoff ?? "", job.requeued ? 1 : 0, job.retry ? "{}" : "", job.verdict ?? "", job.noVerdict ? 1 : 0);
   const card = board.createCard({ repo, title: "c5", body: "" });
   board.setStatus(card.id, "ready");
   // Person starts, so running reviews from earlier rows never hit the machine agent limit (runs/I3).
@@ -156,6 +156,10 @@ const rows: Row[] = [
   { name: "pr step 3: handoff draft with pending checks", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "pending" }, job: handoff }, wait: null, action: "needs_you" },
   { name: "pr step 3: handoff draft with green checks", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "passing" }, job: handoff }, wait: null, action: "needs_you" },
   { name: "pr step 3: a needs_human verdict with no changes is a handoff", facts: { ...pushedOpen, job: { state: "needs_human" } }, wait: null, action: "needs_you" },
+  { name: "pr step 3: a hand-off whose verdict asked for changes says so", facts: { ...pushedOpen, job: { ...handoff, verdict: "request_changes" } }, wait: null, action: "changes_requested" },
+  { name: "pr step 3: a hand-off whose review stopped before a verdict says so, over an older verdict", facts: { ...pushedOpen, job: { ...handoff, verdict: "request_changes", noVerdict: true } }, wait: null, action: "review_stopped" },
+  { name: "local: a review that stopped before a verdict says so", facts: { board: "local", job: { state: "needs_human", noVerdict: true } }, wait: null, action: "review_stopped" },
+  { name: "local: a hand-off whose verdict asked for changes says so", facts: { board: "local", job: { ...handoff, verdict: "request_changes" } }, wait: null, action: "changes_requested" },
   { name: "pr step 3: a send-back handed off when its rerun could not start is a handoff", facts: { ...pushedOpen, job: { state: "needs_human", changes, handoff: "Check the copy" } }, wait: null, action: "needs_you" },
   { name: "pr step 3: a handoff beats comment feedback", facts: { ...pushedOpen, job: handoff, feedback: "comment" }, wait: null, action: "needs_you" },
   { name: "pr step 3: a handoff beats failing checks with CI pending", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "failing", ciPending: true }, job: handoff }, wait: null, action: "needs_you" },

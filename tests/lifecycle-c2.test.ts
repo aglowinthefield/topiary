@@ -162,10 +162,10 @@ test("L23: a hand-off, a request for changes with no send-back, or a reviewer fa
   const f = fixture({ verdict: requestChanges });
   const mustNotRerun = () => { throw new Error("must not rerun"); };
   /** Reviews one new card and returns its stage and hand-off. */
-  async function review({ sendBack, prepare }: { sendBack?: (card: Card) => unknown; prepare?: (cardId: string) => void } = {}) {
+  async function review({ sendBack, prepare, action = "changes_requested" }: { sendBack?: (card: Card) => unknown; prepare?: (cardId: string) => void; action?: string } = {}) {
     const { card, run } = f.reviewedCard({ beforeClaim: prepare });
     await f.reviewer(sendBack).tick();
-    assert.deepEqual(f.stage(card.id), { status: "review", wait: null, action: "needs_you" }, "review.person (needs_you)");
+    assert.deepEqual(f.stage(card.id), { status: "review", wait: null, action }, `review.person (${action})`);
     assert.equal(f.board.getAutoReviewJob(run.id)?.state, "needs_human");
     return { cardId: card.id, runId: run.id, handoff: f.board.autoReviewHandoff(run.id) ?? "" };
   }
@@ -180,13 +180,13 @@ test("L23: a hand-off, a request for changes with no send-back, or a reviewer fa
     assert.match(repair.handoff, /automatic conflict repair/);
     assert.equal(f.board.repairMergeRun(repair.cardId), null);
     f.reviewerAnswers(needsHuman);
-    assert.match((await review({ sendBack: mustNotRerun })).handoff, /left this for a person[\s\S]*A product call/);
-    const repairHandedOff = await review({ sendBack: mustNotRerun, prepare: repairRecord });
+    assert.match((await review({ sendBack: mustNotRerun, action: "needs_you" })).handoff, /left this for a person[\s\S]*A product call/);
+    const repairHandedOff = await review({ sendBack: mustNotRerun, prepare: repairRecord, action: "needs_you" });
     assert.equal(f.board.repairMergeRun(repairHandedOff.cardId), null, "any verdict but approve takes the repair record");
     f.reviewerAnswers("", "exit 3");
-    assert.match((await review({ sendBack: mustNotRerun })).handoff, /stopped before a verdict: the agent reviewer failed/);
+    assert.match((await review({ sendBack: mustNotRerun, action: "review_stopped" })).handoff, /stopped before a verdict: the agent reviewer failed/);
     // A reviewer that fails gives no verdict, so a repair run keeps its record.
-    const repairFailed = await review({ sendBack: mustNotRerun, prepare: repairRecord });
+    const repairFailed = await review({ sendBack: mustNotRerun, prepare: repairRecord, action: "review_stopped" });
     assert.equal(f.board.repairMergeRun(repairFailed.cardId), repairFailed.runId);
   } finally { f.close(); }
 });
