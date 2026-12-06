@@ -64,7 +64,7 @@ topiary pr CARD_ID [URL|off]
 
 ## Herdr plugin
 
-`herdr/` is a [Herdr](https://herdr.dev) plugin (Herdr 0.9.5 or later, Linux and macOS) that keeps `topiary running --watch` beside your work. Herdr has no sidebar placement, so its **Toggle Topiary** action opens the view as a split to the right of the focused pane, narrows it to 40 columns, and closes it again on the next toggle. `q` or Ctrl-C in the view closes it too, and two toggles at once take turns rather than open two views. Each Herdr session (`herdr --session NAME`) toggles its own view. If `topiary` can't start, the pane stays open on the error until you press Enter.
+`herdr/` is a [Herdr](https://herdr.dev) plugin (Herdr 0.9.5 or later, on Linux, macOS and Windows) that keeps `topiary running --watch` beside your work. Herdr has no sidebar placement, so its **Toggle Topiary** action opens the view as a split to the right of the focused pane, narrows it to 40 columns, and closes it again on the next toggle. `q` or Ctrl-C in the view closes it too, and two toggles at once take turns rather than open two views. Each Herdr session (`herdr --session NAME`) toggles its own view. If `topiary` can't start, the pane stays open on the error until you press Enter.
 
 It runs `topiary` from your `PATH` (`npm link` in your checkout puts it there) with Herdr's environment, so set `TOPIARY_URL` there if your server isn't on `127.0.0.1:4317`. To install it from your checkout:
 

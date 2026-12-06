@@ -47,8 +47,9 @@ const macosSensitive = [
 
 // Code that starts processes behaves differently on Windows too: child startup, job objects, Git's shell paths and
 // short path names. The full Windows suite runs for it, as it does on main, since a pull request that skipped it broke
-// main's Windows suite for two days. The process-tree and fresh-base tests count too.
-const windowsSensitive = [...processCode, /^tests\/(kill-tree-callers|fresh-base)\.test\.ts$/];
+// main's Windows suite for two days. The process-tree and fresh-base tests count too, and so does the Herdr plugin,
+// which starts topiary through npm's .cmd shim there.
+const windowsSensitive = [...processCode, /^tests\/(kill-tree-callers|fresh-base|herdr-plugin)\.test\.ts$/, /^herdr\//];
 // UI tests and their fixtures (`chat-ui.test.ts`, `chat-ui-fixture.ts`) drive the browser, not processes.
 const uiTests = /^tests\/[\w-]+-ui(-[\w-]+)?(\.test)?\.ts$/;
 
