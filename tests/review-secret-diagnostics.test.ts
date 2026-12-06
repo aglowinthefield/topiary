@@ -101,18 +101,34 @@ test("a reply that claims to call a tool never reaches the progress a running re
   } finally { item.close(); }
 });
 
-test("no terminal reply reaches the reviewer's progress: a message is narration only once the tool it asked for starts", () => {
+test("no terminal reply reaches the reviewer's progress: a message is narration only once a tool it called starts and another message follows", () => {
   const verdict = JSON.stringify({ verdict: "approve", reason: `It handles ${secret} safely` });
   const progress = new ReviewProgress(0);
-  const say = (text: string, stopReason: string) => progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason, content: [{ type: "text", text }] } }));
-  say("Running the tests.", "toolUse");
-  assert.equal(progress.text(0), "Reviewer agent working · 0s", "not before the tool starts");
-  progress.feed(JSON.stringify({ type: "tool_execution_start", toolName: "bash" }));
+  const feed = (event: object) => progress.feed(JSON.stringify(event));
+  const say = (text: string, stopReason: string, calls: string[] = []) => feed({ type: "message_end", message: { role: "assistant", stopReason, content: [{ type: "text", text }, ...calls.map(id => ({ type: "toolCall", id, name: "bash" }))] } });
+  const start = (toolCallId?: string) => feed({ type: "tool_execution_start", toolName: "bash", ...(toolCallId ? { toolCallId } : {}) });
+  const next = () => feed({ type: "message_start", message: { role: "assistant" } });
+  say("Running the tests.", "toolUse", ["call-1"]);
+  start("call-1");
+  assert.equal(progress.text(0), "Reviewer agent working · 0s · bash ×1", "not before the next message begins");
+  next();
   assert.equal(progress.text(0), "Reviewer agent working · 0s · bash ×1\nRunning the tests.");
+  const narration = () => progress.text(0).split("\n")[1];
+  // A terminal reply calls no tool, so an unrelated tool start and a later message publish nothing.
   for (const [text, stopReason] of [[verdict, "stop"], [`I checked the diff.\n${verdict}`, "stop"], [`All good. ${verdict}`, "toolUse"], [`Checked.\n${verdict}`, "length"]]) {
-    say(text, stopReason);
-    assert.equal(progress.text(0), "Reviewer agent working · 0s · bash ×1\nRunning the tests.", text);
+    for (const unrelated of [undefined, "call-9"]) {
+      say(text, stopReason);
+      start(unrelated);
+      next();
+      assert.equal(narration(), "Running the tests.", `${text} then tool ${unrelated}`);
+    }
   }
+  // A message whose own tool started is still dropped when the stream settles before another message.
+  say(`Last step. ${verdict}`, "toolUse", ["call-2"]);
+  start("call-2");
+  feed({ type: "agent_settled", aborted: false });
+  next();
+  assert.doesNotMatch(progress.text(0), /Last step/);
 });
 
 test("opening an older database drops only a verified finding list from hand-off details, and History returns the reason and redacted findings apart", () => {
@@ -122,7 +138,7 @@ test("opening an older database drops only a verified finding list from hand-off
     const card = board.createCard({ repo: join(dir, "repo"), title: "Log less", body: "" });
     const prefix = "Agent requested changes: ";
     const findings = [{ path: "server/a.ts", comment: `Stop logging ${secret}`, line: 3 }];
-    const appended = ` ${JSON.stringify(findings)}`;
+    const appended = ` ${JSON.stringify(findings)}`, pathList = ` ${JSON.stringify([{ ...findings[0], path: `server/${secret}.ts` }])}`;
     /** A row as older releases stored it; returns its run id. */
     const row = (details: string, verdictReason: string, requests: string) => {
       board.setStatus(card.id, "ready");
@@ -151,13 +167,20 @@ test("opening an older database drops only a verified finding list from hand-off
       [row(cutAtMarker.details, cutAtMarker.reason, JSON.stringify(findings)), [cutAtMarker.reason, cutAtMarker.reason]],
       // Already clean: the reason only quotes a path object, with no list after it.
       [row(`${prefix}${quoted}`, quoted, JSON.stringify(findings)), [quoted, quoted]],
+      // A secret in the path, which requests already hold redacted.
+      [row(`${prefix}${quoted}${pathList}`, quoted, JSON.stringify(findings)), [quoted, quoted]],
     ]);
+    // A real reason that ends in ` [{` at the cap, with the list beyond it: nothing marks a list, so nothing is dropped.
+    const endsLikeList = `AC2 not met: ${"x".repeat(4000 - prefix.length - "AC2 not met: ".length - 3)} [{`;
+    const kept = row(`${prefix}${endsLikeList}`, `${endsLikeList} more of the real reason`, JSON.stringify(findings));
     // Back to before this migration, then opened as any older database is, through the migration runner.
     board.sqlite.prepare("DELETE FROM migrations WHERE name='20261206T0245-review-details-without-findings'").run();
     board.close();
     board = new Board(path);
 
-    const jobs = board.listAutoReviewJobs(card.id);
+    const all = board.listAutoReviewJobs(card.id), jobs = all.filter(job => job.runId !== kept);
+    const untouched = all.find(job => job.runId === kept)!;
+    assert.deepEqual([untouched.details, untouched.verdictReason], [`${prefix}${endsLikeList}`, `${endsLikeList} more of the real reason`]);
     assert.equal(jobs.length, expected.size);
     for (const job of jobs) {
       const [reason, verdictReason] = expected.get(job.runId)!;
@@ -173,5 +196,14 @@ test("opening an older database drops only a verified finding list from hand-off
     }
     assertNoSecret(JSON.stringify(board.sqlite.prepare("SELECT details, verdictReason, handoff FROM auto_review_jobs").all()), "stored details");
     assertNoSecret(responses(board, card.id), "returned");
+    // A person approves one hand-off: History keeps its reason and findings and never calls it the agent's approval.
+    const resolved = jobs[0];
+    board.resolveHandoff(resolved.runId);
+    const history = cardHistory(board.getCard(card.id)!, board.listCardEvents(card.id), board.listRuns(card.id), board.listAutoReviewJobs(card.id));
+    const entry = history.find(item => item.detail === resolved.details && /you approved it/.test(item.text))!;
+    assert.ok(entry, JSON.stringify(history.map(item => item.text)));
+    assert.match(entry.text, /^Agent review of attempt \d+ left this for you; you approved it and Topiary opened its pull request$/);
+    assert.deepEqual(entry.findings, [{ path: "server/a.ts", line: 3, why: "Stop logging [redacted]" }]);
+    assert.ok(!history.some(item => item.text.startsWith("Agent reviewer approved")));
   } finally { board.close(); rmSync(dir, { recursive: true, force: true }); }
 });

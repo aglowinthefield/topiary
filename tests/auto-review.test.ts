@@ -588,9 +588,10 @@ test("reviewer progress reports elapsed time, turns, tool counts and narration w
   for (const event of [
     { type: "turn_start" },
     { type: "tool_execution_start", toolName: "read", args: { path: "SECRET" } },
-    { type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Checking the migration. Now running the tests." }, { type: "toolCall", name: "bash" }] } },
-    { type: "tool_execution_start", toolName: "bash" },
+    { type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: "Checking the migration. Now running the tests." }, { type: "toolCall", id: "call-1", name: "bash" }] } },
+    { type: "tool_execution_start", toolCallId: "call-1", toolName: "bash" },
     { type: "tool_execution_start", toolName: "read" },
+    { type: "message_start", message: { role: "assistant" } },
   ]) progress.feed(JSON.stringify(event));
   progress.feed("not json");
   assert.equal(progress.tool, "read", "the latest tool, for topiary running");

@@ -320,8 +320,9 @@ test("the reviewer's narration is redacted before Markdown is stripped, so a tok
   const token = "review_secret_token_for_the_test";
   addWebhookSecret(`https://discord.com/api/webhooks/5/${token}`);
   const progress = new ReviewProgress(0);
-  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: `Checked the hook. It posts to https://discord.com/api/webhooks/5/${token} with **care**.` }] } }));
-  progress.feed(JSON.stringify({ type: "tool_execution_start", toolName: "bash" }));
+  progress.feed(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "toolUse", content: [{ type: "text", text: `Checked the hook. It posts to https://discord.com/api/webhooks/5/${token} with **care**.` }, { type: "toolCall", id: "call-1", name: "bash" }] } }));
+  progress.feed(JSON.stringify({ type: "tool_execution_start", toolCallId: "call-1", toolName: "bash" }));
+  progress.feed(JSON.stringify({ type: "message_start", message: { role: "assistant" } }));
   const text = progress.text(0);
   assert.match(text, /It posts to \[redacted\] with care\./, text);
   assert.ok(!text.includes("reviewsecret") && !text.includes(token), text);
