@@ -117,7 +117,10 @@ test("the Herdr pane runs topiary from PATH, the npm shim on Windows too, and st
   }
   // Windows spells it Path, and a second PATH key would leave the child's lookup ambiguous.
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase() !== "PATH"));
-  const pane = (path: string, exit: number) => spawnSync(process.execPath, [paneScript], { env: { ...env, PATH: path, FAKE_EXIT: String(exit) }, input: "\n", encoding: "utf8" });
+  const pane = (path: string, exit: number) => {
+    const child = spawnSync(process.execPath, [paneScript], { env: { ...env, PATH: path, FAKE_EXIT: String(exit) }, input: "\n", encoding: "utf8" });
+    return { status: child.status, stdout: child.stdout.replaceAll("\r\n", "\n") }; // cmd.exe's echo ends lines in CRLF
+  };
   try {
     const ran = pane(bin, 0);
     assert.deepEqual([ran.status, ran.stdout.trim()], [0, "ran running --watch"], "a clean exit closes the pane at once");
