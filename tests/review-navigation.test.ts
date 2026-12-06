@@ -213,10 +213,10 @@ test("Run again is unavailable while agent review is running and returns when it
     await page.getByRole("button", { name: /Review card/ }).click();
     const runAgain = page.getByRole("button", { name: "Run again" });
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
-    await page.getByText("Agent review: checking").waitFor();
+    await page.getByRole("list", { name: "Reviews" }).getByText("Checking", { exact: true }).waitFor();
     assert.equal(await runAgain.isDisabled(), true);
     reviewState = "needs_human";
-    await page.getByText("Agent review: needs you").waitFor();
+    await page.getByRole("list", { name: "Reviews" }).getByText("Needs you", { exact: true }).waitFor();
     assert.equal(await runAgain.isEnabled(), true);
     assert.equal(starts, 0);
   } finally { await page.close(); }
@@ -379,6 +379,8 @@ test("the reviewer's checks for a person show as checkboxes whose ticks persist 
     await history.uncheck();
     await page.getByText("0 of 2 done").waitFor();
     assert.deepEqual(ticks.at(-1), { runId: "run", revision: 5, index: 1, ticked: false }, "the second save names the revision the first returned");
+    // The older attempt starts folded; opened, its list only shows.
+    await page.getByRole("list", { name: "Reviews" }).locator(":scope > li").nth(1).locator("summary").first().click();
     assert.equal(await page.getByRole("checkbox", { name: "Check the old build" }).isDisabled(), true);
   } finally { await page.close(); }
 });
@@ -410,7 +412,7 @@ test("a review without checks shows no checklist", async () => {
     await page.goto(new URL("/board/board", url).href);
     await page.getByRole("button", { name: /Review card/ }).click();
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
-    await page.getByText("Agent review: needs you").waitFor();
+    await page.getByRole("list", { name: "Reviews" }).getByText("Needs you", { exact: true }).waitFor();
     assert.equal(await page.getByRole("group", { name: "Checks for you" }).count(), 0);
   } finally { await page.close(); }
 });
@@ -736,18 +738,18 @@ test("a save answered after a re-review started does not bring the old review an
       return saved;
     });
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
-    await page.getByText("Agent review: needs you").waitFor();
+    await page.getByRole("list", { name: "Reviews" }).getByText("Needs you", { exact: true }).waitFor();
     await page.getByRole("group", { name: "Checks for you" }).getByRole("checkbox", { name: "Open it on a phone" }).check();
     await saving;
     // The run is reviewed again: starting the review clears the list and moves the revision on.
     Object.assign(job, { state: "running", details: "Reading the diff", finishedAt: null, humanChecks: "", humanChecksTicked: "", humanChecksRevision: job.humanChecksRevision + 1, humanChecksGeneration: job.humanChecksGeneration + 1 });
-    await page.getByText("Agent review: checking").waitFor();
+    await page.getByRole("list", { name: "Reviews" }).getByText("Checking", { exact: true }).waitFor();
     const answered = page.waitForResponse(response => response.url().endsWith("/human-checks"));
     release();
     await answered;
     await painted(page);
-    assert.equal(await page.getByText("Agent review: checking").count(), 1, "the review stays running");
-    assert.equal(await page.getByText("Agent review: needs you").count(), 0, "the late answer does not restore the old review");
+    assert.equal(await page.getByRole("list", { name: "Reviews" }).getByText("Checking", { exact: true }).count(), 1, "the review stays running");
+    assert.equal(await page.getByRole("list", { name: "Reviews" }).getByText("Needs you", { exact: true }).count(), 0, "the late answer does not restore the old review");
     assert.equal(await page.getByRole("group", { name: "Checks for you" }).count(), 0, "nor its checklist");
     assert.equal(await page.getByText("Reading the diff").count(), 1);
   } finally { await page.close(); }

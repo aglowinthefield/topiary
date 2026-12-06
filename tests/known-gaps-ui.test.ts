@@ -45,11 +45,11 @@ test("the card shows its fix list, numbered, and its known gaps, blockers first,
   });
   try {
     const fixList = page.getByRole("group", { name: "Fix list" });
-    await fixList.getByText("Major · Bug: Loads twice on a miss on cache.ts").waitFor();
+    await fixList.getByText("Loads twice on a miss", { exact: true }).waitFor();
     assert.match(await fixList.innerText(), /part of this card's scope like the acceptance criteria/);
     const gaps = page.getByTestId("known-gap");
-    assert.deepEqual(await gaps.locator("span").allInnerTexts(), ["Blocker · Bug: Expiry race on cache.ts", "Minor · Bug: Non-ASCII field names on upload.ts", "Known gap"]);
-    assert.match(await gaps.nth(2).innerText(), /Audit enums\nCheck every enum/);
+    const heads = (await gaps.allInnerTexts()).map(text => text.split("\n").filter(Boolean).slice(0, 3).join(" "));
+    assert.deepEqual(heads, ["BLOCKER · BUG Expiry race cache.ts", "MINOR · BUG Non-ASCII field names upload.ts", "Known gap Audit enums Check every enum"]);
     assert.match(await page.getByRole("group", { name: "Known gaps" }).innerText(), /Its pull request lists them under Known gaps/);
     assert.equal(await page.getByTestId("follow-up").count(), 0, "no follow-up is offered");
     if (process.env.KNOWN_GAPS_SCREENSHOT) {

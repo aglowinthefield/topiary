@@ -9,7 +9,7 @@ Topiary produces a TaskState for a card by its key: `topiary show --key KEY --js
 How Topiary fills it:
 
 - `status` is the card's lane. Topiary's Interrupted lane, a run a restart cut off that waits for a person, reports `failed`.
-- `verdict` is the agent reviewer's latest verdict and reason. Its `criteria` list is empty, since Topiary's reviewer doesn't judge each criterion yet, and `findings` holds only the requested changes that are already contract findings. Reviews from before Topiary saved the verdict get the one their record proves (see `server/migrations/20261205T0038-review-verdict.ts`); when it can't tell, such as an approval that then failed with an error, the review counts as having no verdict.
+- `verdict` is the agent reviewer's latest verdict and reason. Its `criteria` list holds what that review checked: each acceptance criterion, fix-list item (`Fix 2`) and persona invariant it listed, empty for reviews from before it listed them. Its `findings` holds only the requested changes that are already contract findings. Reviews from before Topiary saved the verdict get the one their record proves (see `server/migrations/20261205T0038-review-verdict.ts`); when it can't tell, such as an approval that then failed with an error, the review counts as having no verdict.
 - `mergedSha` is the commit that brought the card into main: Topiary's merge on a local board, or the pull request's merge commit.
 - `prUrl` is the card's pull request, when it has one.
 

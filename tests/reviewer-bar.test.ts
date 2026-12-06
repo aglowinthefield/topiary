@@ -41,6 +41,14 @@ test("a verdict with malformed known gaps, or reviewer follow-ups, is rejected",
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"x","followUps":[{"title":"t","body":"b"}]}')), /may not carry/, "follow-ups are gone");
 });
 
+test("a verdict may list the criteria it checked as contract criteria, in its own order; a malformed one is rejected", () => {
+  const criteria = [{ id: "Fix 1", verdict: "unmet", evidence: "The test is still missing." }, { id: "AC1", verdict: "met", evidence: "Every route has a schema." }, { id: "AC2", verdict: "after-deploy", evidence: "" }];
+  assert.deepEqual(verdict({ verdict: "needs_human", reason: "x", criteria }), { verdict: "needs_human", reason: "x", criteria });
+  assert.deepEqual(verdict({ verdict: "approve", reason: "x", criteria: [] }), { verdict: "approve", reason: "x" }, "an empty list means none");
+  for (const bad of ["{}", "[\"AC1 met\"]", "[{\"id\":\"AC1\",\"verdict\":\"done\",\"evidence\":\"e\"}]", "[{\"id\":\"AC1\",\"verdict\":\"met\",\"evidence\":\"\"}]", "[{\"id\":\"\",\"verdict\":\"met\",\"evidence\":\"e\"}]", "[{\"id\":\"AC1\",\"verdict\":\"met\",\"evidence\":\"e\",\"note\":\"n\"}]"])
+    assert.throws(() => reviewerVerdict(settle(`{"verdict":"approve","reason":"x","criteria":${bad}}`)), /invalid or ambiguous: criteri/, bad);
+});
+
 test("a card's acceptance criteria are its whole criteria section and every numbered AC line", () => {
   assert.equal(acceptanceCriteria(criteriaCard.body), "- AC1: every route has a response schema\n- AC2: a contract test checks the generated OpenAPI");
   assert.equal(acceptanceCriteria("## Acceptance criteria\n- one\n- two\n## Out of scope\n- three"), "- one\n- two");
@@ -83,7 +91,9 @@ test("with acceptance criteria the prompt carries them and sets the bar for requ
   const prompt = reviewerPrompt(criteriaCard, "DIFF");
   assert.match(prompt, /Acceptance criteria, from the card body:\n- AC1: every route has a response schema\n- AC2: a contract test checks the generated OpenAPI/);
   // AC1: judge against them and report each.
-  assert.match(prompt, /in your reason say which criteria you checked and whether each is met/);
+  assert.match(prompt, /Check each one against the work itself, not only the implementer's report, and record each in "criteria"/);
+  assert.match(prompt, /"criteria" has one item for each acceptance criterion/);
+  assert.match(prompt, /give the cause of the verdict in one or two sentences, under 300 characters/);
   // AC2: request_changes only for these, approve otherwise.
   assert.match(prompt, /Use request_changes only for one of these, when the implementing agent can fix it without a human decision: an acceptance criterion that is not met, a regression, a broken persona invariant, a failing check, or a bug the diff introduces\. Your requested changes become this card's fix list/);
   assert.match(prompt, /When every acceptance criterion is met and none of those apply, the verdict is approve/);

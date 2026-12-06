@@ -98,6 +98,9 @@ export type AutoReviewJob = Pick<
       AutoReviewJobWire,
       | "humanChecks"
       | "requests"
+      | "criteria"
+      | "handoff"
+      | "noVerdict"
       | "reviewedTree"
       | "humanChecksTicked"
       | "humanChecksRevision"

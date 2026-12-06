@@ -127,7 +127,8 @@ test("show --key and ?key= answer the same contract TaskState for Review, Done l
     // In Review, sent back: one requested change is a contract finding, and one is the reviewer's older shape, left out.
     const finding = { severity: "major", category: "bug", title: "Drops the line", why: "Line numbers are lost.", fix: "Keep them.", path: "src/a.ts", line: 3 };
     const inReview = reviewed(local.repo, "gh-1/t1");
-    verdict(inReview.runId, inReview.cardId, "needs_human", { verdict: "request_changes", reason: "AC2 unmet", requests: [finding, { path: "src/b.ts", comment: "Rename it" }] as VerdictContext["requests"] });
+    const criteria = [{ id: "AC1", verdict: "met" as const, evidence: "Every route has a schema." }, { id: "AC2", verdict: "unmet" as const, evidence: "No contract test." }];
+    verdict(inReview.runId, inReview.cardId, "needs_human", { verdict: "request_changes", reason: "AC2 unmet", requests: [finding, { path: "src/b.ts", comment: "Rename it" }] as VerdictContext["requests"], criteria });
     // Done on the local board: approved by the agent, then merged by Topiary.
     const merged = "a".repeat(40), doneLocal = reviewed(local.repo, "gh-1/t2");
     verdict(doneLocal.runId, doneLocal.cardId, "approved", { verdict: "approve", reason: "AC1 met" });
@@ -166,7 +167,7 @@ test("show --key and ?key= answer the same contract TaskState for Review, Done l
     assert.deepEqual(review1, {
       updatedAt: review1.updatedAt,
       contract: 1, key: "gh-1/t1", cardId: inReview.cardId, status: "review", mergedSha: null, prUrl: null,
-      verdict: { contract: 1, verdict: "request_changes", reason: "AC2 unmet", criteria: [], findings: [finding] },
+      verdict: { contract: 1, verdict: "request_changes", reason: "AC2 unmet", criteria, findings: [finding] },
     });
     const local2 = await show(local.id, "gh-1/t2");
     assert.equal(local2.status, "done");
