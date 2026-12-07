@@ -1833,6 +1833,27 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "prState": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "OPEN",
+                                  "CLOSED",
+                                  "MERGED"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "prChecks": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -1844,7 +1865,9 @@
                           "reviewAction",
                           "reviewSince",
                           "updatedAt",
-                          "failureSummary"
+                          "failureSummary",
+                          "prState",
+                          "prChecks"
                         ],
                         "additionalProperties": false
                       }
