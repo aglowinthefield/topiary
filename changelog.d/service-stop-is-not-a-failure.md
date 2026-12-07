@@ -1,0 +1,1 @@
+- On Linux, stopping or restarting the Topiary service no longer marks it failed. npm exits 143 when systemd sends SIGTERM, and the unit `topiary service install` writes now counts that as a clean stop. Run `topiary service install` again to update an installed unit.
