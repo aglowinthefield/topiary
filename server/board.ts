@@ -14,7 +14,8 @@ import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
 import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
-import { bySeverity, findingsMarkdown, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
+import { bySeverity, findingsMarkdown, readCriteria, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
+import type { ReviewRound } from "./review-record.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
@@ -729,12 +730,12 @@ export class Board {
   /** The merged card's worktree and branch are removed, or removal gave up: it can be reopened again. */
   endCleanup(cardId: string): void { this.cleaningUp.delete(cardId); }
   /** Done cards on this board that Topiary merged into local main (`approvals.merged=1`), with the approved candidate. */
-  listLocalMerges(repo: string): { card: Card; candidate: string }[] {
-    const rows = this.db.prepare(`SELECT approvals.cardId, approvals.candidate FROM approvals JOIN cards ON cards.id=approvals.cardId
+  listLocalMerges(repo: string): { card: Card; candidate: string; runId: string }[] {
+    const rows = this.db.prepare(`SELECT approvals.cardId, approvals.candidate, approvals.runId FROM approvals JOIN cards ON cards.id=approvals.cardId
       WHERE cards.repo=? AND cards.status='done' AND approvals.merged=1
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE external_integrations.cardId=cards.id)
-      ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string }[];
-    return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate }));
+      ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string; runId: string }[];
+    return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate, runId: row.runId }));
   }
   /**
    * A locally merged card was published as a pull request: drop the local integration record and move it back to
@@ -1375,6 +1376,22 @@ export class Board {
   /** How many times the agent reviewer has sent this card back to its implementer. */
   reviewerSendBacks(cardId: string): number {
     return (this.db.prepare(`SELECT ${reviewerSendBackCount} AS n FROM cards WHERE id=?`).get(cardId) as { n: number } | undefined)?.n ?? 0;
+  }
+  /** Records an agent review that reached a verdict as one of its card's review rounds, redacted field by field. */
+  recordReviewRound(cardId: string, round: ReviewRound): void {
+    this.db.prepare("INSERT INTO review_rounds(cardId, runId, at, verdict, reason, reviewedTree, findings, fixItems, criteria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(cardId, round.runId, now(), round.verdict, redact(round.reason).slice(0, 4000), round.reviewedTree, JSON.stringify(redactValue(round.findings)), JSON.stringify(round.fixItems), JSON.stringify(redactValue(round.criteria)));
+  }
+  /** The card's review rounds up to and including those of attempt `runId`, oldest first, redacted as they are decoded. */
+  listReviewRounds(cardId: string, runId: string): ReviewRound[] {
+    const rows = this.db.prepare(`SELECT r.runId, r.verdict, r.reason, r.reviewedTree, r.findings, r.fixItems, r.criteria FROM review_rounds r JOIN runs ON runs.id=r.runId
+      WHERE r.cardId=? AND runs.attempt <= (SELECT attempt FROM runs WHERE id=?) ORDER BY r.id`).all(cardId, runId) as Record<keyof ReviewRound, string>[];
+    return rows.map(row => {
+      const findings = readFindings(row.findings), items = (() => { try { return JSON.parse(row.fixItems) as unknown; } catch { return []; } })();
+      // A change's fix-list item stays with it only while the list reads in order; findings that no longer read drop it.
+      const fixItems = Array.isArray(items) && items.length === findings.length ? items.map(item => Number.isInteger(item) ? item as number : null) : findings.map(() => null);
+      return redactValue({ ...row, findings, fixItems, criteria: readCriteria(row.criteria) });
+    });
   }
   /**
    * Changes the agent reviewer requested on this run, if any, blockers first. Redacted as they are decoded: a row stored

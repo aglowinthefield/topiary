@@ -570,6 +570,14 @@ ${checkFragment}`;
   async comment(repo: string, number: number, body: string): Promise<void> {
     await this.gh(["pr", "comment", String(number), "--repo", repo, "--body", commentBody(body)]);
   }
+  /**
+   * Posts an inline review comment on `commit` of a PR: on `line` of `path` in the new file, or on the whole file when
+   * there is no line. GitHub refuses a line outside the PR's diff. The body is redacted.
+   */
+  async reviewComment(repo: string, number: number, commit: string, path: string, line: number | undefined, body: string): Promise<void> {
+    await this.gh(["api", "-X", "POST", `repos/${repo}/pulls/${number}/comments`, "-f", `body=${commentBody(body)}`, "-f", `commit_id=${commit}`, "-f", `path=${path}`,
+      ...(line ? ["-F", `line=${line}`, "-f", "side=RIGHT"] : ["-f", "subject_type=file"])]);
+  }
   /** Reacts to a comment or review found by `cardPullRequests`, by its GraphQL node id. */
   async reactToNode(nodeId: string): Promise<void> {
     await this.gh(["api", "graphql", "-f", "query=mutation($id: ID!, $content: ReactionContent!) { addReaction(input: {subjectId: $id, content: $content}) { reaction { content } } }", "-f", `id=${nodeId}`, "-f", `content=${acknowledgedReaction.toUpperCase()}`]);
@@ -617,7 +625,7 @@ ${checkFragment}`;
  * that changed nothing), since a new comment notifies and an edit does not. Routine progress goes on the status comment
  * (`updatePullRequestStatus`). A comment that fails to post never blocks the work; it is logged.
  */
-async function commentOnPullRequest(github: GitHub, repo: string, number: number | null | undefined, body: string): Promise<void> {
+export async function commentOnPullRequest(github: GitHub, repo: string, number: number | null | undefined, body: string): Promise<void> {
   if (!number) return;
   try { await postPullRequestComment(github, repo, number, body); }
   catch (error) { console.error(`Could not comment on ${repo}#${number}: ${error instanceof Error ? error.message : String(error)}`); }

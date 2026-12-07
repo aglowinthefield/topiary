@@ -23,6 +23,8 @@ const setChecks = (f: Fixture, states: Record<string, string>) => {
 const mainSha = (f: Fixture) => git(f.origin, "rev-parse", "main");
 const merges = (f: Fixture) => f.calls().filter(call => call[0] === "pr" && call[1] === "merge");
 const sync = (f: Fixture) => f.sync.syncBoard(f.repoBoard.id);
+/** PR comments other than the review record Topiary posts when it opens the PR (see tests/review-record.test.ts). */
+const laterComments = (f: Fixture) => f.comments().filter(item => !item.body.startsWith("Topiary's agent reviewer checked this work"));
 const db = <T>(f: Fixture, use: (db: DatabaseSync) => T) => { const handle = new DatabaseSync(join(f.dir, "board.sqlite")); try { return use(handle); } finally { handle.close(); } };
 
 /**
@@ -281,7 +283,7 @@ test("auto-merge: on a board whose main has .mergify.yml, the PR is queued with 
     await sync(f);
     await sync(f);
     assert.deepEqual(merges(f), []);
-    assert.deepEqual(f.comments().map(item => item.body), ["@mergifyio queue"]);
+    assert.deepEqual(laterComments(f).map(item => item.body), ["@mergifyio queue"]);
     assert.deepEqual(f.board.queuesOf("acme/widgets", 100), ["mergify"]);
     assert.match(f.board.listCardEvents(card.id).at(-1)?.reason ?? "", /posted @mergifyio queue on pull request #100 automatically: the agent reviewer approved attempt 1/);
   } finally { f.cleanup(); }
@@ -330,7 +332,7 @@ test("auto-merge: a head changed during the last locked Git check receives no qu
     };
     await sync(f);
     assert.equal(calls, 3);
-    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(laterComments(f), []);
     assert.deepEqual(f.board.queuesOf("acme/widgets", 100), []);
   } finally { f.cleanup(); }
 });
@@ -350,7 +352,7 @@ test("auto-merge: a PR head GitHub reports changed after Topiary waited for the 
     };
     await sync(f);
     assert.equal(calls, 2, "the queue path read GitHub again after taking the branch");
-    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(laterComments(f), []);
     assert.deepEqual(f.board.queuesOf("acme/widgets", 100), []);
     assert.equal(f.board.beginAutoMerge(card.id), true, "the card is not left held");
   } finally { f.cleanup(); }
@@ -371,7 +373,7 @@ test("auto-merge: no run starts on a card while its queue comment is in flight, 
     };
     await sync(f);
     assert.ok(pushed);
-    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(laterComments(f), []);
     // The next pass queues it, holding the card while the comment is slow.
     const post = f.github.comment.bind(f.github);
     let release!: () => void, posting = false;
@@ -382,7 +384,7 @@ test("auto-merge: no run starts on a card while its queue comment is in flight, 
     assert.throws(() => f.board.claim(card.id), /Topiary is merging this card's pull request/);
     release();
     await pass;
-    assert.deepEqual(f.comments().map(item => item.body), ["@mergifyio queue"]);
+    assert.deepEqual(laterComments(f).map(item => item.body), ["@mergifyio queue"]);
     assert.equal(f.board.beginAutoMerge(card.id), true, "the hold ends with the comment");
     f.board.endAutoMerge(card.id);
   } finally { f.cleanup(); }
@@ -656,7 +658,7 @@ test("auto-merge: an explicit push URL outside the board stops automatic queuing
     git(f.repo, "config", "remote.origin.pushurl", "https://github.com/other/widgets");
     await sync(f);
     assert.match(f.board.getCard(card.id)!.prError ?? "", /set remote.origin.pushurl to a single GitHub URL/);
-    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(laterComments(f), []);
   } finally { f.cleanup(); }
 });
 
@@ -671,6 +673,6 @@ test("auto-merge: a config error in an otherwise healthy PR batch leaves the met
     assert.equal(f.board.getBoard(f.repoBoard.id)!.mergeMethod, null);
     assert.equal(f.board.getCard(card.id)!.prChecks, "passing");
     assert.deepEqual(merges(f), []);
-    assert.deepEqual(f.comments(), []);
+    assert.deepEqual(laterComments(f), []);
   } finally { f.cleanup(); }
 });
