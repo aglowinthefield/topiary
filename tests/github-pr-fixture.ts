@@ -192,6 +192,14 @@ if (args[0] === "api" && /\\/issues\\/(\\d+\\/comments|comments\\/\\d+)$/.test(a
   if (method === "PATCH") { found.body = body; fs.writeFileSync(store, JSON.stringify(comments)); console.log("{}"); process.exit(0); }
   console.log(found.body); process.exit(0);
 }
+// Inline review comments go to review-comments.log as their fields. review-comment-error fails every one, and
+// review-line-error refuses a comment on a line, as GitHub does for a line outside the diff.
+if (args[0] === "api" && /\\/pulls\\/\\d+\\/comments$/.test(args.find(arg => arg.startsWith("repos/")) ?? "")) {
+  const fields = Object.fromEntries(args.flatMap((arg, i) => /^-[fF]$/.test(args[i - 1] ?? "") ? [[arg.slice(0, arg.indexOf("=")), args[i - 1] === "-F" ? Number(arg.slice(arg.indexOf("=") + 1)) : arg.slice(arg.indexOf("=") + 1)]] : []));
+  if (fs.existsSync(path.join(dir, "review-comment-error")) || (fields.line && fs.existsSync(path.join(dir, "review-line-error")))) { console.error("gh: Validation Failed: line could not be resolved (HTTP 422)"); process.exit(1); }
+  fs.appendFileSync(path.join(dir, "review-comments.log"), JSON.stringify({ number: Number(args.find(arg => arg.startsWith("repos/")).match(/pulls\\/(\\d+)/)[1]), ...fields }) + "\\n");
+  console.log("{}"); process.exit(0);
+}
 if (args[0] === "api") {
   const read = name => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : undefined;
   if (args[1].endsWith("/rules/branches/main")) { console.log(read("rules.json") ?? "[]"); process.exit(0); }
@@ -244,6 +252,8 @@ export function fixture(wtBin?: string, integration: "github-pr" | "default" = "
     assert.ok(found.length <= 1, `one status comment on #${number}, not ${found.length}`);
     return (found[0]?.body ?? "").split("\n").filter(line => line.startsWith("- ")).map(line => line.replace(/^- \d{4}-\d\d-\d\d \d\d:\d\d UTC: /, ""));
   };
+  /** Inline review comments posted on pull requests, with the fields Topiary sent. */
+  const reviewComments = () => existsSync(join(ghDir, "review-comments.log")) ? readFileSync(join(ghDir, "review-comments.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { number: number; body: string; commit_id: string; path: string; line?: number; side?: string; subject_type?: string }) : [];
   const calls = () => existsSync(join(ghDir, "calls.log")) ? readFileSync(join(ghDir, "calls.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]) : [];
   /** Lands a commit on origin/main from another clone, as other merged work would. */
   const landUpstream = (name: string) => {
@@ -259,7 +269,7 @@ export function fixture(wtBin?: string, integration: "github-pr" | "default" = "
     return git(upstream, "rev-parse", "HEAD");
   };
   const cleanup = () => { board.close(); process.env.PATH = previousPath; delete process.env.FAKE_GH_DIR; delete process.env.FAKE_GH_ORIGIN; rmSync(dir, { recursive: true, force: true }); };
-  return { dir, ghDir, origin, repo, upstream, data, fakePi, board, repoBoard, github, sync, prs, setPrs, calls, comments, statusComments, status, landUpstream, squashMerge, cleanup };
+  return { dir, ghDir, origin, repo, upstream, data, fakePi, board, repoBoard, github, sync, prs, setPrs, calls, comments, reviewComments, statusComments, status, landUpstream, squashMerge, cleanup };
 }
 export type Fixture = ReturnType<typeof fixture>;
 
@@ -297,7 +307,10 @@ export async function reviewedCard(f: Fixture, title = "Add feature") {
 export async function approve(f: Fixture, cardId: string) {
   const card = f.board.getCard(cardId)!;
   const integration = new Integration(f.board, f.data);
-  return integration.openPullRequest(card, integration.review(card).fingerprint, f.github);
+  const opened = await integration.openPullRequest(card, integration.review(card).fingerprint, f.github);
+  // The review record is posted in the background; tests read what GitHub got once it has settled.
+  await integration.reviewRecordsPosted();
+  return opened;
 }
 
 export const externalRow = (f: Fixture, cardId: string) => {

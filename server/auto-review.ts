@@ -61,6 +61,8 @@ export type ReviewerVerdict = {
   knownGaps?: Finding[];
   /** What the reviewer checked: each acceptance criterion, fix-list item and persona invariant, and what it found. */
   criteria?: CriterionCheck[];
+  /** For each of `changes`, the fix-list item it asks for again, or null; left out when none does. */
+  fixItems?: (number | null)[];
 };
 /** The prompt asks for at most this many checks only a person can do, each shorter than `maxHumanCheckLength`. A verdict over either still counts: the review is already paid for. */
 const maxHumanChecks = 8;
@@ -828,10 +830,16 @@ export function reviewerVerdict(
             (fixItem !== undefined && (fixItem as number) <= scope.fixList) ||
             (criterion !== undefined &&
               namesCriterion(scope.body, criterion as string))));
-      return { severity: finding.severity, finding, rests };
+      return {
+        severity: finding.severity,
+        finding,
+        rests,
+        fixItem: (fixItem as number | undefined) ?? null,
+      };
     }),
   );
-  const kept = changes.filter((item) => item.rests).map((item) => item.finding),
+  const keptItems = changes.filter((item) => item.rests),
+    kept = keptItems.map((item) => item.finding),
     moved = changes.filter((item) => !item.rests).map((item) => item.finding);
   const knownGaps = bySeverity([...moved, ...gaps]).slice(0, maxKnownGaps);
   const note = moved.length
@@ -847,6 +855,9 @@ export function reviewerVerdict(
       verdict: "request_changes",
       reason: fields.reason + note,
       changes: kept,
+      ...(keptItems.some((item) => item.fixItem !== null)
+        ? { fixItems: keptItems.map((item) => item.fixItem) }
+        : {}),
       ...extra,
     };
   return {
@@ -1189,6 +1200,19 @@ export class AutoReview {
         requests: verdict.changes,
         criteria: verdict.criteria,
       };
+      // Every review that reached a verdict is a round of the pull request's review record, recorded before an approval
+      // opens that pull request. Topiary's own merge conflict verdict is not a review.
+      if (!onMain.conflict)
+        this.board.recordReviewRound(card.id, {
+          runId: run.id,
+          verdict: verdict.verdict,
+          reason: verdict.reason,
+          reviewedTree: reviewed.tree,
+          findings: verdict.changes ?? [],
+          fixItems:
+            verdict.fixItems ?? (verdict.changes ?? []).map(() => null),
+          criteria: verdict.criteria ?? [],
+        });
       // Topiary's own conflict repair on a local board is never sent back for another run: its findings go to a person.
       const repair =
         !pullRequests && this.board.repairMergeRun(card.id) === run.id;

@@ -360,6 +360,8 @@ test("github-pr: an approval during which a parent merged does not open the PR u
     assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["without-parent", "with-parent"], "the second review saw the parent's changes");
     assert.equal(f.board.getAutoReviewJob(run.id)?.state, "pull_request");
     assert.deepEqual(f.prs().map(item => item.headRefName), [`topiary/${parent.id}`, `topiary/${child.id}`]);
+    // The child's PR posts its review record in the background; let it finish before the fake GitHub goes away.
+    await integration.reviewRecordsPosted();
   } finally { f.cleanup(); }
 });
 
