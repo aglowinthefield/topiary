@@ -1409,7 +1409,7 @@ test("a binary-file hand-off is reused when only main moved, but a reviewer fail
 
 test("the reviewer can send back any concrete problem on a first review, but only fix-list items, criteria, regressions and blockers on a re-review", () => {
   const fresh = reviewerPrompt({ title: "t", body: "b" }, "DIFF", { report: "Fixed it" });
-  assert.match(fresh, /make them one change: its why names the kind, and its fix gives the rule every instance must follow/);
+  assert.match(fresh, /make them one change: its why names the kind, and its fix gives the rule every instance must follow, then lists every instance you found by path and line, and ends with the search that finds them/);
   const firstReviewRule = /Use request_changes for a concrete problem in the code/;
   assert.match(fresh, firstReviewRule);
   assert.doesNotMatch(fresh, /re-review/);
@@ -1418,6 +1418,8 @@ test("the reviewer can send back any concrete problem on a first review, but onl
   assert.match(again, /The fix list, numbered:\n1\. Blocker · Security: Secrets in logs \(`server\/log\.ts:4`\)/);
   assert.match(again, /an earlier reviewer's claims, not facts, so verify each one/);
   assert.match(again, /First check each fix-list item against the current work: done, partly done, not done, or not valid/);
+  assert.match(again, /it is done when every instance it lists is fixed and the search it gives, which you run again, finds no more/, "a kind-level item is bounded by its instances and search");
+  assert.match(again, /An instance you find some other way is a known gap, never a reason to call the item partly done, unless it is a blocker/);
   assert.match(again, /Then review what changed since the last review: run `git diff aaa111 bbb222`\. If Git cannot find a tree/);
   assert.doesNotMatch(again, firstReviewRule);
   assert.match(again, /Use request_changes only for an unmet criterion, an unresolved fix-list item, a regression you reproduced, or a blocker/);

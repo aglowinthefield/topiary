@@ -283,7 +283,7 @@ test("the agent reviewer's requested changes still reach the run after a failed 
     assert.equal(retry.attempt, 3);
     const prompt = readFileSync(promptFile, "utf8");
     assert.match(prompt, /Compute the limit once/);
-    assert.match(prompt, /When a change names a kind of problem[^.]*fix every instance of that kind in the work, not only the ones it lists, and say in your report how you found every instance/);
+    assert.match(prompt, /When a change names a kind of problem[^.]*run the search it gives and fix every instance of that kind it finds[^.]*say in your report how you found every instance/);
     assert.match(prompt, /Start your report with numbered answers to these changes, in their order[^.]*\. The next review[^.]*reads only the start of a long report, so put the answers before any verification log/);
     board.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
