@@ -23,8 +23,12 @@ const reviewerSays = (verdict: object) => [
 const approvingReviewer = reviewerSays({ verdict: "approve", reason: "The resolution keeps both sides" });
 const changesReviewer = reviewerSays({ verdict: "request_changes", reason: "The resolution drops a line", changes: [{ severity: "blocker", category: "bug", title: "Drops a line", why: "The heading is lost.", fix: "Keep the main side's heading", path: "README.md" }] });
 
+/**
+ * Polls for an effect of a real fake-Pi run. A loaded Windows runner has taken over 10 s for one such run, with single
+ * Git calls taking seconds, so the bound leaves room under the runner's 120 s test timeout instead.
+ */
 async function waitFor(predicate: () => boolean) {
-  const end = Date.now() + 10_000;
+  const end = Date.now() + 60_000;
   while (!predicate()) {
     if (Date.now() > end) throw new Error("Timed out");
     await new Promise(resolve => setTimeout(resolve, 25));
