@@ -42,14 +42,17 @@ test("a server exit rejects startup with stderr even when a descendant inherits 
   writeFileSync(
     fixture,
     `import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
-const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "inherit"] });
-writeFileSync(${JSON.stringify(pidFile)}, String(descendant.pid));
+import { appendFileSync } from "node:fs";
+// The descendant must not inherit NODE_OPTIONS: it would preload this file too and spawn another, a chain that
+// outlives the test (12 idle node processes leaked per run). Every process that preloads it records its
+// descendant, since more than one may.
+const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, NODE_OPTIONS: "" } });
+appendFileSync(${JSON.stringify(pidFile)}, descendant.pid + "\\n");
 console.error("startup stderr sentinel");
 `,
   );
   t.after(() => {
-    if (existsSync(pidFile)) kill(Number(readFileSync(pidFile, "utf8")));
+    if (existsSync(pidFile)) for (const pid of readFileSync(pidFile, "utf8").split("\n").filter(Boolean)) kill(Number(pid));
     rmSync(home, { recursive: true, force: true });
   });
 
