@@ -15,7 +15,7 @@ import { startServer } from "./server.js";
 // /api/boards.
 
 const cli = fileURLToPath(new URL("../scripts/topiary.mjs", import.meta.url));
-const waitingFields = ["id", "title", "repo", "status", "reviewWait", "reviewAction", "reviewSince", "updatedAt", "failureSummary"];
+const waitingFields = ["id", "title", "repo", "status", "reviewWait", "reviewAction", "reviewSince", "updatedAt", "failureSummary", "prState", "prChecks"];
 
 function gitRepo(path: string) {
   mkdirSync(path, { recursive: true });
@@ -82,7 +82,7 @@ test("the server's running view is the one the CLI built from the three lists", 
     assert.deepEqual(view.waiting.map((item: { title: string }) => item.title), ["Your turn to review", "Spent the daily start", "Also failed"]);
     assert.ok(view.waiting[1].updatedAt < view.waiting[2].updatedAt, "the Failed cards are ordered by distinct times, not a tie");
     assert.deepEqual(view.queued, { total: 1, runs: 1, reviews: 0, drafts: 0, prs: 0 });
-    // Each waiting card keeps the nine fields a pane shows, with the values the full card has.
+    // Each waiting card keeps the eleven fields a pane shows, with the values the full card has.
     for (const item of view.waiting) {
       const full = cards.find((other: { id: string }) => other.id === item.id);
       assert.deepEqual(item, Object.fromEntries(waitingFields.map(field => [field, full[field]])));
@@ -101,7 +101,7 @@ test("the server's running view is the one the CLI built from the three lists", 
 test("topiary running asks a server that has the view once, and does not fall back on other errors", async () => {
   const paths: string[] = [];
   let failing = false;
-  const view = { active: [], waiting: [{ id: "c1", title: "Fix it", repo: "/code/app", status: "failed", reviewWait: null, reviewAction: null, reviewSince: null, updatedAt: "2026-01-01T00:00:00Z", failureSummary: "Timed out" }], queued: { total: 0, runs: 0, reviews: 0, drafts: 0, prs: 0 } };
+  const view = { active: [], waiting: [{ id: "c1", title: "Fix it", repo: "/code/app", status: "failed", reviewWait: null, reviewAction: null, reviewSince: null, updatedAt: "2026-01-01T00:00:00Z", failureSummary: "Timed out", prState: null, prChecks: null }], queued: { total: 0, runs: 0, reviews: 0, drafts: 0, prs: 0 } };
   const server = createServer((req, res) => {
     paths.push(req.url ?? "");
     res.setHeader("content-type", "application/json");
