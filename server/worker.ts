@@ -843,6 +843,8 @@ export class Worker {
       // The wrap-up message matters more; once it is sent, a step-back message would only distract from the report.
       let steered = false;
       if (!existsSync(wrapUpSent)) try { steer(STUCK_MESSAGE); steered = true; } catch (error) { console.error(`Could not steer run ${run.id} out of a loop:`, error); }
+      // In the same transaction as the offset this event is applied at, so a restarted server does not record it again.
+      if (steered) this.board.recordIntervention(run.cardId, run.id, "stuck_steer");
       this.board.append(run.id, `\nThis run may be stuck: it ${reason}.${steered ? " Topiary asked Pi to step back and try a different approach." : ""}\n`);
     };
     const applyEffect = (effect: PiEffect) => {
@@ -892,12 +894,19 @@ export class Worker {
           break;
       }
     };
-    /** The wrap-up notice, once, whether this server or the shim (while no server ran) sent the message. */
+    /**
+     * The wrap-up notice, once, whether this server or the shim (while no server ran) sent the message. It is recorded
+     * at the time the marker holds, which is when it was sent; a marker a shim started before that change left empty
+     * gives its file time instead.
+     */
     const noticeWrapUp = () => {
       if (wrapUpNoticed || !existsSync(wrapUpSent)) return;
       wrapUpNoticed = true;
+      const written = readFileSync(wrapUpSent, "utf8").trim();
+      const sentAt = Number.isNaN(Date.parse(written)) ? statSync(wrapUpSent).mtime.toISOString() : written;
       this.board.transaction(() => {
         this.board.append(run.id, `\nTopiary asked Pi to stop starting new work and write its report: the ${timeoutLabel} is ${Math.round((deadline - spec.wrapUpAt) / 60_000)} min away.\n`);
+        this.board.recordIntervention(run.cardId, run.id, "wrap_up", sentAt);
         this.board.recordEventsOffset(run.id, consumed, checkpoint());
       });
     };
@@ -987,7 +996,7 @@ export class Worker {
     // Steer the run to write its report before the timeout kills it; a SIGTERM loses the report and the next attempt starts blind.
     const wrapUpTimer = setTimeout(() => {
       if (piExited()) return;
-      try { writeFileSync(wrapUpSent, "", { flag: "wx" }); steer(spec.wrapUpMessage); }
+      try { writeFileSync(wrapUpSent, new Date().toISOString(), { flag: "wx" }); steer(spec.wrapUpMessage); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") console.error(`Could not ask run ${run.id} to wrap up:`, error); }
       if (!replaying) noticeWrapUp();
     }, Math.max(0, spec.wrapUpAt - Date.now()));

@@ -20,7 +20,7 @@ import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
 import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/repo-appearance.js";
-import { parseTime, type StatsInput } from "./stats.js";
+import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
 import { awaitsAutoReview, deriveStage, handoffText, readFacts, reviewable, type ReviewFacts } from "./lifecycle.js";
@@ -193,6 +193,15 @@ const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoRe
 /** Where a card was created: the board's own UI, or anywhere else (CLI, chat, agents, GitHub, plans). */
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
+/** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry. */
+const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
+/** How the card event `keepAutoReview` writes begins: a kept hand-off, which Statistics counts from it. */
+const keptHandoffNote = "Kept the agent reviewer's hand-off";
+/**
+ * The start lines of the automatic retries that start at once (server/worker.ts): the narration-free retry and the
+ * automatic fresh-session recovery. The group that matched holds the attempt retried.
+ */
+const automaticRetryStart = /^Attempt \d+ started (?:without the narration instruction, in a fresh session, because Anthropic blocked attempt (\d+) as reverse engineering|in a fresh session to recover from attempt (\d+)'s rejected session history \(automatic\))$/;
 
 /**
  * Whether a run's Pi process may still be running. On Linux a PID counts only while its working directory is the run's
@@ -342,7 +351,7 @@ export class Board {
       this.settleConflictRepair(run.cardId, run.id, true);
       this.explain(run.cardId, "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed");
     } else {
-      this.explain(run.cardId, "The server restarted while Pi was running; its process is gone, so the card was released and will start again");
+      this.explain(run.cardId, restartRetryNote);
       this.queueStart(run.cardId, { why: `after a server restart cut off attempt ${run.attempt}` });
     }
   }
@@ -1240,12 +1249,12 @@ export class Board {
   }
   /**
    * Every run, agent review (not hand-offs reused without one) and card, for the Statistics page and /metrics to aggregate; see server/stats.ts.
-   * `churn` adds what only the Statistics churn panel reads: each run's kind and whether Topiary timed it out or a person stopped it, and each send-back's text.
-   * It reads card history and review comments, so /metrics leaves it off.
+   * `churn` adds what only the Statistics page reads: each run's kind and whether Topiary timed it out or a person stopped it, each send-back's text,
+   * and every orchestration intervention. It reads card history and review comments, so /metrics leaves it off.
    */
   statsInput({ churn = false } = {}): StatsInput {
-    const rows = this.db.prepare(`SELECT cards.repo AS repo, runs.id, runs.cardId, runs.attempt, runs.status, runs.startedBy, runs.agent, runs.ciFix, runs.startedAt, runs.finishedAt, runs.cost, runs.inputTokens, runs.outputTokens, runs.cacheReadTokens, runs.cacheWriteTokens, runs.cacheTasks, runs.cacheHits, runs.cacheSavedMs${churn ? ", runs.recoveryOf, runs.error" : ""} FROM runs JOIN cards ON cards.id=runs.cardId WHERE runs.startedAt IS NOT NULL`).all() as (Omit<StatsInput["runs"][number], "kind" | "timedOut" | "stopped"> & { recoveryOf?: string | null; error?: string | null })[];
-    const reviews = this.db.prepare(`SELECT cards.repo AS repo, job.cardId, job.state, job.agent, job.startedAt, job.finishedAt, job.cost${churn ? ", job.details, job.changes" : ""} FROM auto_review_jobs job JOIN cards ON cards.id=job.cardId WHERE job.reusedFrom=''`).all() as (StatsInput["reviews"][number] & { details?: string; changes?: string })[];
+    const rows = this.db.prepare(`SELECT cards.repo AS repo, runs.id, runs.cardId, runs.attempt, runs.status, runs.startedBy, runs.agent, runs.ciFix, runs.startedAt, runs.finishedAt, runs.cost, runs.inputTokens, runs.outputTokens, runs.cacheReadTokens, runs.cacheWriteTokens, runs.cacheTasks, runs.cacheHits, runs.cacheSavedMs${churn ? ", runs.recoveryOf, runs.error, runs.retryScheduled" : ""} FROM runs JOIN cards ON cards.id=runs.cardId WHERE runs.startedAt IS NOT NULL`).all() as (Omit<StatsInput["runs"][number], "kind" | "timedOut" | "stopped"> & { recoveryOf?: string | null; error?: string | null; retryScheduled?: number })[];
+    const reviews = this.db.prepare(`SELECT cards.repo AS repo, job.cardId, job.state, job.agent, job.startedAt, job.finishedAt, job.cost${churn ? ", job.runId, job.details, job.changes" : ""} FROM auto_review_jobs job JOIN cards ON cards.id=job.cardId WHERE job.reusedFrom=''`).all() as (StatsInput["reviews"][number] & { runId?: string; details?: string; changes?: string })[];
     const input = {
       cards: this.db.prepare(`SELECT repo, id, title, status, createdAt, updatedAt, reviewRounds, ciReworks, attempts FROM (SELECT cards.*, (SELECT COUNT(*) FROM runs WHERE runs.cardId=cards.id) AS attempts, (SELECT COUNT(DISTINCT rc.runId) FROM review_comments rc WHERE rc.cardId=cards.id AND rc.state='requested') AS reviewRounds FROM cards)`).all() as StatsInput["cards"],
       closes: this.db.prepare(`SELECT cards.repo AS repo, e.at, e.closeReason AS reason FROM card_events e JOIN cards ON cards.id=e.cardId WHERE e.closeReason IS NOT NULL`).all() as StatsInput["closes"],
@@ -1260,18 +1269,80 @@ export class Board {
     for (const row of rows) byCard.set(row.cardId, [...(byCard.get(row.cardId) ?? []), row]);
     const kinds = new Map<string, RunKind>();
     for (const [cardId, runs] of byCard) for (const [id, kind] of classifyRuns(runs, events.get(cardId) ?? [], requested)) kinds.set(id, kind);
+    // Only a send-back saves the reviewer's requested changes, as reviewerSendBacks counts them. Its reason follows one of
+    // two prefixes: the send-back's own, or the one handOffSendBack writes when the rerun could not start.
+    const judged = reviews.map(({ runId = "", details = "", changes = "", ...review }) => {
+      const comments = redactValue(readFindings(changes)).map(finding => [finding.title, finding.why, finding.fix].filter(Boolean).join("\n"));
+      const reason = details.replace(/^(?:Sent back to the implementer|Agent requested changes, but the rerun could not start): /, "");
+      return { runId, review: { ...review, sendBack: comments.length ? `${reason}\n${comments.join("\n")}`.trim() : null } };
+    });
     return {
       ...input,
       // Timeouts and stops come from the line Topiary writes when it stops a run, as the worker reads it to continue a timed-out session.
-      runs: rows.map(({ recoveryOf: _recoveryOf, error = null, ...row }) => ({ ...row, kind: kinds.get(row.id) ?? "first", timedOut: isRunTimeout(error), stopped: isManualStop(error) })),
-      // Only a send-back saves the reviewer's requested changes, as reviewerSendBacks counts them. Its reason follows one of
-      // two prefixes: the send-back's own, or the one handOffSendBack writes when the rerun could not start.
-      reviews: reviews.map(({ details = "", changes = "", ...review }) => {
-        const comments = redactValue(readFindings(changes)).map(finding => [finding.title, finding.why, finding.fix].filter(Boolean).join("\n"));
-        const reason = details.replace(/^(?:Sent back to the implementer|Agent requested changes, but the rerun could not start): /, "");
-        return { ...review, sendBack: comments.length ? `${reason}\n${comments.join("\n")}`.trim() : null };
-      }),
+      runs: rows.map(({ recoveryOf: _recoveryOf, error = null, retryScheduled: _retry, ...row }) => ({ ...row, kind: kinds.get(row.id) ?? "first", timedOut: isRunTimeout(error), stopped: isManualStop(error) })),
+      reviews: judged.map(item => item.review),
+      interventions: this.interventions(rows, kinds, events, judged),
     };
+  }
+  /**
+   * Every orchestration intervention, for Statistics. Those Topiary already stores are derived here, and each links the
+   * run it started only when that run's start line says it is that intervention's:
+   * - CI fixes and conflict repairs from `runs.ciFix`, and hook send-backs from the other runs of kind ci_fix.
+   * - Reviewer send-backs from `auto_review_jobs`, with the next attempt when it is a send-back.
+   * - Automatic retries from all four ways Topiary starts one: a provider backoff (`runs.retryScheduled`, taken up by
+   *   auto-pickup), a server restart (`restartRetryNote`, then `queueStart`), and the narration-free retry and the
+   *   automatic fresh-session recovery, which start at once and say so in their start lines (server/worker.ts).
+   * - Kept hand-offs from the card event `keepAutoReview` writes (`keptHandoffNote`), on the run current then.
+   * The rest come from the `interventions` table (`recordIntervention`). A card ends merged when it was integrated
+   * (`wasIntegrated`), closed when it is Done without that, and open otherwise.
+   */
+  private interventions(runs: { id: string; cardId: string; attempt: number; ciFix: number; startedBy: string; startedAt: string; finishedAt: string | null; retryScheduled?: number }[], kinds: Map<string, RunKind>,
+    events: Map<string, { reason: string }[]>, reviews: { runId: string; review: { cardId: string; startedAt: string; finishedAt: string | null; sendBack?: string | null } }[]): StatsIntervention[] {
+    const cards = new Map((this.db.prepare(`SELECT id, repo, CASE WHEN status NOT IN ${finishedStatuses} THEN 'open'
+        WHEN EXISTS (SELECT 1 FROM approvals WHERE approvals.cardId=cards.id AND approvals.merged=1) OR EXISTS (SELECT 1 FROM external_integrations x WHERE x.cardId=cards.id) THEN 'merged'
+        ELSE 'closed' END AS ending FROM cards`).all() as { id: string; repo: string; ending: StatsIntervention["ending"] }[]).map(card => [card.id, card]));
+    const key = (cardId: string, attempt: number) => `${cardId}\t${attempt}`;
+    const byId = new Map(runs.map(run => [run.id, run])), byAttempt = new Map(runs.map(run => [key(run.cardId, run.attempt), run]));
+    const startLines = new Map<string, string>();
+    for (const [cardId, list] of events) for (const { reason } of list) { const attempt = /^Attempt (\d+) started/.exec(reason)?.[1]; if (attempt) startLines.set(key(cardId, Number(attempt)), reason); }
+    /** The attempt after `run` when its start line matches `line`, given that attempt's number. */
+    const successor = (run: { cardId: string; attempt: number } | undefined, line: (attempt: number) => RegExp) => {
+      const next = run && byAttempt.get(key(run.cardId, run.attempt + 1));
+      return next && line(next.attempt).test(startLines.get(key(next.cardId, next.attempt)) ?? "") ? next : undefined;
+    };
+    /** The card's run current at `at`: its latest started by then. */
+    const current = (cardId: string, at: string) => {
+      const time = parseTime(at) ?? Infinity;
+      return runs.filter(run => run.cardId === cardId && (parseTime(run.startedAt) ?? Infinity) <= time).sort((a, b) => b.attempt - a.attempt)[0];
+    };
+    const found = this.db.prepare("SELECT cardId, runId, kind, at, NULL AS startedRunId FROM interventions").all() as Omit<StatsIntervention, "repo" | "ending">[];
+    const notes = this.db.prepare("SELECT cardId, at, reason FROM card_events WHERE reason=? OR substr(reason, 1, ?)=?").all(restartRetryNote, keptHandoffNote.length, keptHandoffNote) as { cardId: string; at: string; reason: string }[];
+    for (const note of notes) {
+      const run = current(note.cardId, note.at);
+      if (!run) continue;
+      if (note.reason !== restartRetryNote) { found.push({ cardId: note.cardId, runId: run.id, kind: "kept_handoff", at: note.at, startedRunId: null }); continue; }
+      const retry = successor(run, () => new RegExp(`^Attempt \\d+ started after a server restart cut off attempt ${run.attempt}$`));
+      found.push({ cardId: note.cardId, runId: run.id, kind: "retry", at: note.at, startedRunId: retry?.id ?? null });
+    }
+    for (const run of runs) {
+      const kind = run.ciFix === 2 ? "conflict_repair" : run.ciFix === 1 ? "ci_fix" : kinds.get(run.id) === "ci_fix" ? "hook_send_back" : null;
+      if (kind) found.push({ cardId: run.cardId, runId: run.id, kind, at: run.startedAt, startedRunId: run.id });
+      // A person's Start uses up a scheduled retry, so only auto-pickup's start is the retry.
+      if (run.retryScheduled) found.push({ cardId: run.cardId, runId: run.id, kind: "retry", at: run.finishedAt ?? run.startedAt, startedRunId: successor(run, attempt => new RegExp(`^Attempt ${attempt} started by auto-pickup$`))?.id ?? null });
+      const retried = automaticRetryStart.exec(startLines.get(key(run.cardId, run.attempt)) ?? "")?.slice(1).find(Boolean);
+      const of = retried && byAttempt.get(key(run.cardId, Number(retried)));
+      if (of) found.push({ cardId: run.cardId, runId: of.id, kind: "retry", at: run.startedAt, startedRunId: run.id });
+    }
+    for (const { runId, review } of reviews) {
+      if (!review.sendBack) continue;
+      const rerun = byId.get(runId) && byAttempt.get(key(review.cardId, byId.get(runId)!.attempt + 1));
+      found.push({ cardId: review.cardId, runId, kind: "send_back", at: review.finishedAt ?? review.startedAt, startedRunId: rerun && kinds.get(rerun.id) === "send_back" ? rerun.id : null });
+    }
+    return found.flatMap(item => { const card = cards.get(item.cardId); return card ? [{ ...item, repo: card.repo, ending: card.ending }] : []; });
+  }
+  /** Records an intervention that leaves no other mark; see `interventions`. A plain write: it never changes a card's stage. */
+  recordIntervention(cardId: string, runId: string, kind: "stuck_steer" | "wrap_up" | "known_gaps", at = now()): void {
+    this.db.prepare("INSERT INTO interventions(cardId, runId, kind, at) VALUES (?, ?, ?, ?)").run(cardId, runId, kind, at);
   }
   /** A card's agent reviews for the UI, newest first, with their findings redacted as `getReviewerChanges` reads them. */
   listAutoReviewJobs(cardId: string): AutoReviewJob[] {
@@ -1316,9 +1387,10 @@ export class Board {
           SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
-      this.db.exec("COMMIT");
+      // In the same transaction: this event is how Statistics counts the keep.
       const source = this.getRun(this.getAutoReviewJob(runId)?.reusedFrom || runId);
-      if (kept) this.noteCard(cardId, `Kept the agent reviewer's hand-off${source && source.id !== runId ? ` on attempt ${source.attempt}` : ""} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
+      if (kept) this.noteCard(cardId, `${keptHandoffNote}${source && source.id !== runId ? ` on attempt ${source.attempt}` : ""} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
+      this.db.exec("COMMIT");
       return kept;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }

@@ -1145,6 +1145,21 @@ test("a failed push never puts its output in the public handoff", async () => {
   } finally { item.close(); }
 });
 
+test("a review whose requested change needs a Non-goal records that Topiary moved it to the known gaps", async () => {
+  const change = { severity: "major", category: "bug", title: "Expiry race", why: "A late resolve loads twice.", fix: "Lock the key.", path: "README.md", nonGoal: "Lookups racing the expiry" };
+  const item = fixture(JSON.stringify({ verdict: "request_changes", reason: "One race", changes: [change] }));
+  try {
+    item.board.setAutoReview(item.repoBoard.id, true);
+    // Enabled before the run finishes, without waiting for the clock to move.
+    item.board.sqlite.prepare("UPDATE boards SET autoReviewEnabledAt='2020-01-01T00:00:00.000Z'").run();
+    const { card, run } = item.reviewedCard();
+    item.board.sqlite.prepare("UPDATE cards SET body=? WHERE id=?").run("Cache lookups by key.\n\n## Non-goals\n\n- Lookups racing the expiry; a late resolve may load twice.", card.id);
+    await item.auto.tick();
+    assert.equal(item.board.getAutoReviewJob(run.id)?.state, "approved", "with the change moved, the verdict is approve");
+    assert.deepEqual(item.board.statsInput({ churn: true }).interventions!.map(entry => [entry.kind, entry.cardId, entry.runId]), [["known_gaps", card.id, run.id]]);
+  } finally { item.close(); }
+});
+
 test("a long handoff keeps every requested change", async () => {
   const changes = Array.from({ length: 10 }, (_, index) => ({ severity: "major", category: "bug", title: `Problem ${index}`, why: "Wrong.", fix: `${"x".repeat(1900)} END${index}`, path: `file${index}.ts` }));
   const item = fixture(JSON.stringify({ verdict: "request_changes", reason: "Many problems", changes }));
@@ -1304,6 +1319,8 @@ test("out of reviewer send-backs, a card only main moved under keeps its hand-of
     assert.notEqual(kept.fingerprint, handedOff.fingerprint);
     assert.equal(kept.fingerprint, f.integration.reviewFingerprint(item.board.getCard(cardId)!), "the hand-off now covers the current work");
     assert.match(item.board.listCardEvents(cardId).at(-1)?.reason ?? "", /^Kept the agent reviewer's hand-off without reviewing again/);
+    const keptHandoffs = () => item.board.statsInput({ churn: true }).interventions!.filter(entry => entry.kind === "kept_handoff").map(entry => entry.runId);
+    assert.deepEqual(keptHandoffs(), [current.run.id], "the same run's kept hand-off is recorded for Statistics");
     const card = item.board.getCard(cardId)!;
     assert.deepEqual({ wait: card.reviewWait, action: card.reviewAction, pushedRun: card.prPushedRunId }, { wait: null, action: "needs_you", pushedRun: current.run.id }, "the draft stays the person's");
     assert.deepEqual({ pushed: f.pushed, candidates: item.board.listAutoPullRequestCandidates(), pending: item.board.listPendingHandoffs(item.repo) }, { pushed: [], candidates: [], pending: [] }, "the pull request is not touched");
@@ -1317,6 +1334,7 @@ test("out of reviewer send-backs, a card only main moved under keeps its hand-of
     assert.deepEqual({ state: copied.state, handoff: copied.handoff, cost: copied.cost, agent: copied.agent, changes: copied.changes, reusedFrom: copied.reusedFrom },
       { state: "needs_human", handoff: handedOff.handoff, cost: 0, agent: "", changes: "", reusedFrom: current.run.id });
     assert.equal(item.board.reviewerSendBacks(cardId), 2, "a kept hand-off is not another send-back");
+    assert.deepEqual(keptHandoffs().sort(), [current.run.id, repair.id].sort(), "the copy counts as a kept hand-off without a record of its own");
     assert.equal(item.board.statsInput().reviews.length, reviewsCounted, "statistics count no review for the copy");
     assert.deepEqual(f.reviewMetric(), metricBefore, "neither do metrics");
     assert.deepEqual(f.history().filter(text => text.startsWith("Agent review of attempt")), ["Agent review of attempt 1 left this for you"], "History reports only the review that ran");
@@ -1358,6 +1376,11 @@ test("a reused hand-off whose attempt then changes is reviewed for real, and His
     assert.ok(f.history().includes("Agent review of attempt 2 left this for you"), "History shows the real review");
     assert.equal(item.board.statsInput().reviews.length, counted + 1, "Statistics count it");
     assert.notDeepEqual(f.reviewMetric(), metric, "metrics count it");
+    // The review that replaced the copy leaves the keep in Statistics, after a restart too.
+    const reopened = new Board(join(item.dir, "board.sqlite"));
+    try {
+      assert.deepEqual(reopened.statsInput({ churn: true }).interventions!.filter(entry => entry.kind === "kept_handoff").map(entry => [entry.cardId, entry.runId]), [[cardId, repair.id]]);
+    } finally { reopened.close(); }
   } finally { item.close(); }
 });
 
