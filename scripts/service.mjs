@@ -78,6 +78,8 @@ WorkingDirectory=${unitText(paths.root)}
 Environment=${unitWord(`PATH=${path}`)}
 EnvironmentFile=-${unitText(paths.envFile)}
 ExecStart=${unitWord(paths.npm)} start
+# npm exits 143 when systemd stops it with SIGTERM; without this every stop or restart marks the unit failed.
+SuccessExitStatus=143
 Restart=always
 RestartSec=5
 
