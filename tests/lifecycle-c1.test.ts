@@ -143,10 +143,7 @@ test("L1 to L5: a person's move refuses a card that changed since they saw it, a
   const card = f.ready();
   assert.throws(() => board.setStatus(card.id, "done", undefined, { from: "triage" }), CardChangedError);
   assert.throws(() => board.closeReview(card.id, { from: "review" }), CardChangedError);
-  const followUp = board.createCard({ title: "Follow-up", body: "", repo, idempotencyKey: "follow-up:run:0" });
-  assert.throws(() => board.setStatus(followUp.id, "ready", undefined, { followUp: { key: "follow-up:run:0", title: "Renamed" } }), CardChangedError);
   assert.equal(f.statusOf(card.id), "ready");
-  assert.equal(f.statusOf(followUp.id), "triage");
 
   board.claim(card.id);
   for (const status of ["triage", "ready", "done"] as const) assert.throws(() => board.setStatus(card.id, status), /Resolve the active or interrupted run first/);

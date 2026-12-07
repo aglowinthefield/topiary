@@ -72,11 +72,8 @@ const section = (page: Page, name: string) => page.getByRole("region", { name })
 const titles = (page: Page, name: string) => section(page, name).getByRole("listitem").allInnerTexts().then(items => items.map(item => item.split("\n")[0]));
 
 // Each repository's cards arrive on their own request, so a section can show nothing or part of its list at first.
-async function eventually<T>(read: () => Promise<T>, expected: T, timeout = 10_000) {
-  let actual = await read();
-  for (const started = Date.now(); !isDeepStrictEqual(actual, expected) && Date.now() - started < timeout; actual = await read())
-    await new Promise(resolve => setTimeout(resolve, 25));
-  assert.deepEqual(actual, expected);
+async function eventually<T>(read: () => Promise<T>, expected: T) {
+  while (!isDeepStrictEqual(await read(), expected)) await new Promise(resolve => setTimeout(resolve, 25));
 }
 
 test("Today opens first and gathers what needs you across every repository", async () => {
@@ -247,81 +244,10 @@ test("review queue walks Review cards oldest first and moves on once a card leav
     await dialog.getByRole("heading", { name: "Card second" }).waitFor();
     // Approving elsewhere (or here) moves the card to Done; the queue follows on the next poll.
     state.cards = state.cards.map(item => item.id === "second" ? { ...item, status: "done" } : item);
-    await dialog.getByRole("heading", { name: "Card third" }).waitFor({ timeout: 10000 });
+    await dialog.getByRole("heading", { name: "Card third" }).waitFor();
     assert.match(await dialog.getByRole("status", { name: "Review queue" }).innerText(), /3 of 3/i);
     await dialog.getByRole("button", { name: "Finish" }).click();
     await page.getByRole("dialog").waitFor({ state: "detached" });
-  } finally { await page.close(); }
-});
-
-test("the review queue shows a follow-up archived after it was dropped as Started, not as new", async () => {
-  const { page } = await open({ cards: [card("parent", "/code/alpha", "review", "2026-03-01T10:00:00.000Z")] });
-  try {
-    // Today's card list leaves archived cards out, so the follow-up's card is only in the follow-ups lookup.
-    const run = { id: "run", cardId: "parent", attempt: 1, status: "review", report: "Done.\n\n## Follow-ups\n- Run the backfill", output: "", error: null, startedAt: "2026-03-01", finishedAt: "2026-03-01", turns: 1, turnsIncomplete: 0, startedBy: "manual", agent: "", lastActivityAt: null, ciFix: 0, failureKind: null, recoveryOf: null, retryScheduled: 0, changedFiles: null };
-    await page.route("**/api/boards/board-a/cards/parent/runs", route => route.fulfill({ json: [run] }));
-    await page.route("**/api/boards/board-a/cards/parent/follow-ups?runId=run", route =>
-      route.fulfill({ json: [{ ...card("dropped", "/code/alpha", "archived", "2026-03-01T11:00:00.000Z"), attempts: 0, idempotencyKey: "follow-up:run:0" }] }));
-    await page.getByRole("button", { name: "Review 1 card" }).click();
-    const row = page.getByRole("dialog").getByTestId("follow-up");
-    // Archived counts as started even with no run, since Today never sees archived cards to tell otherwise.
-    await row.getByText("Started", { exact: true }).waitFor();
-    assert.equal(await row.getByRole("button").count(), 0);
-  } finally { await page.close(); }
-});
-
-test("the review queue shows a follow-up made and archived between polls as Started, not still new", async () => {
-  const { page } = await open({ cards: [card("parent", "/code/alpha", "review", "2026-03-01T10:00:00.000Z")] });
-  try {
-    let lookup: unknown[] = [];
-    const run = { id: "run", cardId: "parent", attempt: 1, status: "review", report: "Done.\n\n## Follow-ups\n- Run the backfill", output: "", error: null, startedAt: "2026-03-01", finishedAt: "2026-03-01", turns: 1, turnsIncomplete: 0, startedBy: "manual", agent: "", lastActivityAt: null, ciFix: 0, failureKind: null, recoveryOf: null, retryScheduled: 0, changedFiles: null };
-    await page.route("**/api/boards/board-a/cards/parent/runs", route => route.fulfill({ json: [run] }));
-    await page.route("**/api/boards/board-a/cards/parent/follow-ups?runId=run", route => route.fulfill({ json: lookup }));
-    await page.getByRole("button", { name: "Review 1 card" }).click();
-    const row = page.getByRole("dialog").getByTestId("follow-up");
-    await row.getByRole("button", { name: "Add to Triage" }).waitFor();
-    // Made and archived elsewhere: Today's card list never holds it, so only the follow-up lookup can say so.
-    lookup = [{ ...card("follow", "/code/alpha", "archived", "2026-03-01T11:00:00.000Z"), title: "Run the backfill", attempts: 0, idempotencyKey: "follow-up:run:0" }];
-    await row.getByText("Started", { exact: true }).waitFor();
-    assert.equal(await row.getByRole("button").count(), 0);
-  } finally { await page.close(); }
-});
-
-test("the review queue turns a Dropped follow-up to Started once it is archived, without reopening the report", async () => {
-  const followUp = { ...card("follow", "/code/alpha", "done", "2026-03-01T11:00:00.000Z"), title: "Run the backfill", attempts: 0, idempotencyKey: "follow-up:run:0" };
-  const { page, state } = await open({ cards: [card("parent", "/code/alpha", "review", "2026-03-01T10:00:00.000Z"), followUp] });
-  try {
-    let lookup = [followUp];
-    const run = { id: "run", cardId: "parent", attempt: 1, status: "review", report: "Done.\n\n## Follow-ups\n- Run the backfill", output: "", error: null, startedAt: "2026-03-01", finishedAt: "2026-03-01", turns: 1, turnsIncomplete: 0, startedBy: "manual", agent: "", lastActivityAt: null, ciFix: 0, failureKind: null, recoveryOf: null, retryScheduled: 0, changedFiles: null };
-    await page.route("**/api/boards/board-a/cards/parent/runs", route => route.fulfill({ json: [run] }));
-    await page.route("**/api/boards/board-a/cards/parent/follow-ups?runId=run", route => route.fulfill({ json: lookup }));
-    await page.getByRole("button", { name: "Review 1 card" }).click();
-    const row = page.getByRole("dialog").getByTestId("follow-up");
-    await row.getByText("Dropped", { exact: true }).waitFor();
-    // Archived elsewhere while the report stays open: it leaves Today's list, and only the lookup says it is archived.
-    lookup = [{ ...followUp, status: "archived" }];
-    state.cards = state.cards.filter(item => item.id !== "follow");
-    await row.getByText("Started", { exact: true }).waitFor();
-    assert.equal(await row.getByRole("button").count(), 0);
-  } finally { await page.close(); }
-});
-
-test("the review queue shows a follow-up dropped and archived between polls as Started, not still in Triage", async () => {
-  const followUp = { ...card("follow", "/code/alpha", "triage", "2026-03-01T11:00:00.000Z"), title: "Run the backfill", attempts: 0, idempotencyKey: "follow-up:run:0" };
-  const { page, state } = await open({ cards: [card("parent", "/code/alpha", "review", "2026-03-01T10:00:00.000Z"), followUp] });
-  try {
-    let lookup = [followUp];
-    const run = { id: "run", cardId: "parent", attempt: 1, status: "review", report: "Done.\n\n## Follow-ups\n- Run the backfill", output: "", error: null, startedAt: "2026-03-01", finishedAt: "2026-03-01", turns: 1, turnsIncomplete: 0, startedBy: "manual", agent: "", lastActivityAt: null, ciFix: 0, failureKind: null, recoveryOf: null, retryScheduled: 0, changedFiles: null };
-    await page.route("**/api/boards/board-a/cards/parent/runs", route => route.fulfill({ json: [run] }));
-    await page.route("**/api/boards/board-a/cards/parent/follow-ups?runId=run", route => route.fulfill({ json: lookup }));
-    await page.getByRole("button", { name: "Review 1 card" }).click();
-    const row = page.getByRole("dialog").getByTestId("follow-up");
-    await row.getByText("In Triage").waitFor();
-    // Someone drops and archives it elsewhere: Today's list just stops including it, and never saw it in Done.
-    lookup = [{ ...followUp, status: "archived" }];
-    state.cards = state.cards.filter(item => item.id !== "follow");
-    await row.getByText("Started", { exact: true }).waitFor();
-    assert.equal(await row.getByRole("button").count(), 0);
   } finally { await page.close(); }
 });
 
@@ -329,10 +255,7 @@ test("the review queue shows a follow-up dropped and archived between polls as S
 const polled = async (page: Page, requests: { method: string; path: string }[]) => {
   const count = () => requests.filter(item => item.method === "GET" && item.path.endsWith("/cards")).length;
   const start = count();
-  for (let waited = 0; count() < start + 2; waited += 100) {
-    assert.ok(waited < 10000, "the page polled the cards");
-    await page.waitForTimeout(100);
-  }
+  while (count() < start + 2) await page.waitForTimeout(100);
 };
 const openToday = (page: Page, name: RegExp, lane = "Needs you") => section(page, lane).getByRole("button", { name }).click();
 const openBoard = async (page: Page, repo: string, title: string, lane?: string) => {
@@ -353,7 +276,7 @@ for (const terminal of ["done", "archived"]) {
       await openToday(page, /Card open/);
       await page.getByRole("dialog").getByRole("heading", { name: "Card open" }).waitFor();
       asStatus(state, "open", terminal);
-      await page.getByRole("dialog").waitFor({ state: "detached", timeout: 10000 });
+      await page.getByRole("dialog").waitFor({ state: "detached" });
     } finally { await page.close(); }
   });
 
@@ -363,7 +286,7 @@ for (const terminal of ["done", "archived"]) {
       await openBoard(page, "alpha", "Card open");
       await page.getByRole("dialog").getByRole("heading", { name: "Card open" }).waitFor();
       asStatus(state, "open", terminal);
-      await page.getByRole("dialog").waitFor({ state: "detached", timeout: 10000 });
+      await page.getByRole("dialog").waitFor({ state: "detached" });
     } finally { await page.close(); }
   });
 }

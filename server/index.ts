@@ -21,6 +21,7 @@ import { PoisonedSessionError, Worker } from "./worker.js";
 import { CommitHookError, Integration, IntegrationConflictError, PushHookError } from "./integration.js";
 import { OriginMain } from "./origin-main.js";
 import { AutoReview, sendBackReason } from "./auto-review.js";
+import { taskState } from "./task-state.js";
 import { AutoPickup } from "./auto-pickup.js";
 import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
@@ -40,7 +41,7 @@ import { acquireLock } from "./lock.js";
 import { parseDiff } from "../src/diff-lines.js";
 import { parseModelList, piModelArgs, validateAgentModels } from "../shared/agent-models.js";
 import { LogBuffer } from "./logs.js";
-import { Updates, installScript, promoteStagedUi } from "./updates.js";
+import { Updates, installScript, promoteStagedUi, updateChannel } from "./updates.js";
 import { PushNotifications } from "./push.js";
 import { Telemetry, doctorCheck, errorType, runOutcome } from "./telemetry.js";
 import { machineChecks, sharedRun } from "./doctor.js";
@@ -185,7 +186,7 @@ board.onRun((event, run) => {
   if (outcome) telemetry.count(outcome);
 });
 integration.onDelivered = kind => telemetry.count(kind === "merge" ? "topiary.merges" : "topiary.pull_requests.opened");
-const updates = process.send ? null : new Updates(process.cwd(), installScript(process.cwd()), () => startDrain(() => shutdown("SIGTERM")));
+const updates = process.send ? null : new Updates(process.cwd(), updateChannel(process.env.TOPIARY_UPDATE_CHANNEL), installScript(process.cwd()), () => startDrain(() => shutdown("SIGTERM")));
 let updateTimer: NodeJS.Timeout | undefined;
 // Browser notifications through Web Push, for browsers that turned them on in Settings. See server/push.ts.
 const push = new PushNotifications(board, board.sqlite, dataDir);
@@ -610,7 +611,13 @@ const routes = routeTable([
     write({ type: "live", live: chats.live(chatId) });
     if (viewing && !res.destroyed) chats.watch(chatId, viewing, query.get("looking") === "1");
   }),
-  route("GET", "/api/boards/:board/cards", {}, ({ res, params }) => { const repoBoard = boardOf(params.board); send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo)))); }),
+  route("GET", "/api/boards/:board/cards", {}, ({ res, params, query }) => {
+    const repoBoard = boardOf(params.board), key = query.get("key");
+    if (key === null) return send(res, 200, worker.withLive(originMain.annotate(repoBoard, board.listCards(repoBoard.repo))));
+    const state = taskState(board, repoBoard.repo, key);
+    if (!state) throw new HttpError(404, `No card on this board has the key ${JSON.stringify(key)}`);
+    send(res, 200, state);
+  }),
   route("POST", "/api/boards/:board/cards", {}, async ({ res, params, body, check }) => {
     boardOf(params.board);
     const input = await body(), key = input.idempotencyKey ?? null;
@@ -626,12 +633,6 @@ const routes = routeTable([
   route("PATCH", "/api/boards/:board/cards/:card", {}, async ({ res, params, body }) => {
     const { repoBoard, item } = cardOf(params), input = await body();
     send(res, 200, board.updateCard(item.id, { ...cardInput(input), repo: repoBoard.repo, from: input.from, checked: input.checked }));
-  }),
-  route("GET", "/api/boards/:board/cards/:card/follow-ups", {}, ({ res, params, query }) => {
-    // One runId per run whose follow-ups are shown: a reviewer suggestion carried over from an earlier attempt keeps its key.
-    const { repoBoard, item } = cardOf(params), runIds = [...new Set(query.getAll("runId"))], runs = new Set(board.listRuns(item.id).map(run => run.id));
-    if (!runIds.length || runIds.some(runId => !runs.has(runId))) throw new Error("runId must name one of this card's runs");
-    send(res, 200, runIds.flatMap(runId => board.listFollowUps(repoBoard.repo, runId)));
   }),
   route("GET", "/api/boards/:board/cards/:card/runs", {}, ({ res, params }) => send(res, 200, board.listRunsWithKinds(cardOf(params).item.id))),
   route("GET", "/api/boards/:board/cards/:card/auto-review", {}, async ({ res, params }) => {
@@ -784,14 +785,14 @@ const routes = routeTable([
   }),
   // Both optional: skipping the reason, or sending no body at all, still closes the card.
   route("POST", "/api/boards/:board/cards/:card/close", {}, async ({ res, params, body }) => {
-    const { item } = cardOf(params), { reason, note, from, followUp } = await body();
-    send(res, 200, board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from, followUp }));
+    const { item } = cardOf(params), { reason, note, from } = await body();
+    send(res, 200, board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from }));
   }),
   route("POST", "/api/boards/:board/cards/:card/status", {}, async ({ res, params, body }) => {
-    const { item } = cardOf(params), { status, withDependencies, from, followUp } = await body();
+    const { item } = cardOf(params), { status, withDependencies, from } = await body();
     // Drag-to-Ready also brings the Triage cards this one waits on; the reply lists every card that moved, this one first.
-    if (withDependencies === true && status === "ready" && !from && !followUp) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
-    send(res, 200, board.setStatus(item.id, status, undefined, { from, followUp }));
+    if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
+    send(res, 200, board.setStatus(item.id, status, undefined, { from }));
   }),
   route("POST", "/api/boards/:board/cards/:card/stop", {}, ({ res, params }) => {
     const run = board.listRuns(cardOf(params).item.id)[0];

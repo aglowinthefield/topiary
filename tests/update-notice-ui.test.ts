@@ -67,6 +67,21 @@ test("pending updates show their changelog and install from the button", async (
   } finally { await close(); }
 });
 
+test("on the release channel the notice names the release and shows its notes instead of commit subjects", async () => {
+  const updates = {
+    channel: "release", installing: false, error: null, restart: true, ui: "old1234",
+    commits: [{ sha: "abc1234", subject: "Topiary card: Follow release tags" }],
+    release: { tag: "v0.3.0", notes: "### Updates\n\n- A service installs the newest release." },
+  };
+  const { page, close } = await openApp({ draining: false, activeRuns: 0, cards: [], updates });
+  try {
+    await page.getByTestId("update-notice-toggle").getByText("Topiary v0.3.0 available").click();
+    const notes = page.getByTestId("update-notice-changelog-list");
+    await notes.getByText("A service installs the newest release.").waitFor();
+    assert.equal(await notes.getByText("Follow release tags").count(), 0);
+  } finally { await close(); }
+});
+
 test("no notice when the server is up to date or does not update itself", async () => {
   for (const updates of [{ commits: [], installing: false, error: null }, null]) {
     const { page, served, close } = await openApp({ draining: false, activeRuns: 0, cards: [], updates });
@@ -92,7 +107,7 @@ test("a UI-only update installs without waiting on runs, then offers to reload o
     const changelog = page.getByTestId("update-notice-changelog");
     await changelog.getByText("Only the interface changed, so runs keep going.").waitFor();
     await changelog.getByRole("button", { name: "Update interface" }).click();
-    await page.getByTestId("update-notice-reload").waitFor({ timeout: 10_000 });
+    await page.getByTestId("update-notice-reload").waitFor();
     await page.getByRole("status").getByText("Topiary's interface was updated.").waitFor();
   } finally { await close(); }
 });

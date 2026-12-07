@@ -59,7 +59,6 @@ const info = (document as unknown as { info: { description: string } }).info.des
 
 test("the contract documents every query parameter a handler reads, and which are required", () => {
   assert.deepEqual(query("get", "/api/repository-root"), { path: true });
-  assert.deepEqual(query("get", "/api/boards/{board}/cards/{card}/follow-ups"), { runId: true });
   assert.deepEqual(query("get", "/api/logs"), { after: false });
   assert.deepEqual(query("get", "/api/path-suggestions"), { path: false });
   assert.deepEqual(query("get", "/api/stats"), { days: false, repo: false });
@@ -362,7 +361,7 @@ const bodies: Partial<Record<Key, Examples>> = {
       { reason: "other", note: "Done by hand" },
       { note: "  " },
       { reason: null, note: null },
-      { from: "triage", followUp: { key: "k", title: "T" } },
+      { from: "triage" },
     ],
     invalid: [
       { note: "Done by hand" },
@@ -370,11 +369,10 @@ const bodies: Partial<Record<Key, Examples>> = {
       { reason: "bogus" },
       { reason: "other", note: "x".repeat(501) },
       { from: "ready" },
-      { followUp: { key: "k" } },
     ],
   },
   "POST /api/boards/:board/cards/:card/status": {
-    valid: [{ status: "ready" }, { status: "ready", withDependencies: true }, { status: "ready", withDependencies: "yes" }, { status: "done", from: "triage", followUp: { key: "k", title: "T" } }],
+    valid: [{ status: "ready" }, { status: "ready", withDependencies: true }, { status: "ready", withDependencies: "yes" }, { status: "done", from: "triage" }],
     invalid: [{}, { status: "running" }, { status: "ready", from: "ready" }],
   },
 };

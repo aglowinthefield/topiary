@@ -45,8 +45,7 @@ test("card details render description markdown without injecting HTML", async ()
   try {
     await page.goto(new URL("/board/board", url).href);
     const preview = page.getByRole("button", { name: /Markdown card/ });
-    assert.match(await preview.innerText(), /Goal Render bold text and docs\. parser renderer/);
-    assert.doesNotMatch(await preview.innerText(), /\*\*|##/);
+    assert.doesNotMatch(await preview.innerText(), /Goal|Render|\*\*|##/, "the tile shows the title, and the body only in details");
     await preview.click();
     const details = page.locator(".markdown");
     await details.waitFor();

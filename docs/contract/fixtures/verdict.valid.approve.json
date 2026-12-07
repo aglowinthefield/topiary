@@ -1,0 +1,32 @@
+{
+  "contract": 1,
+  "verdict": "approve",
+  "reason": "Both criteria hold in the diff and the after-deploy one waits for production.",
+  "criteria": [
+    {
+      "id": "AC2",
+      "verdict": "met",
+      "evidence": "src/orders/archive.ts:14 throws a 400 when ids.length > 500, and test/archive.test.ts:30 asserts it."
+    },
+    {
+      "id": "orders/I1",
+      "verdict": "met",
+      "evidence": "src/orders/archive.ts:22 still writes one audit row per order."
+    },
+    {
+      "id": "AC3",
+      "verdict": "after-deploy",
+      "evidence": ""
+    }
+  ],
+  "findings": [
+    {
+      "severity": "minor",
+      "category": "documentation",
+      "title": "The 500 limit isn't in the API docs",
+      "why": "Callers learn the limit from a 400.",
+      "fix": "Add the limit to docs/api/orders.md.",
+      "path": "docs/api/orders.md"
+    }
+  ]
+}

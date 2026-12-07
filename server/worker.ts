@@ -15,6 +15,7 @@ import { STUCK_MESSAGE, StuckDetector, type StuckState } from "./stuck.js";
 import { knownSecrets, addWebhookSecret, redact, redactedTail, redactValue } from "./secrets.js";
 import { credentialSocket, verified } from "./run-identity.js";
 import { connect } from "node:net";
+import { findingsMarkdown, sameFindings } from "../shared/findings.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, planCatchUp, runProcess, type OnSpawn, type Planned } from "./catch-up.js";
 
 /**
@@ -23,7 +24,7 @@ import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, pla
  * and a write to a file that was already untracked. Null when Git cannot answer, so a Git hiccup is not a change.
  */
 function worktreeFingerprint(worktree: string): string | null {
-  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: 64 * 1024 * 1024 });
+  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: Number.POSITIVE_INFINITY });
   try {
     const paths = [
       ...gitOut("worker.worktreeFingerprint.diff", ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).split("\0"),
@@ -43,7 +44,7 @@ function git(site: string, repo: string, ...args: string[]) {
 
 /** Unmerged paths in a worktree mid-merge or mid-rebase, read NUL-delimited so names keep their real spelling instead of Git's quoting. */
 function unmergedFiles(repo: string): string[] {
-  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\0").filter(Boolean);
+  return execFileSync("worker.unmergedFiles.diff", "git", ["-C", repo, "diff", "--name-only", "-z", "--diff-filter=U"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: Number.POSITIVE_INFINITY }).split("\0").filter(Boolean);
 }
 
 function fetchOrigin(repo: string) {
@@ -106,7 +107,7 @@ const RECOVERY = "The earlier Pi session for this card was rejected by the model
 const maxInlinePromptChars = 15_000;
 /** Sent instead of the task prompt to the attempt that continues a timed-out run's session, which already holds the task. */
 export function continuationMessage(timedOut: Run): string {
-  return `You ran out of time on the previous attempt: Topiary stopped attempt ${timedOut.attempt} at its run time limit. This attempt continues the same session with a fresh time limit, so the earlier instruction to stop starting new work no longer applies. Check \`git status\` and \`git diff\` to see where the work stands, then finish the remaining work and write your report as the first message of this session describes: what changed, what you verified, what remains, and any Follow-ups.`;
+  return `You ran out of time on the previous attempt: Topiary stopped attempt ${timedOut.attempt} at its run time limit. This attempt continues the same session with a fresh time limit, so the earlier instruction to stop starting new work no longer applies. Check \`git status\` and \`git diff\` to see where the work stands, then finish the remaining work and write your report as the first message of this session describes: what changed, what you verified, what remains, and any known gaps.`;
 }
 
 const TIMEOUT_FRESH = "An earlier attempt on this card ran out of time and Topiary stopped it, and its Pi session could not be found, so this is a fresh session that has none of its conversation. The card's worktree, branch and uncommitted edits are untouched and may hold that attempt's partial work: check `git status` and `git diff` first and build on them rather than starting over. Do not discard or reset existing changes. ";
@@ -363,6 +364,9 @@ export class Worker {
     // (a rebase conflict, say) never addressed them, so they go to the next run too.
     const lastReviewed = this.board.listRuns(card.id).find(run => run.status === "review");
     const reviewerChanges = lastReviewed && !feedback.length ? this.board.getReviewerChanges(lastReviewed.id) : [];
+    // The first review's requests stay in scope on every later attempt, also one a person starts after the send-backs
+    // run out, when no send-back hands them over.
+    const fixList = this.board.fixList(card.id) ?? [];
     const ciFeedback = this.board.getCiFeedback(card.id);
     if (conflict && !existsSync(worktree)) throw new Error("Card worktree is missing; inspect and restore it before repairing the conflict");
     if (conflict && (
@@ -421,7 +425,8 @@ export class Worker {
         ? currentMainRules(prMode) + hookCheck
         : "This is an implementation attempt. Do not stage, commit, push, create a PR, merge, deploy, or post externally unless the operator has independently authorized that action." + hookCheck;
     const feedbackPrompt = feedback.length ? `\n\nThe reviewer requested these changes to the previous reviewed attempt. Address each item and report any you could not resolve: ${JSON.stringify(feedback.map(item => ({ path: item.path, fileLine: item.fileLine, diffRow: item.line, kind: item.kind, previousCode: item.code.slice(0, 200), comment: item.body })))}` : "";
-    const reviewerPrompt = reviewerChanges.length ? `\n\nAn independent agent reviewer inspected the previous attempt and sent it back with these requested changes. Address each item and report any you could not resolve. When a change names a kind of problem and the rule for it (every place a secret is written, every path that ends a run) rather than one spot, fix every instance of that kind in the work, not only the ones it lists, and say in your report how you found every instance (the searches you ran, the code paths you followed). Start your report with numbered answers to these changes, in their order, one or two sentences each: what you did, or why you could not, or why a change is wrong. The next review checks each one first and reads only the start of a long report, so put the answers before any verification log. The requested changes: ${JSON.stringify(reviewerChanges)}` : "";
+    const reviewerPrompt = reviewerChanges.length ? `\n\nAn independent agent reviewer inspected the previous attempt and sent it back with these requested changes. Address each item and report any you could not resolve. When a change names a kind of problem and the rule for it (every place a secret is written, every path that ends a run) rather than one spot, fix every instance of that kind in the work, not only the ones it lists, and say in your report how you found every instance (the searches you ran, the code paths you followed). Start your report with numbered answers to these changes, in their order, one or two sentences each: what you did, or why you could not, or why a change is wrong. The next review checks each one first and reads only the start of a long report, so put the answers before any verification log. The requested changes, blockers first:\n\n${findingsMarkdown(reviewerChanges)}${sameFindings(reviewerChanges, fixList) ? "\n\nThese changes are this card's fix list: part of its scope like its acceptance criteria, and what later reviews check." : ""}` : "";
+    const fixListPrompt = fixList.length && !sameFindings(reviewerChanges, fixList) ? `\n\nThis card has a fix list: the changes the agent reviewer's first review of it asked for. They are part of the card's scope like its acceptance criteria, and later reviews check each one, so make sure every item is resolved in the work, and say in your report how each stands. The fix list, blockers first:\n\n${findingsMarkdown(fixList)}` : "";
     const ciPrompt = ciFeedback?.source === "ci" && !conflict ? `\n\nThis card's pull request failed CI at ${ciFeedback.headSha}. Topiary sent it back so you can make it CI-ready. Fix every failure below on the card branch, run the matching checks locally where you can, and report anything you could not fix. Some checks are satisfied outside the code, by a label or a line in the pull request description. For this run you are authorized to change that pull request${card.prNumber ? ` (#${card.prNumber}${card.prUrl ? `, ${card.prUrl}` : ""})` : ""} with \`gh pr edit\` (add or remove labels, edit the description) when the repository's own rules allow it, and to post a \`gh pr comment\` there explaining each such change and why the rules allow it. If a failure looks like a hang, timeout or flake rather than a code problem, re-run just the failed jobs once with \`gh run rerun <run-id> --failed\` (run ids are in the failure list or \`gh run list --branch\`) before changing code, and say so in your report; re-run each run at most once. Do not push, merge, close it, or touch any other pull request; Topiary pushes your code changes. CI tests the pull request merged with main, not the branch alone, so reproduce failures on a tree that includes current origin/main. The failed checks and their log excerpts:\n\n${ciFeedback.failures}` : "";
     // A conflict repair gets refused-push output too: the run that would have fixed the hook failed on the conflict
     // before Pi started, so without it the repair goes back to Review and the next push fails the same hook again.
@@ -434,13 +439,13 @@ export class Worker {
     const earlierReport = recoverFrom || timedOut ? this.board.listRuns(card.id).find(item => item.report)?.report : null;
     const freshNote = recoverFrom ? RECOVERY : timedOut && !continuing ? TIMEOUT_FRESH : "";
     const recoveryPrompt = freshNote ? `\n\n${freshNote.trim()}${earlierReport ? ` The last report an earlier attempt on this card wrote (it may be out of date):\n\n${earlierReport.slice(0, 4000)}` : ""}` : "";
-    const prompt = `Task from Topiary card ${card.id}: ${card.title}\n\n${card.body}${recoveryPrompt}${currentMainPrompt}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}\n\nWork in this dedicated worktree: ${worktree}. ${instructions} Follow this repository's own instructions. Stop and explain any blocker. ${evidence ? `${evidence} ` : ""}${NARRATION}At the end, state what changed, what you verified, and what remains. Do anything you can do in this worktree yourself and report it: run the checks, tests and scripts that verify your change, and before you finish run the repository's full local verification (the command its instructions give for reproducing all of CI) rather than only the narrow checks, naming any part you could not run, and finish small cleanups you noticed, instead of listing them. If there is work that should happen later but is not part of this card, or that you cannot do from here (it needs a push, credentials, a deploy, or a human decision), such as a migration to apply, list each as a bullet under a final "## Follow-ups" heading, each self-contained so someone can act on it without this conversation; Topiary turns them into triage cards. Omit the heading when there are none. If this card asks you to plan or break down a larger piece of work, do not implement it: finish your report with one fenced block tagged topiary-plan holding a JSON array of subtasks, each {"id":"short local id","title":"...","body":"self-contained instructions with acceptance criteria","dependsOn":["ids of subtasks that must finish first"]}, at most 20. Write each body as readable markdown, not one block of text: a one-line goal, then short sections or bullet lists (for example Steps, Acceptance), with backticks around file paths and commands. Make each subtask small enough for one agent run, and give subtasks that would edit the same files a dependsOn order so they do not conflict. A person reviews the plan, and Topiary turns it into cards that wait on their dependencies. In a planning report the plan is the deliverable: do not repeat plan items under Follow-ups, and keep questions, assumptions and decisions for the person in ordinary prose, not as Follow-ups. A Follow-up is only concrete work outside the plan that someone must do. A finished agent session requests review; it does not mark the card done.`;
+    const prompt = `Task from Topiary card ${card.id}: ${card.title}\n\n${card.body}${recoveryPrompt}${currentMainPrompt}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${fixListPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}\n\nWork in this dedicated worktree: ${worktree}. ${instructions} Follow this repository's own instructions. Stop and explain any blocker. ${evidence ? `${evidence} ` : ""}${NARRATION}At the end, state what changed, what you verified, and what remains. Do anything you can do in this worktree yourself and report it: run the checks, tests and scripts that verify your change, and before you finish run the repository's full local verification (the command its instructions give for reproducing all of CI) rather than only the narrow checks, naming any part you could not run, and finish small cleanups you noticed, instead of listing them. If there is work that should happen later but is not part of this card, or that you cannot do from here (it needs a push, credentials, a deploy, or a human decision), such as a migration to apply, list each as a bullet under a final "## Known gaps" heading, each self-contained so someone can act on it without this conversation. The person reviewing reads them there; Topiary makes no card from them. Omit the heading when there are none. If this card asks you to plan or break down a larger piece of work, do not implement it: finish your report with one fenced block tagged topiary-plan holding a JSON array of subtasks, each {"id":"short local id","title":"...","body":"self-contained instructions with acceptance criteria","dependsOn":["ids of subtasks that must finish first"]}, at most 20. Write each body as readable markdown, not one block of text: a one-line goal, then short sections or bullet lists (for example Steps, Acceptance), with backticks around file paths and commands. Make each subtask small enough for one agent run, and give subtasks that would edit the same files a dependsOn order so they do not conflict. A person reviews the plan, and Topiary turns it into cards that wait on their dependencies. In a planning report the plan is the deliverable: do not repeat plan items under Known gaps, and keep questions, assumptions and decisions for the person in ordinary prose, not as known gaps. A known gap is only concrete work outside the plan that someone must do. A finished agent session requests review; it does not mark the card done.`;
     // Handed to this run; a later run should not see the same failures again.
     if (ciPrompt || pushPrompt || commitPrompt || commentPrompt) this.board.startCiFix(card.id, run.id, ciFeedback!.source);
     const phase = conflict ? "conflict" : "work";
     const handedOff = ciPrompt || pushPrompt || commitPrompt || commentPrompt || repair ? ciFeedback : undefined;
     // The continued session already holds the task, so it gets the continuation and only what is new since then.
-    const continuation = continuing ? `${continuationMessage(timedOut!)}${currentMainPrompt}${onMain.behind ? `\n\nFor this attempt these rules replace the earlier ban on staging, committing and merging: ${currentMainRules(prMode)}` : ""}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}` : null;
+    const continuation = continuing ? `${continuationMessage(timedOut!)}${currentMainPrompt}${onMain.behind ? `\n\nFor this attempt these rules replace the earlier ban on staging, committing and merging: ${currentMainRules(prMode)}` : ""}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${fixListPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}` : null;
     const launch = () => this.launchPi(card, run, worktree, continuation ?? prompt, phase, handedOff, prompt);
     if (created && this.hasWorktrunk()) { this.runWorktrunkHooks(run, card.repo, root, worktree, branch, launch); return this.board.getRun(run.id)!; }
     return launch();
@@ -873,8 +878,8 @@ export class Worker {
         case "snapshotWorktree":
           try {
             const paths = [
-              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8" }),
-              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }),
+              execFileSync("worker.launchPi.diff", "git", ["-C", worktree, "diff", "--name-only", "-z", "HEAD", "--"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
+              execFileSync("worker.launchPi.ls-files", "git", ["-C", worktree, "ls-files", "--others", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: Number.POSITIVE_INFINITY }),
             ].flatMap(list => list.split("\0").filter(Boolean)).sort();
             const snapshot = createHash("sha256").update(JSON.stringify(paths)).digest("base64");
             if (paths.length && snapshot !== lastSnapshot) {
@@ -959,18 +964,23 @@ export class Worker {
       });
     };
 
-    let ended!: () => void, closed = false, shimExited = false, reading = false, livenessDue = true, unreadable = false;
+    let ended!: () => void, closed = false, shimExited = false, reading = false, livenessDue = true, unreadable = false, backstop: NodeJS.Timeout | undefined;
     // A reattached shim is known only by pid, so each check also compares its start time: a pid reused after the shim
     // exited is never mistaken for the run.
     const shimAlive = () => child ? !shimExited : sameProcess(run.pid, run.pidStart);
     const owned: Owned = {
       // `terminate` records the reason in the run's `stop-reason` file, which the shim watches for: it then ends Pi's
-      // process group, SIGTERM first and SIGKILL after the grace period. On Windows the whole tree goes at once.
-      stop: () => process.platform === "win32" ? !!child && killTree(child) : shimAlive(),
+      // process group, SIGTERM first and SIGKILL after the grace period. On Windows the shim ends Pi at once, keeps the
+      // last of its stderr and exits, and its launcher's job then ends whatever Pi started. Ending the job straight away
+      // would lose that stderr, so it is only the backstop for a shim that has not exited by the end of its grace period.
+      stop: () => {
+        if (!shimAlive()) return false;
+        if (process.platform === "win32" && child && !backstop) backstop = setTimeout(() => { if (!shimExited) killTree(child); }, spec.graceMs + 5000);
+        return true;
+      },
       ended: new Promise(resolve => { ended = resolve; }),
     };
-    // The shim enforces the deadline and sends the wrap-up itself; these do it too, so the transcript says so at once
-    // and Windows, where the shim stops only Pi, ends the whole tree.
+    // The shim enforces the deadline and sends the wrap-up itself; these do it too, so the transcript says so at once.
     // Once Pi has exited (the shim writes pi-exit.json then), neither applies, however long the shim takes to clean up.
     const piExited = () => !!this.record(run.id, "pi-exit");
     const timer = setTimeout(() => { if (!piExited()) this.terminate(run.id, timeoutLabel); }, Math.max(0, deadline - Date.now()));
@@ -985,7 +995,7 @@ export class Worker {
       // Once: a failure while finishing (the board gone, say) can reach here again.
       if (closed) return;
       closed = true;
-      clearInterval(poll); clearTimeout(timer); clearTimeout(wrapUpTimer); watcher?.close(); closeSync(log);
+      clearInterval(poll); clearTimeout(timer); clearTimeout(wrapUpTimer); clearTimeout(backstop); watcher?.close(); closeSync(log);
       this.live.delete(run.id);
       this.release(run.id, owned);
       ended();
@@ -1024,8 +1034,8 @@ export class Worker {
         livenessDue = false;
         if (shimAlive()) return;
         if (readExit()) return check();
-        // The shim died without recording Pi's exit. On Windows, where stopping a run ends its whole tree, that is the
-        // stop; elsewhere whatever is left of Pi is ended before the run counts as over.
+        // The shim died without recording Pi's exit. On Windows, where its job ends the whole tree with it, that was the
+        // stop's backstop; elsewhere whatever is left of Pi is ended before the run counts as over.
         if (process.platform !== "win32" && reap()) return;
         close(null);
       } catch (error) {
@@ -1065,7 +1075,7 @@ export class Worker {
         if (foundDead || !launched || uncertain) { this.board.interruptRun(run.id, uncertain); removeDir(); return; }
       }
       if (exit?.error !== undefined) { this.board.finish(run.id, "failed", `Pi could not start: ${exit.error}`); removeDir(); return; }
-      // On Windows a stopped run's shim goes with Pi's tree, so the shim's exit stands in for Pi's.
+      // On Windows a shim the stop's backstop ended went with Pi's tree, so the shim's exit stands in for Pi's.
       const lost = !exit && process.platform !== "win32";
       // A lost exit's code and signal are the shim's, not Pi's, so none is reported.
       const code = exit ? exit.code ?? null : lost ? null : child?.exitCode ?? null, signal = exit ? exit.signal ?? null : lost ? null : child?.signalCode ?? null;

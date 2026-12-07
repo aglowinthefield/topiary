@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { Board } from "../server/board.js";
 import { buildStats, classifySendBack, weekKey } from "../server/stats.js";
 import { Worker } from "../server/worker.js";
@@ -129,11 +129,13 @@ test("weeks start on Monday in UTC", () => {
   assert.equal(weekKey(Date.parse("2026-03-08T23:59:00.000Z")), "2026-03-02");
 });
 
+// Real time, even while a test mocks the worker's timers.
+const realSetTimeout = setTimeout;
 const waitFor = async (check: () => boolean) => {
   const deadline = Date.now() + 20_000;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("Timed out waiting for the condition");
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise(resolve => realSetTimeout(resolve, 20));
   }
 };
 /** A board and worker whose fake Pi writes `stderr`, marks that it did, then hangs until killed. */
@@ -157,14 +159,21 @@ function workerFixture(stderr: string) {
 
 test("a run killed at the run timeout counts as a timeout, though its stderr names a provider error", async () => {
   const f = workerFixture("overloaded [rate-limit: The provider is rate limiting requests]; Pi exited (0); settled");
+  // The worker's deadline timer is mocked and reaches the deadline only once Pi has written its stderr, so a slow start
+  // (seconds on a Windows runner) cannot beat it. The shim's own deadline, an hour of real time away, never fires.
+  mock.timers.enable({ apis: ["setTimeout"] });
   try {
-    f.worker.timing = { runTimeoutMs: 1500, wrapUpLeadMs: 500 };
+    const runTimeoutMs = 60 * 60_000;
+    f.worker.timing = { runTimeoutMs, wrapUpLeadMs: 5 * 60_000 };
     const run = f.worker.start(f.board.getCard(f.card.id)!);
+    await waitFor(() => existsSync(f.marker));
+    mock.timers.tick(runTimeoutMs);
     await waitFor(() => f.board.getRun(run.id)?.status !== "running");
     const finished = f.board.getRun(run.id)!;
+    assert.match(finished.error ?? "", /Topiary sent SIGTERM: 60-minute run timeout/);
     f.assertStderr(finished.error);
     assert.deepEqual([f.churn().timeouts, f.churn().stops], [1, 0]);
-  } finally { f.cleanup(); }
+  } finally { mock.timers.reset(); f.cleanup(); }
 });
 
 test("a run the operator stopped counts as stopped, though its stderr names a run timeout", async () => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { checkBeforeReady, turnIntoPlans } from "./ready-check.js";
 import {
   Check,
+  ChevronRight,
   Copy,
   Maximize2,
   Minimize2,
@@ -21,7 +22,7 @@ import { DiscussionPanel } from "./discussion.js";
 import { CardLinks, Markdown } from "./markdown-view.js";
 import { formatRoute } from "./route.js";
 import { Button } from "./components/ui/button";
-import { Badge } from "./components/ui/badge";
+import { Badge, type Tone } from "./components/ui/badge";
 import { Card as HouseCard } from "./components/ui/card";
 import { Checkbox } from "./components/ui/checkbox";
 import { Input, Select, Textarea } from "./components/ui/input";
@@ -32,14 +33,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from "./dialog.js";
-import {
-  followUpKey,
-  followUpRun,
-  followUps,
-  reviewerFollowUps,
-  type FollowUp,
-  type FollowUpDecision,
-} from "./follow-ups.js";
 import { parsePlan } from "./plan.js";
 import { MergeConflictPanel, ReviewPanel } from "./review.js";
 import { PullRequestDialog } from "./pr-dialog.js";
@@ -49,6 +42,7 @@ import {
   PRIORITY_MAX,
   PRIORITY_MIN,
   parsePriorityInput,
+  handoffAction,
   needsYourReview,
   reviewActionLabels,
   type AutoReviewJob,
@@ -68,6 +62,14 @@ import type {
   Published,
   ReviewFingerprint,
 } from "../shared/api.js";
+import {
+  findingPlace,
+  readCriteria,
+  readFindings,
+  reviewFindings,
+  type CriterionCheck,
+  type StoredFinding,
+} from "../shared/findings.js";
 import {
   asPushProgress,
   PushProgressPanel,
@@ -369,9 +371,6 @@ export function CardDetails({
   const latestJob = shownJob(autoJobs.find((job) => job.runId === runs[0]?.id));
   /** Close and Accept findings wait for the agent review of the latest attempt, as the server does. */
   const reviewRunning = latestJob?.state === "running";
-  const latestVerdict = reviewEntries.find(
-    ({ job }) => job?.requests || job?.reviewedTree || job?.followUps,
-  )?.job;
   const report =
     card &&
     ["review", "done", "archived"].includes(card.status) &&
@@ -617,8 +616,9 @@ export function CardDetails({
               </Badge>
             )}
             {card &&
-              (card.reviewAction === "agent_approved" ||
-                card.reviewAction === "needs_you") &&
+              card.reviewAction &&
+              card.reviewAction !== "pr_ready" &&
+              card.reviewAction !== "accept_findings" &&
               needsYourReview(card) && (
                 <Badge tone="success" data-testid="review-action-chip">
                   {reviewActionLabels[card.reviewAction]}
@@ -876,6 +876,24 @@ export function CardDetails({
                   </p>
                 )}
                 {card && (
+                  <>
+                    <ScopeFindings
+                      title="Fix list"
+                      note="What the first agent review asked for. It is part of this card's scope like the acceptance criteria, and later reviews check it instead of looking for new work."
+                      json={card.fixList}
+                      unlabelled="Requested change"
+                      testId="fix-list-item"
+                    />
+                    <ScopeFindings
+                      title="Known gaps"
+                      note="Findings the agent reviewer recorded that this card does not fix. Its pull request lists them under Known gaps."
+                      json={card.knownGaps}
+                      unlabelled="Known gap"
+                      testId="known-gap"
+                    />
+                  </>
+                )}
+                {card && (
                   <CardAttachments
                     key={card.id}
                     boardId={boardId}
@@ -887,133 +905,37 @@ export function CardDetails({
                     }}
                   />
                 )}
-                {card &&
-                  runs[0] &&
-                  (report ||
-                    reviewerFollowUps(latestVerdict?.followUps).length > 0) && (
-                    <RunReport
-                      report={report ?? ""}
-                      runId={runs[0].id}
-                      reviewerFollowUps={latestVerdict?.followUps}
-                      followUpsPath={`/boards/${boardId}/cards/${card.id}/follow-ups`}
-                      planCreated={
-                        !!card.createdCardIds ||
-                        boardCards.some((item) =>
-                          item.body.includes(
-                            `Part of the plan from card ${card.id}:`,
-                          ),
-                        )
-                      }
-                      onCreatePlan={() =>
-                        api(`/boards/${boardId}/cards/${card.id}/create-plan`, {
-                          method: "POST",
-                        }).then(
-                          () => true,
-                          () => false,
-                        )
-                      }
-                      onFollowUp={(key, item, made, decision, shown) =>
-                        action(async () => {
-                          // Each change applies only while the follow-up is still in Triage under the title its row
-                          // showed, so a stale Start or Drop cannot reopen a dropped card, close one that has run, or
-                          // act on one renamed meanwhile; the server answers 409.
-                          const from = "triage";
-                          const expected = (title: string) => ({
-                            from,
-                            followUp: { key, title },
-                          });
-                          const latest =
-                            made ??
-                            (await api<Card>(`/boards/${boardId}/cards`, {
-                              method: "POST",
-                              body: JSON.stringify({
-                                title: item.title,
-                                body: `${item.body}\n\nFollow-up from card ${card.id}: ${card.title}`,
-                                idempotencyKey: key,
-                                source: "follow-up",
-                              }),
-                            }));
-                          // The create returns any card already made under this key, which someone may have
-                          // renamed; decide only on the title the row showed, before any Ready check or plan rewrite.
-                          if (latest.title !== shown)
-                            throw new Error(
-                              `This follow-up is "${latest.title}" now, not "${shown}", so nothing changed`,
-                            );
-                          const path = `/boards/${boardId}/cards/${latest.id}`;
-                          if (decision === "drop")
-                            await api(`${path}/close`, {
-                              method: "POST",
-                              body: JSON.stringify({
-                                reason: "not-needed",
-                                ...expected(shown),
-                              }),
-                            });
-                          if (decision !== "start") return;
-                          // The same text check as Move to Ready; Cancel or Edit leaves the follow-up in Triage.
-                          const check = await checkBeforeReady([latest]);
-                          if (check.choice === "edit") onEdit(latest);
-                          // A plan rewrite retitles the card, so the move to Ready then expects the new title.
-                          const [planned] =
-                            check.choice === "plan"
-                              ? await turnIntoPlans(boardId, check.cards, from)
-                              : [];
-                          if (
-                            check.choice === "ready" ||
-                            check.choice === "plan"
-                          )
-                            await api(`${path}/status`, {
-                              method: "POST",
-                              body: JSON.stringify({
-                                status: "ready",
-                                ...expected(planned?.title ?? shown),
-                              }),
-                            });
-                        })
-                      }
-                      scopeComments={currentComments.filter(
-                        (item) => item.path === "" && item.runId === runs[0].id,
-                      )}
-                      onAddToScope={
-                        card.status === "review" &&
-                        currentReview &&
-                        runs[0].status === "review" &&
-                        !changesRequested &&
-                        !approvalPending
-                          ? (text) =>
-                              api<ReviewComment>(
-                                `/boards/${boardId}/cards/${card.id}/comments`,
-                                {
-                                  method: "POST",
-                                  body: JSON.stringify({
-                                    fingerprint: currentReview.fingerprint,
-                                    path: "",
-                                    line: 0,
-                                    body: text,
-                                  }),
-                                },
-                              ).then(
-                                (saved) => {
-                                  setComments((previous) => [
-                                    ...previous,
-                                    saved,
-                                  ]);
-                                  return true;
-                                },
-                                () => false,
-                              )
-                          : undefined
-                      }
-                      findingsOnly={
-                        card.status === "review" &&
-                        currentReview?.files.length === 0
-                      }
-                      onCopyError={() =>
-                        setError(
-                          "Could not copy the report. Select its text to copy it manually.",
-                        )
-                      }
-                    />
-                  )}
+                {card && runs[0] && report && (
+                  <RunReport
+                    report={report}
+                    runId={runs[0].id}
+                    planCreated={
+                      !!card.createdCardIds ||
+                      boardCards.some((item) =>
+                        item.body.includes(
+                          `Part of the plan from card ${card.id}:`,
+                        ),
+                      )
+                    }
+                    onCreatePlan={() =>
+                      api(`/boards/${boardId}/cards/${card.id}/create-plan`, {
+                        method: "POST",
+                      }).then(
+                        () => true,
+                        () => false,
+                      )
+                    }
+                    findingsOnly={
+                      card.status === "review" &&
+                      currentReview?.files.length === 0
+                    }
+                    onCopyError={() =>
+                      setError(
+                        "Could not copy the report. Select its text to copy it manually.",
+                      )
+                    }
+                  />
+                )}
                 {card?.status === "review" &&
                   currentReview &&
                   runs[0]?.status === "review" &&
@@ -1465,14 +1387,16 @@ export function CardDetails({
                 Review again
               </Button>
             )}
-            {card?.status === "review" && currentReview?.files.length === 0 && (
+            {card?.status === "review" && currentReview && (
               <Button
                 variant="secondary"
                 disabled={busy || approvalPending || reviewRunning}
                 onClick={async () => {
                   if (
                     !(await confirmAction(
-                      "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
+                      currentReview.files.length === 0
+                        ? "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed."
+                        : `Accept this run's report and move the card to Done without merging? Its ${currentReview.files.length === 1 ? "changed file stays" : `${currentReview.files.length} changed files stay`} unmerged on the card's branch and worktree, and nothing is pushed.`,
                     ))
                   )
                     return;
@@ -1839,6 +1763,7 @@ export function CardDetails({
               error={reviewError}
               comments={currentComments}
               runId={runs[0]?.id}
+              worktree={runs[0]?.worktree}
               busy={busy}
               stale={reviewStale}
               onRefresh={() => setReviewRefresh((value) => value + 1)}
@@ -2131,154 +2056,28 @@ function Dependencies({
 function RunReport({
   report,
   runId,
-  reviewerFollowUps: reviewerList,
-  onFollowUp,
   onCreatePlan,
   planCreated,
-  scopeComments,
-  onAddToScope,
   findingsOnly,
   onCopyError,
-  followUpsPath,
 }: {
   report: string;
   runId: string;
-  /** The agent reviewer's follow-ups for this run, as its review job's JSON list, each with its key. */
-  reviewerFollowUps?: string;
-  /**
-   * Lists the cards made from the follow-ups of the runs named in `runId` query parameters, archived ones included, so
-   * a reload shows what was decided.
-   */
-  followUpsPath: string;
   /** A card made from this card's plan already exists; a plan is turned into cards once per card. */
   planCreated: boolean;
   /** Creates one Ready card per subtask, dependencies wired, in order; resolves false when any failed (a retry skips cards already made). */
   onCreatePlan: () => Promise<boolean>;
-  /**
-   * Makes the follow-up with idempotency key `key` a Triage card (reusing `made` when it has one), then for Start moves
-   * it to Ready and for Drop closes it without a run. `shown` is the title the row showed. Resolves false when it could
-   * not, for example because the card left Triage or was renamed.
-   */
-  onFollowUp: (
-    key: string,
-    item: FollowUp,
-    made: Card | undefined,
-    decision: FollowUpDecision,
-    shown: string,
-  ) => Promise<boolean>;
-  /** This attempt's note comments, so a reload still shows follow-ups already added to scope. */
-  scopeComments: ReviewComment[];
-  /** Adds a follow-up as a note for the next run of this card; undefined when the card cannot take more changes now. */
-  onAddToScope?: (text: string) => Promise<boolean>;
   findingsOnly: boolean;
   onCopyError: () => void;
 }) {
   const [copied, setCopied] = useState(false);
-  // The cards made from this run's follow-ups, by key, once the lookup succeeds. Until then no decision is offered,
-  // since a follow-up that looks new may already be a card.
-  const [lookup, setLookup] = useState<
-    Record<string, Card> | "loading" | "failed"
-  >("loading");
-  const [deciding, setDeciding] = useState<string | null>(null);
   const [planMade, setPlanMade] = useState(false);
   const [planFailed, setPlanFailed] = useState(false);
   useEffect(() => {
     setPlanMade(false);
     setPlanFailed(false);
   }, [runId]);
-  // The report's follow-ups take keys by position. The reviewer's carry the key Topiary gave them, which stays theirs
-  // when a re-review reorders or replaces suggestions, and may name an earlier run when one was carried over.
-  const reported = followUps(report).map((item, index) => ({
-    ...item,
-    key: followUpKey(runId, index),
-  }));
-  const items = [...reported, ...reviewerFollowUps(reviewerList)];
-  const lookupPath = `${followUpsPath}?${[
-    ...new Set([runId, ...items.map((item) => followUpRun(item.key))]),
-  ]
-    .map((id) => `runId=${encodeURIComponent(id)}`)
-    .join("&")}`;
-  // Each read is numbered, so an older answer or failure that arrives late never replaces a newer one.
-  const reads = useRef(0);
-  const polling = useRef(false);
-  /**
-   * Reads the cards made from this run's follow-ups and shows them, or shows the failure unless `quiet`, unless a newer
-   * read started meanwhile. Rejects when the read fails.
-   */
-  const loadFollowUps = async (quiet = false) => {
-    const read = ++reads.current;
-    try {
-      const cards: Record<string, Card> = Object.fromEntries(
-        (await api<Card[]>(lookupPath)).map((card) => [
-          card.idempotencyKey,
-          card,
-        ]),
-      );
-      if (read === reads.current) setLookup(cards);
-      return cards;
-    } catch (error) {
-      if (read === reads.current && !quiet) setLookup("failed");
-      throw error;
-    }
-  };
-  const retryLookup = () => {
-    setLookup("loading");
-    void loadFollowUps().catch(() => {});
-  };
-  useEffect(() => {
-    setLookup("loading");
-    void loadFollowUps().catch(() => {});
-    // loadFollowUps reads only lookupPath.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [lookupPath]);
-  const scopeText = (item: { title: string; body: string }) =>
-    `Operator-approved scope addition: the operator added this item to this card, which is their explicit authorization for exactly the action described, including pushing to this card's branch or PR and attaching artifacts to its PR. It never authorizes merging, deploying or enabling auto-merge. Do it in this card: ${item.title}\n\n${item.body}`.slice(
-      0,
-      1000,
-    );
-  const isInScope = (item: { title: string; body: string }) =>
-    scopeComments.some((comment) => comment.body === scopeText(item));
-  const decide = async (
-    item: FollowUp & { key: string },
-    decision: FollowUpDecision,
-    shown: string,
-  ) => {
-    setDeciding(item.key);
-    try {
-      // Read the follow-up as it is now, so the Ready check and any plan rewrite start from its current text.
-      const made = (await loadFollowUps())[item.key];
-      // Decided or renamed elsewhere since the row was drawn; it now shows where it went or its new title, and a new
-      // click decides on that.
-      if (made && (made.status !== "triage" || made.title !== shown)) return;
-      await onFollowUp(item.key, item, made, decision, shown);
-      // Reload either way: a refused change means the follow-up moved elsewhere, and the row should show where.
-      await loadFollowUps();
-    } catch {
-      // loadFollowUps showed the failure, unless a newer read had already answered.
-    } finally {
-      setDeciding(null);
-    }
-  };
   const plan = parsePlan(report);
-  // With no report, the panel holds only the agent reviewer's follow-ups.
-  const hasReport = report.trim() !== "";
-  // Someone else can decide a follow-up while this report is open, or archive a dropped one, and Today's card list never
-  // shows archived cards, so keep reading the lookup while the report is open. The rows show only the lookup, never an
-  // older board poll. One poll at a time, and a failed poll keeps what the rows show.
-  const polls = items.length > 0 && typeof lookup === "object";
-  useEffect(() => {
-    if (!polls) return;
-    const timer = window.setInterval(() => {
-      if (polling.current) return;
-      polling.current = true;
-      void loadFollowUps(true)
-        .catch(() => {})
-        .finally(() => (polling.current = false));
-    }, 4000);
-    return () => window.clearInterval(timer);
-    // loadFollowUps reads only lookupPath.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [polls, lookupPath]);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 2000);
@@ -2288,213 +2087,96 @@ function RunReport({
     <HouseCard
       role="region"
       aria-label={
-        !hasReport
-          ? "Reviewer follow-ups"
-          : plan
-            ? "Plan report"
-            : findingsOnly
-              ? "Findings"
-              : "Agent report"
+        plan ? "Plan report" : findingsOnly ? "Findings" : "Agent report"
       }
       className="mt-6 p-4"
     >
-      {hasReport && (
-        <>
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold">
-              {plan
-                ? "Plan (no code changes)"
-                : findingsOnly
-                  ? "Findings"
-                  : "Agent report"}
-            </h3>
-            <Button
-              size="sm"
-              variant="text"
-              aria-label="Copy report as markdown"
-              onClick={() => {
-                void navigator.clipboard
-                  .writeText(report)
-                  .then(() => setCopied(true))
-                  .catch(onCopyError);
-              }}
-            >
-              {copied ? (
-                <>
-                  <Check size={13} /> Copied
-                </>
-              ) : (
-                <>
-                  <Copy size={13} /> Copy markdown
-                </>
-              )}
-            </Button>
-          </div>
-          {findingsOnly && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              This run changed no files. Its final message is the result.
-            </p>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold">
+          {plan
+            ? "Plan (no code changes)"
+            : findingsOnly
+              ? "Findings"
+              : "Agent report"}
+        </h3>
+        <Button
+          size="sm"
+          variant="text"
+          aria-label="Copy report as markdown"
+          onClick={() => {
+            void navigator.clipboard
+              .writeText(report)
+              .then(() => setCopied(true))
+              .catch(onCopyError);
+          }}
+        >
+          {copied ? (
+            <>
+              <Check size={13} /> Copied
+            </>
+          ) : (
+            <>
+              <Copy size={13} /> Copy markdown
+            </>
           )}
-          <Markdown
-            source={report}
-            className="mt-3 text-sm leading-6 text-foreground/80"
-          />
-          {plan && (
-            <div className="mt-4 border-t border-border pt-3">
-              <h4 className="text-sm font-semibold text-muted-foreground">
-                Plan
-              </h4>
-              {"error" in plan ? (
-                <p className="mt-2 text-sm text-destructive">{plan.error}</p>
-              ) : !plan.subtasks.length ? (
-                <p className="mt-2 text-sm text-muted-foreground">
-                  No subtasks: the plan needs no new cards.
-                </p>
-              ) : (
-                <>
-                  <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">
-                    {plan.subtasks.map((task) => (
-                      <li key={task.id}>
-                        {task.title}
-                        {task.dependsOn.length > 0 && (
-                          <span className="text-muted-foreground">
-                            {" "}
-                            (after {task.dependsOn.join(", ")})
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                  <Button
-                    className="mt-3"
-                    size="sm"
-                    variant="secondary"
-                    disabled={planMade || planCreated}
-                    onClick={() =>
-                      void onCreatePlan().then((ok) => {
-                        setPlanMade(ok);
-                        setPlanFailed(!ok);
-                      })
-                    }
-                  >
-                    {planMade || planCreated
-                      ? "Cards already created from this card"
-                      : `Create ${plan.subtasks.length} Ready cards`}
-                  </Button>
-                  {planFailed && (
-                    <p className="mt-2 text-xs text-destructive">
-                      Topiary could not create every card. Try again to create
-                      the rest.
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-        </>
+        </Button>
+      </div>
+      {findingsOnly && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          This run changed no files. Its final message is the result.
+        </p>
       )}
-      {items.length > 0 && (
-        <div className={hasReport ? "mt-4 border-t border-border pt-3" : ""}>
-          <h4 className="text-sm font-semibold text-muted-foreground">
-            Follow-ups
-          </h4>
-          <ul className="mt-2 space-y-2">
-            {items.map((item, index) => {
-              const loaded = typeof lookup === "object";
-              const card = loaded ? lookup[item.key] : undefined;
-              const fromReviewer = index >= reported.length;
-              const title = card?.title ?? item.title;
-              const state = followUpState(card, isInScope(item));
-              const fresh = loaded && state === "new";
-              const undecided = fresh || state === "triage";
-              return (
-                <li
-                  key={item.key}
-                  // The actions wrap under the title, then onto more lines, when the panel is narrow.
-                  className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 text-sm"
-                  data-testid="follow-up"
-                >
-                  <div className="min-w-0 flex-[1_1_14rem] break-words">
-                    {title}
-                    {fromReviewer && (
-                      <>
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          From the reviewer
-                        </span>
-                        {/* No report text holds a reviewer suggestion's details, so they show before any decision. */}
-                        <Markdown
-                          source={item.body}
-                          className="mt-1 text-xs leading-5 text-muted-foreground"
-                        />
-                      </>
-                    )}
-                  </div>
-                  <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                    {state !== "new" && (
-                      <span className="text-xs text-muted-foreground">
-                        {followUpLabels[state]}
+      <Markdown
+        source={report}
+        className="mt-3 text-sm leading-6 text-foreground/80"
+      />
+      {plan && (
+        <div className="mt-4 border-t border-border pt-3">
+          <h4 className="text-sm font-semibold text-muted-foreground">Plan</h4>
+          {"error" in plan ? (
+            <p className="mt-2 text-sm text-destructive">{plan.error}</p>
+          ) : !plan.subtasks.length ? (
+            <p className="mt-2 text-sm text-muted-foreground">
+              No subtasks: the plan needs no new cards.
+            </p>
+          ) : (
+            <>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">
+                {plan.subtasks.map((task) => (
+                  <li key={task.id}>
+                    {task.title}
+                    {task.dependsOn.length > 0 && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        (after {task.dependsOn.join(", ")})
                       </span>
                     )}
-                    {fresh && onAddToScope && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={deciding !== null}
-                        onClick={() => void onAddToScope(scopeText(item))}
-                      >
-                        Add to scope
-                      </Button>
-                    )}
-                    {fresh && (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={deciding !== null}
-                        onClick={() => void decide(item, "triage", title)}
-                      >
-                        Add to Triage
-                      </Button>
-                    )}
-                    {undecided && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={deciding !== null}
-                          onClick={() => void decide(item, "start", title)}
-                        >
-                          Start
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="text"
-                          disabled={deciding !== null}
-                          onClick={() => void decide(item, "drop", title)}
-                        >
-                          Drop
-                        </Button>
-                      </>
-                    )}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-          {lookup === "loading" && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Checking which follow-ups already have cards…
-            </p>
-          )}
-          {lookup === "failed" && (
-            <p
-              role="alert"
-              className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive"
-            >
-              Could not check which follow-ups already have cards.
-              <Button size="sm" variant="text" onClick={retryLookup}>
-                Retry
+                  </li>
+                ))}
+              </ol>
+              <Button
+                className="mt-3"
+                size="sm"
+                variant="secondary"
+                disabled={planMade || planCreated}
+                onClick={() =>
+                  void onCreatePlan().then((ok) => {
+                    setPlanMade(ok);
+                    setPlanFailed(!ok);
+                  })
+                }
+              >
+                {planMade || planCreated
+                  ? "Cards already created from this card"
+                  : `Create ${plan.subtasks.length} Ready cards`}
               </Button>
-            </p>
+              {planFailed && (
+                <p className="mt-2 text-xs text-destructive">
+                  Topiary could not create every card. Try again to create the
+                  rest.
+                </p>
+              )}
+            </>
           )}
         </div>
       )}
@@ -2578,40 +2260,202 @@ function HumanChecks({
   );
 }
 
-type FollowUpState = "new" | "scope" | "triage" | "started" | "dropped";
-const followUpLabels: Record<Exclude<FollowUpState, "new">, string> = {
-  scope: "In scope",
-  triage: "In Triage",
-  started: "Started",
-  dropped: "Dropped",
+const severityTone: Record<NonNullable<StoredFinding["severity"]>, Tone> = {
+  blocker: "danger",
+  major: "warning",
+  minor: "neutral",
 };
+const capital = (word: string) => word[0].toUpperCase() + word.slice(1);
 
 /**
- * Where a report's follow-up stands: not yet a card, added to this card's scope, waiting in Triage, moved on to Ready
- * or beyond (or archived), or closed without a run.
+ * One finding: its severity and kind, its title and place, why it matters, and the fix, each on its own line so a list
+ * of them scans by title. `unlabelled` heads one stored before severities.
  */
-function followUpState(
-  card: Card | undefined,
-  inScope: boolean,
-): FollowUpState {
-  if (!card) return inScope ? "scope" : "new";
-  if (card.status === "triage") return "triage";
-  // An archived follow-up counts as started even with no run: Today's card list never holds archived cards, so the
-  // board and Today agree only if archiving alone decides it.
-  return card.status === "done" && card.attempts === 0 ? "dropped" : "started";
+function FindingItem({
+  finding,
+  unlabelled,
+  testId,
+}: {
+  finding: StoredFinding;
+  unlabelled: string;
+  testId: string;
+}) {
+  return (
+    <div data-testid={testId} className="min-w-0 break-words leading-6">
+      {finding.severity && (
+        <Badge tone={severityTone[finding.severity]}>
+          {capital(finding.severity)}
+          {finding.category && ` · ${capital(finding.category)}`}
+        </Badge>
+      )}
+      <div className="font-medium text-foreground">
+        {finding.title || unlabelled}
+      </div>
+      {finding.path && (
+        <div className="font-mono text-xs text-muted-foreground wrap-anywhere">
+          {findingPlace(finding)}
+        </div>
+      )}
+      <p className="mt-1 whitespace-pre-wrap text-foreground/85">
+        {finding.why}
+      </p>
+      {finding.fix && (
+        <p className="mt-1 whitespace-pre-wrap text-foreground/85">
+          <span className="small-print text-ink-muted">Fix</span> {finding.fix}
+        </p>
+      )}
+    </div>
+  );
 }
 
-/** Each attempt's agent review and the changes a person requested, newest attempt first. */
-function requestedChanges(
-  job: AutoReviewJob,
-): { path: string; line?: number; comment: string }[] {
-  try {
-    return job.changes ? JSON.parse(job.changes) : [];
-  } catch {
-    return [];
-  }
+/**
+ * Findings that belong to the card rather than one review: its fix list, or its known gaps. Nothing when there are
+ * none. Numbered, since a re-review names a fix-list item by its number.
+ */
+function ScopeFindings({
+  title,
+  note,
+  json,
+  unlabelled,
+  testId,
+}: {
+  title: string;
+  note: string;
+  /** The card's JSON list; absent from older servers. */
+  json?: string;
+  unlabelled: string;
+  testId: string;
+}) {
+  const findings = readFindings(json);
+  if (!findings.length) return null;
+  return (
+    <details open className="group mt-6" aria-label={title}>
+      <summary className="cursor-pointer text-sm font-semibold">
+        {title}
+      </summary>
+      <p className="mt-1 text-xs text-muted-foreground">{note}</p>
+      <ol className="mt-2 list-decimal space-y-2 pl-5 text-xs">
+        {findings.map((finding, index) => (
+          <li key={index}>
+            <FindingItem
+              finding={finding}
+              unlabelled={unlabelled}
+              testId={testId}
+            />
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
 }
 
+/** Prefixes the server puts before a review's reason; the outcome badge says the same thing. */
+const outcomePrefix =
+  /^(?:Sent back to the implementer|Agent requested (?:changes|human review)(?:, but the rerun could not start)?): /;
+
+/**
+ * What a review came to, in a few words, and the rest of its details to read. A hand-off says why it came to you
+ * instead of only "needs you".
+ */
+function reviewOutcome(job: AutoReviewJob): {
+  label: string;
+  tone: Tone;
+  moving: boolean;
+  reason: string;
+} {
+  const reason = job.details.replace(outcomePrefix, "");
+  const is = (label: string, tone: Tone, moving = false) => ({
+    label,
+    tone,
+    moving,
+    reason,
+  });
+  if (job.state === "running") return is("Checking", "info", true);
+  if (job.state === "merged") return is("Approved · merged locally", "success");
+  if (job.state === "pull_request")
+    return is("Approved · pull request opened", "success");
+  if (job.state === "approved")
+    return is("Approved · waiting for your Approve", "success");
+  if (job.requeued)
+    return is("Interrupted by a restart · queued again", "warning", true);
+  if (readFindings(job.changes).length)
+    return is("Sent back to the implementer", "info");
+  // The same words as the card's tile and `topiary running`, with why it came to you.
+  const action = handoffAction(job),
+    label = reviewActionLabels[action];
+  if (action === "review_stopped") return is(label, "danger");
+  if (action === "needs_you") return is(label, "attention");
+  const why = job.details.startsWith("Agent requested changes, but the rerun")
+    ? "the rerun could not start"
+    : job.handoff?.includes("automatic conflict repair")
+      ? "conflict repairs come to you"
+      : "out of reruns, so it's yours";
+  return is(`${label} · ${why}`, "attention");
+}
+
+const criterionWords: Record<CriterionCheck["verdict"], [string, Tone]> = {
+  met: ["met", "success"],
+  unmet: ["not met", "danger"],
+  "needs-run": ["needs a person", "attention"],
+  "after-deploy": ["after deploy", "neutral"],
+};
+
+/** One checked criterion per row, ids in one column so the evidence lines up. */
+function CriteriaRows({ criteria }: { criteria: CriterionCheck[] }) {
+  return (
+    <ul className="grid grid-cols-[max-content_1fr] gap-x-3">
+      {criteria.map((item, index) => {
+        const [word, tone] = criterionWords[item.verdict];
+        return (
+          <li
+            key={index}
+            data-testid="review-criterion"
+            className="col-span-2 grid grid-cols-subgrid items-baseline border-b border-border py-1 leading-6 last:border-b-0"
+          >
+            <Badge tone={tone}>
+              {item.id} · {word}
+            </Badge>
+            <span className="min-w-0 break-words text-foreground/85">
+              {item.evidence}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/**
+ * What a review checked. What was not met shows; what was met folds behind its count, since a long run of "met" rows
+ * hides the one that matters.
+ */
+function CheckedCriteria({ json }: { json?: string }) {
+  const criteria = readCriteria(json);
+  if (!criteria.length) return null;
+  const met = criteria.filter((item) => item.verdict === "met");
+  const open = criteria.filter((item) => item.verdict !== "met");
+  return (
+    <section aria-label="Checked" className="mt-3">
+      <div className="small-print text-ink-muted">
+        Checked · {met.length} of {criteria.length} met
+      </div>
+      {open.length > 0 && <CriteriaRows criteria={open} />}
+      {met.length > 0 && (
+        <details>
+          <summary className="small-print cursor-pointer py-1 text-ink-muted">
+            {open.length ? `The ${met.length} met` : "Show them"}
+          </summary>
+          <CriteriaRows criteria={met} />
+        </details>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Each attempt's agent review and the changes a person requested, newest attempt first. Only the newest is open:
+ * older attempts are the history behind it, one line each until opened.
+ */
 function ReviewHistory({
   entries,
   onTick,
@@ -2631,79 +2475,91 @@ function ReviewHistory({
       <p className="mt-4 text-sm text-muted-foreground">No reviews yet.</p>
     );
   return (
-    <ol className="mt-4 space-y-4 text-xs">
-      {entries.map(({ attempt, job, requested }) => (
-        <li key={attempt}>
-          <HouseCard>
-            <div className="font-semibold">Attempt {attempt}</div>
-            {job && (
-              <div className="mt-2">
-                <strong>
-                  Agent review:{" "}
-                  {job.state === "running"
-                    ? "checking"
-                    : job.state === "merged"
-                      ? "merged locally"
-                      : job.state === "pull_request"
-                        ? "approved; pull request opened"
-                        : job.state === "approved"
-                          ? "approved; waiting for your Approve"
-                          : job.requeued
-                            ? "interrupted by a restart, queued again"
-                            : requestedChanges(job).length
-                              ? "sent back to the implementer"
-                              : "needs you"}
-                </strong>{" "}
-                <AgentBadge
-                  phase="Review"
-                  agent={job.agent}
-                  pending={job.state === "running"}
-                />{" "}
-                <CostBadge usage={job} label="Review cost" />
-                {job.details && (
-                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground">
-                    {job.details}
+    <ol aria-label="Reviews" className="mt-4 space-y-4 text-sm">
+      {entries.map(({ attempt, job, requested }, index) => {
+        const outcome = job && reviewOutcome(job);
+        const findings = job ? reviewFindings(job) : [];
+        return (
+          <li key={attempt}>
+            <HouseCard>
+              <details open={index === 0} className="group">
+                <summary className="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-semibold">
+                    <ChevronRight
+                      aria-hidden="true"
+                      className="mr-1 inline size-3.5 align-[-2px] text-ink-muted transition-transform group-open:rotate-90"
+                    />
+                    Attempt {attempt}
+                  </span>
+                  {outcome && (
+                    <Badge tone={outcome.tone} hollow={outcome.moving}>
+                      {outcome.label}
+                    </Badge>
+                  )}
+                  {/* Topiary's own merge check, and reviews from before agents were recorded, name no agent and cost nothing. */}
+                  <span className="ml-auto flex flex-wrap gap-2">
+                    {job && (job.agent || job.state === "running") && (
+                      <AgentBadge
+                        phase="Review"
+                        agent={job.agent}
+                        pending={job.state === "running"}
+                      />
+                    )}
+                    {job && (job.cost ?? 0) > 0 && (
+                      <CostBadge usage={job} label="Review cost" />
+                    )}
+                  </span>
+                </summary>
+                {outcome?.reason && (
+                  <p className="mt-2 leading-6 whitespace-pre-wrap text-foreground">
+                    {outcome.reason}
                   </p>
                 )}
-                {humanChecks(job).length > 0 && (
-                  <div className="mt-2">
+                {job && <CheckedCriteria json={job.criteria} />}
+                {job && humanChecks(job).length > 0 && (
+                  <div className="mt-3">
                     <HumanChecks
                       job={job}
                       onToggle={job.runId === tickRunId ? onTick : undefined}
                     />
                   </div>
                 )}
-              </div>
-            )}
-            {job &&
-              requestedChanges(job).map((change, index) => (
-                <p
-                  key={index}
-                  className="mt-2 whitespace-pre-wrap text-muted-foreground"
-                >
-                  <span className="font-medium text-foreground/80">
-                    Requested change on {change.path}
-                    {change.line ? `:${change.line}` : ""}:
-                  </span>{" "}
-                  {change.comment}
-                </p>
-              ))}
-            {requested.map((comment) => (
-              <p
-                key={comment.id}
-                className="mt-2 whitespace-pre-wrap text-muted-foreground"
-              >
-                <span className="font-medium text-foreground/80">
-                  {comment.path
-                    ? `Requested change on ${comment.path}:${comment.fileLine ?? comment.line}:`
-                    : "Requested change:"}
-                </span>{" "}
-                {comment.body}
-              </p>
-            ))}
-          </HouseCard>
-        </li>
-      ))}
+                {findings.length > 0 && (
+                  <section aria-label="Requested changes" className="mt-3">
+                    <div className="small-print text-ink-muted">
+                      Requested changes · {findings.length}
+                    </div>
+                    <ol className="divide-y divide-border">
+                      {findings.map((finding, findingIndex) => (
+                        <li key={findingIndex} className="py-2">
+                          <FindingItem
+                            finding={finding}
+                            unlabelled="Requested change"
+                            testId="reviewer-finding"
+                          />
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                )}
+                {requested.map((comment) => (
+                  <p
+                    key={comment.id}
+                    className="mt-2 whitespace-pre-wrap text-muted-foreground"
+                  >
+                    <span className="font-medium text-foreground/80">
+                      {comment.path
+                        ? `Requested change on ${comment.path}:${comment.fileLine ?? comment.line}:`
+                        : "Requested change:"}
+                    </span>{" "}
+                    {comment.body}
+                  </p>
+                ))}
+              </details>
+            </HouseCard>
+          </li>
+        );
+      })}
     </ol>
   );
 }

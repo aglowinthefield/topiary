@@ -1,0 +1,1 @@
+- A card the agent reviewer hands to you says why on its tile, in `topiary running` and in the Herdr pane: "Changes requested" when it asked for changes the card is out of reruns for, "Review stopped" when the review ended before a verdict, and "Needs you" for anything else. `reviewAction` gains `changes_requested` and `review_stopped`. The Reviews tab uses the same words.

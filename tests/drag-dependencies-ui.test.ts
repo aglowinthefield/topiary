@@ -40,7 +40,8 @@ async function drag(initial: ReturnType<typeof card>[]) {
   });
   await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
   const lane = (status: string) => page.locator(`section[data-status="${status}"]`);
-  const tile = (name: string) => page.getByRole("button", { name: new RegExp(`^.*${name} card`) });
+  // By id: a blocked tile's name includes the title of the card it waits on.
+  const tile = (name: string) => page.locator(`[data-card-tile][data-card-id="${name}"]`);
   await tile("top").waitFor();
   return { page, requests, lane, tile, close: async () => { await browser.close(); await server.close(); } };
 }
@@ -61,7 +62,7 @@ test("dragging a Triage card to Ready brings the Triage cards it waits on, neste
     assert.equal(await tile("unrelated").getAttribute("data-comes-along"), null);
     assert.equal(await tile("top").getAttribute("data-comes-along"), null);
     await page.mouse.up();
-    for (const id of ["top", "mid", "leaf"]) await lane("ready").getByRole("button", { name: new RegExp(`${id} card`) }).waitFor();
+    for (const id of ["top", "mid", "leaf"]) await lane("ready").locator(`[data-card-id="${id}"]`).waitFor();
     await page.getByRole("status", { name: "Move notice" }).getByText("Moved 3 cards to Ready: top card and the 2 cards it waits on").waitFor();
     assert.equal(await lane("triage").getByRole("button", { name: /unrelated card/ }).count(), 1);
     await page.getByRole("button", { name: "Expand Done lane" }).click();

@@ -195,12 +195,20 @@ export type Settings = z.infer<typeof settings>;
 
 const updateCommit = z.strictObject({ sha: z.string(), subject: z.string() });
 export type UpdateCommit = z.infer<typeof updateCommit>;
+const updateChannel = z.enum(["release", "main"]);
+export type UpdateChannel = z.infer<typeof updateChannel>;
+const updateRelease = z.strictObject({ tag: z.string(), notes: z.string() });
+export type UpdateRelease = z.infer<typeof updateRelease>;
 /**
+ * `channel`: what the server installs, the newest release tag (`release`) or every commit on origin/main (`main`).
+ * `release`: on the release channel, the latest published GitHub release and its notes, until its build is installed.
  * `restart`: whether installing the pending commits restarts the server (and so waits for active runs).
  * `ui`: the commit the served UI was built from; it changes when a UI-only update is swapped in, so open pages reload.
  */
 export const updateState = z.strictObject({
+  channel: updateChannel,
   commits: z.array(updateCommit),
+  release: updateRelease.nullable(),
   installing: z.boolean(),
   error: z.string().nullable(),
   restart: z.boolean(),
@@ -338,6 +346,24 @@ export type ChatViewed = z.infer<typeof chatViewed>;
 export const chatDiscarded = z.strictObject({ discarded: z.boolean() });
 export type ChatDiscarded = z.infer<typeof chatDiscarded>;
 
+/** A reviewer finding: the contract Verdict's `findings` item (docs/contract/verdict.schema.json). */
+const finding = z.strictObject({
+  severity: z.enum(["blocker", "major", "minor"]),
+  category: z.enum([
+    "bug",
+    "testing",
+    "maintainability",
+    "documentation",
+    "security",
+    "performance",
+  ]),
+  title: z.string(),
+  why: z.string(),
+  fix: z.string(),
+  path: z.string(),
+  line: z.number().optional(),
+});
+
 /**
  * `handoff` is what Topiary posts on the pull request it opens when the review leaves the card for a person on a
  * board with automatic pull requests; empty for jobs from before it was kept.
@@ -374,14 +400,16 @@ export const autoReviewJob = z
     /** Goes up only when a re-review is queued, starts or finishes, so a client knows a list was replaced even when its checks read the same. */
     humanChecksGeneration: z.number(),
     /**
-     * The context of the last verdict on this run, which a review that fails, or starts again, leaves alone: its
-     * follow-ups (JSON `{ title, body, key }`, work the card did not ask for), the changes a request_changes verdict asked
-     * for (JSON, sent back or handed off; only `changes` counts as a send-back), and how many follow-up key indexes of the
-     * run have been handed out. Empty for a run no verdict has judged.
+     * The context of the last verdict on this run, which a review that fails, or starts again, leaves alone: the changes
+     * a request_changes verdict asked for (JSON, sent back or handed off; only `changes` counts as a send-back). Empty for
+     * a run no verdict has judged.
      */
-    followUps: z.string(),
     requests: z.string(),
-    followUpsIssued: z.number(),
+    /** JSON list of contract criteria the last verdict on this run checked (acceptance criteria, fix-list items, persona invariants); empty when it listed none. */
+    criteria: z.string(),
+    /** What the last verdict on this run said, and its reason; empty for a run no verdict has judged, and on older reviews whose record doesn't show which verdict they reached. */
+    verdict: z.enum(["", "approve", "request_changes", "needs_human"]),
+    verdictReason: z.string(),
     /** JSON `{ base, tree, text }`: the merge base, tree and card text a reviewer hand-off judged (see `AutoReview`); empty for every other outcome. */
     reviewedWork: z.string(),
     /** The run whose hand-off this row repeats for a later attempt, without an agent review; empty for a real review. */
@@ -406,6 +434,48 @@ export const autoReviewEntry = autoReviewJob
   })
   .meta({ id: "AutoReviewEntry" });
 export type AutoReviewEntry = z.infer<typeof autoReviewEntry>;
+/**
+ * Where a card stands, as unconscious-development's contract TaskState (docs/contract/task-state.schema.json, which
+ * tests/task-state.test.ts checks it against). See docs/contract/README.md for how Topiary fills each field.
+ */
+export const taskState = z
+  .strictObject({
+    contract: z.literal(1),
+    key: z.string(),
+    cardId: z.string(),
+    status: z.enum([
+      "triage",
+      "ready",
+      "running",
+      "review",
+      "done",
+      "failed",
+      "archived",
+    ]),
+    /** The agent reviewer's latest verdict, as a contract Verdict; null before the first. */
+    verdict: z
+      .strictObject({
+        contract: z.literal(1),
+        verdict: z.enum(["approve", "request_changes", "needs_human"]),
+        reason: z.string(),
+        criteria: z.array(
+          z.strictObject({
+            id: z.string(),
+            verdict: z.enum(["met", "unmet", "needs-run", "after-deploy"]),
+            evidence: z.string(),
+          }),
+        ),
+        findings: z.array(finding),
+      })
+      .nullable(),
+    /** The commit that brought the card into main, or null. */
+    mergedSha: z.string().nullable(),
+    /** The card's pull request, or null. */
+    prUrl: z.string().nullable(),
+    updatedAt: z.string(),
+  })
+  .meta({ id: "TaskState" });
+export type TaskState = z.infer<typeof taskState>;
 export const mergeFailure = z.strictObject({
   cardId: z.string(),
   files: z.array(z.string()),
@@ -447,6 +517,20 @@ export const cardHistoryEntry = z.strictObject({
   to: cardStatus.nullable(),
   text: z.string(),
   detail: z.string().optional(),
+  /**
+   * What an agent review that sent the work back or handed it to a person asked for, decoded and redacted, blockers
+   * first. A finding from before findings had a severity has only its path, optional line and why.
+   */
+  findings: z
+    .array(
+      finding.partial({
+        severity: true,
+        category: true,
+        title: true,
+        fix: true,
+      }),
+    )
+    .optional(),
 });
 export type CardHistoryEntry = z.infer<typeof cardHistoryEntry>;
 /** Advice shown before a Triage card moves to Ready (src/card-lint.ts). `quote` is the text that tripped the rule. */
@@ -458,10 +542,15 @@ const readyFlag = z.strictObject({
 export type ReadyFlag = z.infer<typeof readyFlag>;
 export const readyCheck = z.strictObject({ flags: z.array(readyFlag) });
 
-/** A run's changes against main, one patch per file. `fingerprint` is what Approve and comments must send back. */
+/**
+ * A run's changes against main: every changed file, with its patch. `fingerprint` is what Approve and comments must
+ * send back. Past a 2 MB display budget, the remaining files have a null `patch`; line comments can't go on them.
+ */
 export const reviewDiff = z.strictObject({
   fingerprint: z.string(),
-  files: z.array(z.strictObject({ path: z.string(), patch: z.string() })),
+  files: z.array(
+    z.strictObject({ path: z.string(), patch: z.string().nullable() }),
+  ),
 });
 export type ReviewDiff = z.infer<typeof reviewDiff>;
 /**

@@ -1,6 +1,7 @@
 import { date } from "./api.js";
 import type { Status } from "./model.js";
 import type { CardHistoryEntry } from "../shared/api.js";
+import { findingHeading, findingPlace } from "../shared/findings.js";
 
 export type { CardHistoryEntry };
 
@@ -33,6 +34,20 @@ export function CardHistory({ entries }: { entries: CardHistoryEntry[] }) {
                   : entry.detail}
               </p>
             )}
+            {entry.findings?.map((finding, findingIndex) => (
+              <p
+                key={findingIndex}
+                data-testid="history-finding"
+                className="mt-1 whitespace-pre-wrap break-words text-xs leading-5 text-muted-foreground"
+              >
+                <span className="font-medium text-foreground/80">
+                  {findingHeading(finding) || "Requested change"} on{" "}
+                  {findingPlace(finding)}:
+                </span>{" "}
+                {finding.why}
+                {finding.fix ? `\nFix: ${finding.fix}` : ""}
+              </p>
+            ))}
           </li>
         ))}
       </ol>

@@ -120,7 +120,7 @@ const scopeMembers = () => {
   try { return readFileSync(scopeProcs, "utf8").split("\n").map(Number).filter(pid => pid && pid !== process.pid); } catch { return null; }
 };
 /**
- * Signals Pi's group (Pi alone on Windows, where the server ends the whole tree) and every other process in the run's
+ * Signals Pi's group (Pi alone on Windows, where the launcher's job ends the rest once this shim exits) and every other process in the run's
  * scope. False once nothing is left.
  */
 const signal = sig => {

@@ -82,7 +82,7 @@ Then the rerun override: if the base wait is not `github`, a `queued_starts` row
 
 The override beats `agent_review`, `ci_fix` and the reviewer handoff.
 
-`reviewAction` is set only with no wait. It is null when `changedFiles` is null, a local Approve holds the card or has a pending `approvals` row, or a `merge_failures` row exists. A person's PR Approve in progress (`approvingPullRequest`) is not among these: it only takes the card out of the agent review queue (`awaitsAutoReview`), as c5 pins. It is `accept_findings` for zero changed files, even with a closed PR or failing checks. For an open, pushed reviewer handoff it is `needs_you` even with failing checks. Otherwise it is null for `prState='CLOSED'` or failing checks. Otherwise it is `agent_approved` (job `approved`), `needs_you` (job `needs_human`), or `pr_ready`.
+`reviewAction` is set only with no wait. It is null when `changedFiles` is null, a local Approve holds the card or has a pending `approvals` row, or a `merge_failures` row exists. A person's PR Approve in progress (`approvingPullRequest`) is not among these: it only takes the card out of the agent review queue (`awaitsAutoReview`), as c5 pins. It is `accept_findings` for zero changed files, even with a closed PR or failing checks. For an open, pushed reviewer handoff it is the hand-off's action (below) even with failing checks. Otherwise it is null for `prState='CLOSED'` or failing checks. Otherwise it is `agent_approved` (job `approved`), the hand-off's action (job `needs_human`), or `pr_ready`. A hand-off's action, there and for the open pushed hand-off above, is `review_stopped` when the review stopped before a verdict (`noVerdict`), `changes_requested` when its last verdict asked for changes, and `needs_you` otherwise (`handoffAction` in `shared/card-state.ts`).
 
 ### Refinements
 
@@ -107,7 +107,7 @@ Each input that `deriveStage` or a guard reads has one owner group and moves in 
 
 | Input | Writer methods today | Moves in |
 |---|---|---|
-| `INSERT INTO cards` | `Lifecycle.create`, called by `createCard` (also via `createPlanCards` and follow-up cards) | m1, done |
+| `INSERT INTO cards` | `Lifecycle.create`, called by `createCard` (also via `createPlanCards`, the conflict-hotspot card and staged uploads) | m1, done |
 | `cards.status` for person moves | rows L1 to L6, L70, L71, L73 and L74, applied by `setStatus`, `moveToReadyWithDependencies`, `closeReview`, `setArchived`, `resolveInterrupted` | m1, done |
 | `cards.status`, `autoRetryAt`, `autoRetries`, `prClosedNumber` and the PR reset on a rerun; `runs.status`, `retryScheduled`, `failureKind`, `finishedAt`; deleting the consumed `queued_starts` row; binding `repair_merges.runId` | `claim`, `finish`, `recoverInterruptedRuns` | m2 |
 | `review_comments`; `approvals`; `cards.status` on Approve and Accept findings | `addReviewComment`, `deleteReviewComment`, `requestChanges`, `recordApproval`, `recordPreparedMerge`, `cancelApproval`, `completeApproval`, `acceptFindings` | m3 |

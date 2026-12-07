@@ -66,7 +66,10 @@ test("a reviewer send-back of a branch with uncommitted work starts on current o
     const land = `git -C '${f.upstream}' pull -q --ff-only origin main && echo later > '${f.upstream}/later.txt' && git -C '${f.upstream}' add later.txt && git -C '${f.upstream}' -c user.name=Test -c user.email=test@example.invalid commit -qm later && git -C '${f.upstream}' push -q origin main`;
     const pi = recordingPi(f), worker = new Worker(f.board, f.data, pi.bin);
     const auto = new AutoReview(f.board, new Integration(f.board, f.data),
-      reviewer(f, { verdict: "request_changes", reason: "Needs a newline", changes: [{ path: "feature.txt", comment: "End with a blank line" }] }, land),
+      reviewer(f, { verdict: "request_changes", reason: "Needs a newline", changes: [
+        { severity: "minor", category: "maintainability", title: "No trailing newline", why: "The file ends mid-line.", fix: "End with a blank line", path: "feature.txt" },
+        { severity: "blocker", category: "testing", title: "No test", why: "Nothing covers the feature.", fix: "Add a test", path: "feature.txt", line: 1 },
+      ] }, land),
       latest => worker.start(latest, "manual", sendBackReason));
     await auto.tick();
     const tip = git(f.upstream, "rev-parse", "HEAD");
@@ -79,6 +82,8 @@ test("a reviewer send-back of a branch with uncommitted work starts on current o
     assert.match(pi.status(), /^\?\? feature\.txt$/m, "the card's work is still uncommitted");
     assert.match(pi.prompt(), new RegExp(`Topiary already fast-forwarded the card branch to origin/main \\(${tip}\\)`));
     assert.match(pi.prompt(), /End with a blank line/, "the reviewer's changes still reach the agent");
+    assert.match(pi.prompt(), /blockers first:\n\n1\. Blocker · Testing: No test \(`feature\.txt:1`\)\n {3}Nothing covers the feature\.\n {3}Fix: Add a test\n2\. Minor · Maintainability: No trailing newline/,
+      "each change leads with its severity and title, blockers first");
     assert.match(pi.prompt(), /Do not stage, commit, push/, "a clean update leaves the usual rules");
   } finally { f.cleanup(); }
 });
@@ -124,7 +129,8 @@ for (const mode of ["github-pr", "local"] as const) {
       assert.match(job.details, new RegExp(`Sent back to the implementer: The work does not merge cleanly with current ${main} \\(${tip.slice(0, 12)}\\): merging it conflicts in feature\\.txt`));
       const changes = f.board.getReviewerChanges(run.id);
       assert.deepEqual(changes.map(item => item.path), ["feature.txt"]);
-      assert.match(changes[0].comment, /conflicts in this file/);
+      assert.match(changes[0].why, /conflicts in this file/);
+      assert.equal(changes[0].severity, "blocker", "a conflict blocks the merge");
       assert.equal(job.reviewedBase, tip, "the recorded base is the main it was judged against");
       assert.equal(git(worktree, "rev-parse", "HEAD"), head, "the branch did not move");
       assert.equal(readFileSync(join(worktree, "feature.txt"), "utf8"), work, "the card's work is untouched");

@@ -55,6 +55,8 @@ TOPIARY_HOST=${host}
 # TOPIARY_PORT=4317
 # Hostnames other than the bind address that may reach the server, comma-separated (for example a tailnet name).
 # TOPIARY_ALLOWED_HOSTS=
+# Updates install the latest published GitHub release. main installs every commit on origin/main instead.
+# TOPIARY_UPDATE_CHANNEL=main
 `;
 }
 
@@ -76,6 +78,8 @@ WorkingDirectory=${unitText(paths.root)}
 Environment=${unitWord(`PATH=${path}`)}
 EnvironmentFile=-${unitText(paths.envFile)}
 ExecStart=${unitWord(paths.npm)} start
+# npm exits 143 when systemd stops it with SIGTERM; without this every stop or restart marks the unit failed.
+SuccessExitStatus=143
 Restart=always
 RestartSec=5
 

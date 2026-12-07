@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -30,7 +30,7 @@ function fixture() {
   writeFileSync(join(dir, "src-tauri/tauri.conf.json"), json({ productName: "Demo", version: "0.1.0" }));
   writeFileSync(join(dir, "src-tauri/Cargo.toml"), '[package]\nname = "demo-desktop"\nversion = "0.1.0"\n\n[dependencies]\nserde = { version = "1" }\n');
   writeFileSync(join(dir, "src-tauri/Cargo.lock"), '[[package]]\nname = "serde"\nversion = "1.0.0"\n\n[[package]]\nname = "demo-desktop"\nversion = "0.1.0"\n');
-  writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## Unreleased\n");
+  writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\nChanges since the last release are in changelog.d.\n");
   mkdirSync(join(dir, "docs"));
   writeFileSync(join(dir, "docs/openapi.json"), json({ ...contract, info: { ...contract.info, version: "0.1.0" } }));
   git(dir, "add", ".");
@@ -38,13 +38,13 @@ function fixture() {
   return dir;
 }
 
-function merge(dir: string, branch: string, subject: string) {
-  git(dir, "checkout", "-q", "-b", branch);
-  writeFileSync(join(dir, `${branch}.txt`), branch);
+/** Lands a change with its changelog fragment, as a squash-merged pull request does. */
+function land(dir: string, name: string, entry: string) {
+  mkdirSync(join(dir, "changelog.d"), { recursive: true });
+  writeFileSync(join(dir, `changelog.d/${name}.md`), `${entry}\n`);
+  writeFileSync(join(dir, `${name}.txt`), name);
   git(dir, "add", ".");
-  git(dir, "commit", "-qm", `Work on ${branch}`);
-  git(dir, "checkout", "-q", "main");
-  git(dir, "merge", "--no-ff", "-q", branch, "-m", subject);
+  git(dir, "commit", "-qm", `Land ${name}`);
 }
 
 const run = (dir: string, ...args: string[]) => spawnSync("node", ["scripts/release.mjs", ...args], { cwd: dir, encoding: "utf8" });
@@ -52,8 +52,8 @@ const run = (dir: string, ...args: string[]) => spawnSync("node", ["scripts/rele
 test("release bumps versions, writes the changelog, commits and tags without pushing", () => {
   const dir = fixture();
   try {
-    merge(dir, "one", "Merge card: First change");
-    merge(dir, "two", "Merge card: Second change");
+    land(dir, "b-second", "- Second change");
+    land(dir, "a-first", "- First change\n- Its follow-on note");
     const first = run(dir, "0.2.0");
     assert.equal(first.status, 0, first.stderr);
 
@@ -75,19 +75,27 @@ test("release bumps versions, writes the changelog, commits and tags without pus
     assert.deepEqual({ paths: released.paths, components: released.components }, { paths: contract.paths, components: contract.components });
 
     const changelog = read("CHANGELOG.md");
-    assert.match(changelog, /^# Changelog\n\n## Unreleased\n\n## 0\.2\.0 - \d{4}-\d{2}-\d{2}\n\n- Second change\n- First change\n$/);
-    assert.equal(run(dir, "--notes", "v0.2.0").stdout.trim(), "- Second change\n- First change");
+    assert.match(changelog, /^# Changelog\n\nChanges since the last release are in changelog\.d\.\n\n## 0\.2\.0 - \d{4}-\d{2}-\d{2}\n\n- First change\n- Its follow-on note\n- Second change\n$/);
+    assert.equal(run(dir, "--notes", "v0.2.0").stdout.trim(), "- First change\n- Its follow-on note\n- Second change");
+    // The release commit removes the fragments it gathered.
+    assert.equal(existsSync(join(dir, "changelog.d/a-first.md")), false);
+    assert.equal(git(dir, "ls-files", "changelog.d"), "");
 
     assert.equal(git(dir, "tag", "--list"), "v0.2.0");
     assert.equal(git(dir, "log", "-1", "--format=%s"), "Release v0.2.0");
     assert.equal(git(dir, "rev-parse", "v0.2.0^{commit}"), git(dir, "rev-parse", "HEAD"));
     assert.equal(git(dir, "status", "--porcelain"), "");
 
-    // The next release only lists merges since the previous tag.
-    merge(dir, "three", "Merge card: Third change");
+    // The next release lists only the fragments added since, above the previous release.
+    land(dir, "third", "- Third change");
     assert.equal(run(dir, "0.3.0").status, 0);
     assert.equal(run(dir, "--notes", "0.3.0").stdout.trim(), "- Third change");
+    assert.match(read("CHANGELOG.md"), /changelog\.d\.\n\n## 0\.3\.0 - [\d-]+\n\n- Third change\n\n## 0\.2\.0 /);
     assert.equal(run(dir, "0.3.0").status, 1);
+
+    // A release with no fragments says so.
+    assert.equal(run(dir, "0.4.0").status, 0);
+    assert.equal(run(dir, "--notes", "0.4.0").stdout.trim(), "- No user-facing changes.");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

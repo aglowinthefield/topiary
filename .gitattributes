@@ -1,4 +1,2 @@
-# Every card adds a one-line bullet under "## Unreleased"; union keeps both cards' bullets instead of a conflict.
-/CHANGELOG.md merge=union
 # Generated from server/contract.ts by npm run openapi.
 /docs/openapi.json linguist-generated=true

@@ -51,7 +51,9 @@ const done = ok => {
   if (mode === "filter" && ok) process.stdin.pipe(process.stdout);
   else process.exit(ok && mode !== "fsmonitor" ? 0 : 1);
 };
-if (only && realpathSync(process.cwd()) !== realpathSync(only)) done(true);
+// The native realpath, which expands Windows short names: Git runs programs in a long-named directory there, while the
+// test's temporary paths come short (RUNNER~1).
+if (only && realpathSync.native(process.cwd()) !== realpathSync.native(only)) done(true);
 else {
   let released = false;
   const socket = connect(${(server.address() as AddressInfo).port}, "127.0.0.1");
@@ -361,7 +363,8 @@ test("Approve leaves the repository root alone when it leaves main while origin 
   const uploadPack = join(f.dir, "upload-pack");
   writeFileSync(uploadPack, `#!/bin/sh\n${held.command()} || exit 1\nexec git upload-pack "$@"\n`);
   chmodSync(uploadPack, 0o755);
-  git(f.repo, "config", "remote.origin.uploadpack", uploadPack);
+  // Git runs this through sh, which would read a Windows path's backslashes as escapes.
+  git(f.repo, "config", "remote.origin.uploadpack", uploadPack.replaceAll("\\", "/"));
   const approved = f.approve();
   await held.arrived();
   quietGit(f.dir, f.repo, "switch", "-q", "-c", "side");

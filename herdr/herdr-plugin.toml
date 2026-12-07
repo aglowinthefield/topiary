@@ -3,8 +3,8 @@ name = "Topiary"
 version = "0.1.0"
 min_herdr_version = "0.9.5"
 description = "What Topiary is running on every board, in a narrow pane beside your work"
-# pane.sh is POSIX sh; toggle.mjs needs Node, as topiary does.
-platforms = ["linux", "macos"]
+# Both scripts need Node, as topiary does.
+platforms = ["linux", "macos", "windows"]
 
 # Herdr has no sidebar placement, so the view opens as a split and this action
 # opens or closes it. Bind it to a key, or run it from the command bar.
@@ -13,11 +13,11 @@ id = "toggle"
 title = "Toggle Topiary"
 description = "Show or hide what Topiary is running on every board"
 contexts = ["global"]
-command = ["./toggle.mjs"]
+command = ["node", "toggle.mjs"]
 
 [[panes]]
 id = "running"
 title = "Topiary"
 description = "Runs, agent reviews and PR drafts going now, and the cards waiting for you"
 placement = "split"
-command = ["./pane.sh"]
+command = ["node", "pane.mjs"]

@@ -38,6 +38,7 @@ test("service install writes the units and env file, starts a stopped server, an
     assert.match(unit, new RegExp(`^ExecStart="${join(process.execPath, "..", "npm").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" start$`, "m"));
     assert.match(unit, /^EnvironmentFile=-.*\/config\/topiary\/topiary\.env$/m);
     assert.match(unit, /^Restart=always$/m);
+    assert.match(unit, /^SuccessExitStatus=143$/m, "a stop by SIGTERM is not a failure");
     assert.doesNotMatch(unit, /KillMode/, "default control-group cleanup stays");
     assert.ok(existsSync(join(units, "topiary-update.timer")));
     const envFile = join(h.dir, "config", "topiary", "topiary.env");

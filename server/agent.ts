@@ -1,3 +1,6 @@
+// A .ts specifier: server/pi-shim.mjs loads this file with Node's type stripping, which keeps specifiers as written.
+import { classifyProviderFailure, describeProviderFailure } from "./provider-failure.ts";
+
 // Pi reports the provider and model on every assistant message. Topiary keeps only that label so the board
 // can show which agent ran each phase (for example anthropic/claude-… versus openai-codex/gpt-…).
 const part = (value: unknown) => typeof value === "string" ? value.replace(/[^\w.:@/+-]/g, "").slice(0, 80) : "";
@@ -60,16 +63,26 @@ export function usageInStream(stream: string): Usage {
   return total;
 }
 
+/** Why a reply stopped short, for each of Pi's stop reasons other than "stop" and "error". */
+const stoppedShort = new Map([
+  ["length", "the reply hit the model's output limit"],
+  ["toolUse", "the last message called a tool instead of replying"],
+  ["aborted", "the reply was aborted"],
+]);
+
 /**
  * The text of a Pi run's final, complete reply (`--print --mode json`). A tool-free run must send exactly one
  * assistant message; with `toolUse`, earlier messages may call tools and only the last one is the reply. Throws naming
  * what was wrong: the run never settled, was aborted, sent the wrong number of assistant messages, stopped early,
- * or replied with nothing.
+ * or replied with nothing. The error is fixed text: callers store and show it, and the stream's own text (a stop
+ * reason, a provider error, a line that is not JSON) can carry a secret that JSON escaping hides from `redact`.
  */
 export function settledReply(stream: string, { toolUse = false }: { toolUse?: boolean } = {}): string {
   let text: string | undefined, settled = false, aborted = false, stopReason: string | undefined, errorMessage: string | undefined, messages = 0;
   for (const line of stream.split("\n").filter(Boolean)) {
-    const event = JSON.parse(line) as { type?: string; aborted?: boolean; message?: { role?: string; stopReason?: string; errorMessage?: string; content?: { type: string; text?: string }[] } };
+    let event;
+    try { event = JSON.parse(line) as { type?: string; aborted?: boolean; message?: { role?: string; stopReason?: string; errorMessage?: string; content?: { type: string; text?: string }[] } }; }
+    catch { throw new Error("Pi printed a line that is not a JSON event"); }
     if (event.type === "agent_settled") { settled = true; aborted = event.aborted === true; }
     if (event.type === "message_end" && event.message?.role === "assistant") {
       messages++;
@@ -82,8 +95,9 @@ export function settledReply(stream: string, { toolUse = false }: { toolUse?: bo
   if (!settled) throw new Error("Pi never reported agent_settled");
   if (aborted) throw new Error("the run was aborted");
   if (toolUse ? messages < 1 : messages !== 1) throw new Error(`expected ${toolUse ? "an" : "1"} assistant message, got ${messages}`);
-  // The provider's message is kept whole: callers redact it before they cut it (secrets.ts redactedHead).
-  if (stopReason !== "stop") throw new Error(`stop reason was ${JSON.stringify(stopReason ?? null)}${errorMessage ? ` (${errorMessage})` : ""}`);
+  // A provider error is named by its kind only.
+  if (stopReason === "error") throw new Error(`the provider failed: ${describeProviderFailure(classifyProviderFailure(errorMessage))}`);
+  if (stopReason !== "stop") throw new Error(stoppedShort.get(stopReason ?? "") ?? "the reply stopped for a reason Pi did not name");
   if (!text?.trim()) throw new Error("the reply had no text");
   return text;
 }

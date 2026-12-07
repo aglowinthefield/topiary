@@ -187,7 +187,8 @@ test("every route answers what the contract says", async () => {
       git(repo, "push", "-q", "origin", "main");
     }
 
-    // The server runs from a checkout whose origin/main is one commit ahead, so it has an update to install. Its
+    // The server runs from a checkout whose latest published release, as scripts/latest-release.mjs records it, is one
+    // commit ahead, so it has an update to install. Its
     // scripts/update.sh installs nothing, so HEAD stays where the server started and no restart follows.
     const checkout = join(home, "checkout");
     gitRepo(checkout);
@@ -202,7 +203,11 @@ test("every route answers what the contract says", async () => {
     writeFileSync(join(checkout, "NEWS.md"), "news\n");
     git(checkout, "add", ".");
     git(checkout, ...commit, "Pending update");
-    git(checkout, "update-ref", "refs/remotes/origin/main", "HEAD");
+    git(checkout, "update-ref", "refs/topiary/release", "HEAD");
+    writeFileSync(
+      join(checkout, ".git", "topiary-release.json"),
+      JSON.stringify({ tag: "v0.0.1", commit: git(checkout, "rev-parse", "HEAD"), notes: "- News" }),
+    );
     git(checkout, "reset", "-q", "--hard", "HEAD~1");
 
     // Seeded on their own board: a card whose run a restart cut off while its process was alive (holder, which the test
@@ -627,15 +632,10 @@ test("every route answers what the contract says", async () => {
       { ...on(L, F), json: { fingerprint } },
       200,
     );
-    const second = await reviewed(L, F, 2);
+    await reviewed(L, F, 2);
     await hit("GET /api/boards/:board/cards/:card/runs", on(L, F), 200);
     await hit("GET /api/boards/:board/cards/:card/history", on(L, F), 200);
     await hit("GET /api/boards/:board/cards/:card/auto-review", on(L, F), 200);
-    await hit(
-      "GET /api/boards/:board/cards/:card/follow-ups",
-      { ...on(L, F), query: `?runId=${second.id}` },
-      200,
-    );
     await hit(
       "GET /api/boards/:board/cards/:card/push-progress",
       on(L, F),
@@ -1022,6 +1022,18 @@ test("every route answers what the contract says", async () => {
 
     // Board-wide reads, now that the boards hold cards, runs and chats.
     const all = await hit("GET /api/boards/:board/cards", cards(L), 200);
+    // With a key, the card it made as a contract TaskState.
+    const feature = await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=contract-feature" },
+      200,
+    );
+    assert.equal(feature.cardId, F);
+    await hit(
+      "GET /api/boards/:board/cards",
+      { ...cards(L), query: "?key=no-such-key" },
+      404,
+    );
     await hit(
       "POST /api/boards/:board/cards-seen",
       {

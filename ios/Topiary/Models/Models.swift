@@ -31,7 +31,7 @@ enum ReviewWait: String, Codable, Hashable { case agent_review, ci_fix, github, 
 /// The next step on a Review card that is your turn (server/board.ts ReviewAction). Values this app doesn't know
 /// decode as `.unknown` so a newer server never fails the whole card list.
 enum ReviewAction: String, Codable, CaseIterable, Hashable {
-    case pr_ready, accept_findings, agent_approved, needs_you, unknown
+    case pr_ready, accept_findings, agent_approved, needs_you, changes_requested, review_stopped, unknown
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
@@ -45,6 +45,8 @@ enum ReviewAction: String, Codable, CaseIterable, Hashable {
         case .accept_findings: "Accept findings"
         case .agent_approved: "Agent approved"
         case .needs_you: "Needs you"
+        case .changes_requested: "Changes requested"
+        case .review_stopped: "Review stopped"
         case .unknown: nil
         }
     }
@@ -230,7 +232,8 @@ struct AutoReviewJob: Codable, Hashable {
     var cost: Double?
 }
 
-struct ReviewFile: Codable, Hashable { let path: String; let patch: String }
+/// `patch` is nil for a file past the server's 2 MB display budget: it changed, but its patch is left out.
+struct ReviewFile: Codable, Hashable { let path: String; let patch: String? }
 struct ReviewDiff: Codable, Hashable { let fingerprint: String; let files: [ReviewFile] }
 struct Fingerprint: Codable { let fingerprint: String }
 

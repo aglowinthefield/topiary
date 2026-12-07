@@ -11,6 +11,7 @@ import { reportFromOutput } from "../server/migrations/00000000T0000-baseline.js
 import { emptyAgentModels, validateAgentModels } from "../shared/agent-models.js";
 import { DatabaseSync } from "node:sqlite";
 import { insertCard, preMigrationDatabase } from "./pre-migration.js";
+import type { Finding } from "../shared/findings.js";
 
 test("a follow-up decision sent from Triage changes nothing once the card has left Triage", () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-test-"));
@@ -35,29 +36,6 @@ test("a follow-up decision sent from Triage changes nothing once the card has le
     board.finish(board.claim(ran.id).id, "review");
     assert.throws(() => board.closeReview(ran.id, { reason: "not-needed", from: "triage" }), CardChangedError);
     assert.equal(board.getCard(ran.id)!.status, "review");
-    // The run's follow-ups include archived ones, and not those of a run whose id merely starts the same way.
-    board.setArchived(dir, [dropped.id], true);
-    board.createCard({ title: "Other run", body: "", repo: dir, idempotencyKey: "follow-up:run-10:0" });
-    board.createCard({ title: "Look-alike", body: "", repo: dir, idempotencyKey: "follow-up:run-1:other:0" });
-    board.createCard({ title: "No index", body: "", repo: dir, idempotencyKey: "follow-up:run-1:" });
-    assert.deepEqual(board.listFollowUps(dir, "run-1").map(card => [card.id, card.status]).sort(), [[dropped.id, "archived"], [ran.id, "review"], [edited.id, "triage"]].sort());
-  } finally { board.close(); rmSync(dir, { recursive: true, force: true }); }
-});
-
-test("a follow-up row's Start or Drop changes nothing once its card was renamed, or when it names another follow-up", () => {
-  const dir = mkdtempSync(join(tmpdir(), "topiary-test-"));
-  const board = new Board(join(dir, "board.sqlite"));
-  try {
-    const card = board.createCard({ title: "Run the backfill", body: "", repo: dir, idempotencyKey: "follow-up:run-1:0" });
-    board.updateCard(card.id, { title: "Run the backfill on staging first", body: "", repo: dir });
-    const shown = { key: "follow-up:run-1:0", title: "Run the backfill" };
-    assert.throws(() => board.setStatus(card.id, "ready", undefined, { from: "triage", followUp: shown }), CardChangedError);
-    assert.throws(() => board.closeReview(card.id, { reason: "not-needed", from: "triage", followUp: shown }), CardChangedError);
-    const otherRow = { key: "follow-up:run-1:1", title: "Run the backfill on staging first" };
-    assert.throws(() => board.closeReview(card.id, { reason: "not-needed", from: "triage", followUp: otherRow }), CardChangedError);
-    assert.equal(board.getCard(card.id)!.status, "triage");
-    // Under the title it has now, the decision goes through.
-    assert.equal(board.setStatus(card.id, "ready", undefined, { from: "triage", followUp: { ...shown, title: "Run the backfill on staging first" } }).status, "ready");
   } finally { board.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -830,13 +808,13 @@ test("a card counts the agent reviewer's send-backs only while its board has aut
     const card = board.createCard({ title: "Send me back", body: "", repo: dir });
     board.setStatus(card.id, "ready");
     assert.equal(board.getCard(card.id)!.reviewerSendBacks, 0);
-    const review = (changes?: { path: string; comment: string }[]) => {
+    const review = (changes?: Finding[]) => {
       const run = board.claim(card.id);
       board.finish(run.id, "review");
       board.beginAutoReview(card.id, run.id);
       board.finishAutoReview(run.id, "needs_human", changes ? "Sent back to the implementer: fix it" : "Needs you", "f".repeat(64), changes);
     };
-    review([{ path: "a.ts", comment: "fix" }]);
+    review([{ severity: "blocker", category: "bug", title: "Broken", why: "It breaks.", fix: "fix", path: "a.ts" }]);
     review();
     assert.equal(board.getCard(card.id)!.reviewerSendBacks, 1, "a hand-off without changes is not a send-back");
     assert.equal(board.reviewerSendBacks(card.id), 1);

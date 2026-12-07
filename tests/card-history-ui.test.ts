@@ -13,7 +13,8 @@ test("Details shows where the card came from and has a collapsed History that li
     const history = [
       { at: "2026-01-01T10:00:00.000Z", from: null, to: null, text: "Card created" },
       { at: "2026-01-01T10:05:00.000Z", from: "running", to: "review", text: "Attempt 1 finished; waiting for review" },
-      { at: "2026-01-01T10:09:00.000Z", from: null, to: null, text: "Agent reviewer requested changes of attempt 1", detail: "Fix the budget check" },
+      { at: "2026-01-01T10:09:00.000Z", from: null, to: null, text: "Agent reviewer requested changes of attempt 1", detail: "Fix the budget check",
+        findings: [{ severity: "blocker", category: "bug", title: "Budget ignored", why: "The cap is never read", fix: "Read it", path: "server/budget.ts", line: 4 }, { path: "server/old.ts", why: "Stop logging [redacted]" }] },
       { at: "2026-01-01T10:09:01.000Z", from: null, to: null, text: "The agent reviewer sent this back, but Topiary could not start the new attempt: Repository is at its 2-run concurrency limit" },
     ];
     const data: Record<string, unknown> = {
@@ -48,6 +49,10 @@ test("Details shows where the card came from and has a collapsed History that li
     assert.equal(items.length, 4);
     assert.match(items[0], /could not start the new attempt: Repository is at its 2-run concurrency limit/, "newest first");
     assert.match(items[1], /Agent reviewer requested changes of attempt 1.*Fix the budget check/);
+    // The review's findings show apart from its reason: heading or "Requested change", place, why and fix.
+    assert.deepEqual(await section.getByTestId("history-finding").allInnerTexts(),
+      ["Blocker · Bug: Budget ignored on server/budget.ts:4: The cap is never read\nFix: Read it", "Requested change on server/old.ts: Stop logging [redacted]"]);
+    if (process.env.TOPIARY_SCREENSHOT) await section.screenshot({ path: process.env.TOPIARY_SCREENSHOT });
     assert.match(items[2], /Running → Review.*Attempt 1 finished/);
     assert.match(items[3], /Card created/);
   } finally { await browser.close(); await server.close(); }

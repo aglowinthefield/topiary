@@ -90,6 +90,13 @@
                         {
                           "type": "object",
                           "properties": {
+                            "channel": {
+                              "type": "string",
+                              "enum": [
+                                "release",
+                                "main"
+                              ]
+                            },
                             "commits": {
                               "type": "array",
                               "items": {
@@ -108,6 +115,29 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "release": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "tag": {
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "tag",
+                                    "notes"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
                             },
                             "installing": {
                               "type": "boolean"
@@ -129,7 +159,9 @@
                             }
                           },
                           "required": [
+                            "channel",
                             "commits",
+                            "release",
                             "installing",
                             "error",
                             "restart",
@@ -359,6 +391,13 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "channel": {
+                      "type": "string",
+                      "enum": [
+                        "release",
+                        "main"
+                      ]
+                    },
                     "commits": {
                       "type": "array",
                       "items": {
@@ -377,6 +416,29 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "release": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "tag": {
+                              "type": "string"
+                            },
+                            "notes": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "tag",
+                            "notes"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "installing": {
                       "type": "boolean"
@@ -398,7 +460,9 @@
                     }
                   },
                   "required": [
+                    "channel",
                     "commits",
+                    "release",
                     "installing",
                     "error",
                     "restart",
@@ -1745,7 +1809,9 @@
                                   "pr_ready",
                                   "accept_findings",
                                   "agent_approved",
-                                  "needs_you"
+                                  "needs_you",
+                                  "changes_requested",
+                                  "review_stopped"
                                 ]
                               },
                               {
@@ -4806,6 +4872,15 @@
               "type": "string",
               "pattern": "^[\\w-]+$"
             }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "description": "The idempotency key a card was created with. Answers that card's TaskState instead of the list, or 404 when no card on this board has the key.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4814,10 +4889,17 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Card"
-                  }
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Card"
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/TaskState"
+                    }
+                  ]
                 }
               }
             }
@@ -5077,69 +5159,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Card"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/boards/{board}/cards/{card}/follow-ups": {
-      "get": {
-        "parameters": [
-          {
-            "name": "board",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[\\w-]+$"
-            }
-          },
-          {
-            "name": "card",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "pattern": "^[\\w-]+$"
-            }
-          },
-          {
-            "name": "runId",
-            "in": "query",
-            "required": true,
-            "description": "One of the card's runs. Repeat it to list the follow-ups of several runs, as a reviewer suggestion carried over from an earlier attempt keeps that attempt's key.",
-            "schema": {
-              "minItems": 1,
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/Card"
-                  }
                 }
               }
             }
@@ -5463,6 +5482,53 @@
                       },
                       "detail": {
                         "type": "string"
+                      },
+                      "findings": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "severity": {
+                              "type": "string",
+                              "enum": [
+                                "blocker",
+                                "major",
+                                "minor"
+                              ]
+                            },
+                            "category": {
+                              "type": "string",
+                              "enum": [
+                                "bug",
+                                "testing",
+                                "maintainability",
+                                "documentation",
+                                "security",
+                                "performance"
+                              ]
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "why": {
+                              "type": "string"
+                            },
+                            "fix": {
+                              "type": "string"
+                            },
+                            "path": {
+                              "type": "string"
+                            },
+                            "line": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "why",
+                            "path"
+                          ],
+                          "additionalProperties": false
+                        }
                       }
                     },
                     "required": [
@@ -5685,7 +5751,10 @@
                                 "type": "string"
                               },
                               "patch": {
-                                "type": "string"
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               }
                             },
                             "required": [
@@ -7515,21 +7584,6 @@
                   "from": {
                     "type": "string",
                     "const": "triage"
-                  },
-                  "followUp": {
-                    "type": "object",
-                    "properties": {
-                      "key": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "key",
-                      "title"
-                    ]
                   }
                 },
                 "anyOf": [
@@ -7620,21 +7674,6 @@
                     "type": "string",
                     "const": "triage"
                   },
-                  "followUp": {
-                    "type": "object",
-                    "properties": {
-                      "key": {
-                        "type": "string"
-                      },
-                      "title": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "key",
-                      "title"
-                    ]
-                  },
                   "status": {
                     "type": "string",
                     "enum": [
@@ -7644,7 +7683,7 @@
                     ]
                   },
                   "withDependencies": {
-                    "description": "Only true requests moving dependencies when moving to Ready without from or followUp. Other values are ignored."
+                    "description": "Only true requests moving dependencies when moving to Ready without from. Other values are ignored."
                   }
                 },
                 "required": [
@@ -7860,14 +7899,23 @@
           "humanChecksGeneration": {
             "type": "number"
           },
-          "followUps": {
-            "type": "string"
-          },
           "requests": {
             "type": "string"
           },
-          "followUpsIssued": {
-            "type": "number"
+          "criteria": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
           },
           "reviewedWork": {
             "type": "string"
@@ -7943,9 +7991,10 @@
           "humanChecksTicked",
           "humanChecksRevision",
           "humanChecksGeneration",
-          "followUps",
           "requests",
-          "followUpsIssued",
+          "criteria",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -8029,14 +8078,23 @@
           "humanChecksGeneration": {
             "type": "number"
           },
-          "followUps": {
-            "type": "string"
-          },
           "requests": {
             "type": "string"
           },
-          "followUpsIssued": {
-            "type": "number"
+          "criteria": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "",
+              "approve",
+              "request_changes",
+              "needs_human"
+            ]
+          },
+          "verdictReason": {
+            "type": "string"
           },
           "reviewedWork": {
             "type": "string"
@@ -8109,9 +8167,10 @@
           "humanChecksTicked",
           "humanChecksRevision",
           "humanChecksGeneration",
-          "followUps",
           "requests",
-          "followUpsIssued",
+          "criteria",
+          "verdict",
+          "verdictReason",
           "reviewedWork",
           "reusedFrom",
           "reviewedBase",
@@ -8563,6 +8622,12 @@
               }
             ]
           },
+          "fixList": {
+            "type": "string"
+          },
+          "knownGaps": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string"
           },
@@ -8685,7 +8750,9 @@
                   "pr_ready",
                   "accept_findings",
                   "agent_approved",
-                  "needs_you"
+                  "needs_you",
+                  "changes_requested",
+                  "review_stopped"
                 ]
               },
               {
@@ -8732,6 +8799,9 @@
                   "tool": {
                     "type": "string"
                   },
+                  "detail": {
+                    "type": "string"
+                  },
                   "turn": {
                     "type": "number"
                   },
@@ -8741,6 +8811,7 @@
                 },
                 "required": [
                   "tool",
+                  "detail",
                   "turn",
                   "since"
                 ],
@@ -8909,6 +8980,8 @@
           "priority",
           "idempotencyKey",
           "createdCardIds",
+          "fixList",
+          "knownGaps",
           "createdAt",
           "updatedAt",
           "turns",
@@ -10261,6 +10334,174 @@
           "cardStatus",
           "closeReasons",
           "churn"
+        ],
+        "additionalProperties": false
+      },
+      "TaskState": {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "type": "number",
+            "const": 1
+          },
+          "key": {
+            "type": "string"
+          },
+          "cardId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "triage",
+              "ready",
+              "running",
+              "review",
+              "done",
+              "failed",
+              "archived"
+            ]
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "contract": {
+                    "type": "number",
+                    "const": 1
+                  },
+                  "verdict": {
+                    "type": "string",
+                    "enum": [
+                      "approve",
+                      "request_changes",
+                      "needs_human"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "criteria": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "verdict": {
+                          "type": "string",
+                          "enum": [
+                            "met",
+                            "unmet",
+                            "needs-run",
+                            "after-deploy"
+                          ]
+                        },
+                        "evidence": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "verdict",
+                        "evidence"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "findings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "blocker",
+                            "major",
+                            "minor"
+                          ]
+                        },
+                        "category": {
+                          "type": "string",
+                          "enum": [
+                            "bug",
+                            "testing",
+                            "maintainability",
+                            "documentation",
+                            "security",
+                            "performance"
+                          ]
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "why": {
+                          "type": "string"
+                        },
+                        "fix": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "line": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "severity",
+                        "category",
+                        "title",
+                        "why",
+                        "fix",
+                        "path"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "contract",
+                  "verdict",
+                  "reason",
+                  "criteria",
+                  "findings"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mergedSha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contract",
+          "key",
+          "cardId",
+          "status",
+          "verdict",
+          "mergedSha",
+          "prUrl",
+          "updatedAt"
         ],
         "additionalProperties": false
       }

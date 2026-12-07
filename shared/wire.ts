@@ -44,6 +44,8 @@ export type RunKind = z.infer<typeof runKind>;
 /** What a running Pi is doing now: its latest tool, that tool's turn, and when the tool started (ISO time). */
 const liveActivity = z.strictObject({
   tool: z.string(),
+  /** The call's command or path, redacted and cut to 200 characters (see `describeToolCall`). */
+  detail: z.string(),
   turn: z.number(),
   since: z.string(),
 });
@@ -61,14 +63,18 @@ export type ReviewWait = z.infer<typeof reviewWait>;
  * What a person does next with a Review card that is their turn: approve changed files (`pr_ready`) or close a run
  * that changed none (`accept_findings`). Null while it is not their turn, while the change count is unknown, or while
  * something else (an approval in progress, a merge failure, a closed PR or failing checks) has to be dealt with first.
- * `agent_approved`: the agent reviewer approved the latest attempt and only your Approve is left. `needs_you`: the
- * agent reviewer handed the attempt to you (a finding, a failed check).
+ * `agent_approved`: the agent reviewer approved the latest attempt and only your Approve is left. The agent reviewer
+ * handed the attempt to you with `changes_requested` (it asked for changes the card can no longer be sent back for),
+ * `review_stopped` (it stopped before a verdict, so Review again may be all it needs) or `needs_you` (anything else: a
+ * check only a person can make, or work Topiary would not review).
  */
 const reviewAction = z.enum([
   "pr_ready",
   "accept_findings",
   "agent_approved",
   "needs_you",
+  "changes_requested",
+  "review_stopped",
 ]);
 export type ReviewAction = z.infer<typeof reviewAction>;
 /**
@@ -120,6 +126,13 @@ export const card = z
     idempotencyKey: z.string().nullable(),
     /** Cards made from this card's plan report; null until the plan is used. Stays set if those cards are deleted. */
     createdCardIds: z.array(z.string()).nullable(),
+    /**
+     * JSON list of findings: the card's first agent review's requested changes, part of its scope like its acceptance
+     * criteria, which later reviews check instead of looking for new work. Empty until a review gives a verdict.
+     */
+    fixList: z.string(),
+    /** JSON list of findings the agent reviewer recorded that the card does not fix; its pull request lists them under Known gaps. */
+    knownGaps: z.string(),
     createdAt: z.string(),
     updatedAt: z.string(),
     turns: z.number(),

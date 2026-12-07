@@ -429,7 +429,7 @@ test("c4 L53, L54 and L59: an unresolved reviewer handoff holds a changed or unc
     f.board.setAutoReview(f.repoBoard.id, true);
     const handoff = (cardId: string, runId: string) => {
       f.board.beginAutoReview(cardId, runId);
-      f.board.finishAutoReview(runId, "needs_human", "A person must decide", "", [{ path: "feature.txt", comment: "Check this" }], "Review findings for a person");
+      f.board.finishAutoReview(runId, "needs_human", "A person must decide", "", [{ severity: "major", category: "bug", title: "Check this", why: "It may be wrong.", fix: "Check this", path: "feature.txt" }], "Review findings for a person");
     };
     const { card, pr, head } = await pushedCard(f);
     const originalRun = f.board.listRuns(card.id)[0], worktree = worktreeOf(f, card.id);

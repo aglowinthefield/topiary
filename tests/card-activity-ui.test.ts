@@ -16,7 +16,7 @@ test("Review cards marked as your turn come first, cards an agent or GitHub stil
     code: { status: "review", reviewWait: null, reviewAction: "pr_ready" },
     findings: { status: "review", reviewWait: null, reviewAction: "accept_findings" },
     checking: { status: "review", reviewWait: "agent_review", reviewAction: null },
-    busy: { status: "running", lastActivityAt: recent },
+    busy: { status: "running", lastActivityAt: recent, live: { tool: "bash", detail: "npm test -- tests/feed.test.ts", turn: 4, since: new Date(Date.now() - 3 * 60_000).toISOString() } },
     quiet: { status: "running", lastActivityAt: stale },
     looping: { status: "running", lastActivityAt: recent, stuck: "repeated the same bash call 5 times in its last 20 tool calls" },
   };
@@ -41,6 +41,9 @@ test("Review cards marked as your turn come first, cards an agent or GitHub stil
     assert.equal(await tile("quiet").getAttribute("data-activity"), "quiet");
     assert.match(await tile("quiet").innerText(), /Quiet 12m/i);
     assert.doesNotMatch(await tile("busy").innerText(), /May be stuck/);
+    assert.equal(await tile("busy").getByTestId("activity-badge").textContent(), "bash · 3m", "a working card names the tool it is in");
+    assert.equal(await tile("busy").getByTestId("live-detail").textContent(), "npm test -- tests/feed.test.ts", "and what the call runs");
+    assert.equal(await tile("agent").getByTestId("activity-badge").textContent(), "Starting", "before its first tool call");
     const stuck = tile("looping").getByTestId("activity-badge");
     assert.equal(await stuck.textContent(), "May be stuck");
     assert.match(await stuck.getAttribute("title") ?? "", /^The run repeated the same bash call 5 times in its last 20 tool calls\. Topiary told the agent to try a different approach/);
