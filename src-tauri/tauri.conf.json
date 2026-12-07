@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Topiary",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "dev.topiary.desktop",
   "build": {
     "frontendDist": "../desktop"
@@ -10,7 +10,9 @@
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "capabilities": ["connection"],
+      "capabilities": [
+        "connection"
+      ],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
     }
   },

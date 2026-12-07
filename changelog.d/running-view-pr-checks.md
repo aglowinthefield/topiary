@@ -1,1 +1,0 @@
-- `topiary running --json` and the running view now carry each waiting card's pull request state and checks, so a pane can say a card waits on failing CI rather than just "Your turn".

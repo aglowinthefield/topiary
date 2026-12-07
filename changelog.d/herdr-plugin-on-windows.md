@@ -1,1 +1,0 @@
-- The Herdr plugin runs on Windows too. Its pane is now a Node script, `herdr/pane.mjs`, which starts `topiary running --watch` through the shell so npm's `topiary.cmd` shim works, and both commands start through `node`.
