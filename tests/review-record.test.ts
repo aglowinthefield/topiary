@@ -294,7 +294,11 @@ test("a review record that fails to prepare or post never changes the pull reque
     assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes("Could not post the review record on acme/widgets#100: rounds unreadable")));
     assert.deepEqual([summaries(f).length, f.reviewComments().length], [0, 0]);
   } finally { f.cleanup(); }
+});
 
+// One fixture per test: each takes up to 40 s on a loaded Windows runner, and a test the runner times out restores PATH
+// in its late `finally` while the next test runs, which then reaches the real gh.
+test("a finding whose line GitHub refuses goes on its file, naming the line", async () => {
   const g = fixture();
   try {
     const card = await reviewedCard(g);
@@ -305,7 +309,10 @@ test("a review record that fails to prepare or post never changes the pull reque
     assert.deepEqual(g.reviewComments().map(item => [item.path, item.line, item.subject_type]), [["feature.txt", undefined, "file"], ["README.md", undefined, "file"]]);
     assert.match(g.reviewComments()[0].body, /^🔍 `feature\.txt:1` in the work the reviewer saw/);
   } finally { g.cleanup(); }
+});
 
+test("a pull request still opens when every comment of its review record fails", async t => {
+  t.mock.method(console, "error", () => {});
   const h = fixture();
   try {
     const card = await reviewedCard(h);
@@ -427,12 +434,14 @@ test("posting failures show in the summary, and a failed reply or resolve is ret
     await f.sync.syncBoard(f.repoBoard.id);
     assert.deepEqual([f.reviewReplies().length, f.resolvedThreads(), f.board.listReviewThreadsPending(f.repo)], [1, ["T_5000"], []]);
   } finally { f.cleanup(); }
+});
 
+test("a finding GitHub refuses to post is counted apart in the summary", async t => {
+  t.mock.method(console, "error", () => {});
   const g = fixture();
   try {
     const card = await reviewedCard(g);
     g.board.recordReviewRound(card.id, round(latestRun(g, card.id), "request_changes", [timeout, docs]));
-    t.mock.method(console, "error", () => {});
     // GitHub takes the first thread and refuses the second.
     const post = g.github.reviewComment.bind(g.github);
     g.github.reviewComment = async (...args) => { if (args[3] === "README.md") throw new Error("HTTP 502"); return post(...args); };
