@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.2 - 2026-12-08
+
+- A new pull request's review record now posts every finding as an inline thread. Findings a later review confirmed fixed or judged not valid carry the replies that settled them and are resolved, and the summary says how many threads posted and resolved. While the PR is open, the GitHub sync answers and resolves the threads later reviews settle, including a re-review that pushes nothing; a fix counts only once the PR holds the reviewed work. Topiary's comments and agent-drafted PR descriptions open with the icon of the agent they speak for (🔍 reviewer, 🛠️ coding agent), and a card whose merge only unresolved review threads block shows Resolve threads, with a link, instead of waiting on GitHub.
+
 ## 0.2.1 - 2026-12-07
 
 - Approve on a local board no longer freezes the server. Git's commit, merge and push, with the repository's hooks, filters and fsmonitor, run while the board, the API and other runs carry on.
