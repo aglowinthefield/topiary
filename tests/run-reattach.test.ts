@@ -2,12 +2,13 @@ import { generateKeyPairSync } from "node:crypto";
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, execFileSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Board } from "../server/board.js";
 import { Worker } from "../server/worker.js";
+import { buildStats } from "../server/stats.js";
 import { detectRunScope, processStartTime, type RunScope } from "../server/platform.js";
 import { credentialSocket } from "../server/run-identity.js";
 import { addSecret } from "../server/secrets.js";
@@ -337,7 +338,7 @@ test("a relative data directory with a space and a relative pi are taken from wh
   });
 });
 
-test("with no server running, the shim sends the wrap-up and stops the run at its deadline, and the next server fails it as timed out", { skip }, async () => {
+test("with no server running, the shim sends the wrap-up and stops the run at its deadline, and the next server fails it as timed out and records the wrap-up when it was sent", { skip }, async () => {
   const got = "wrap-up-received";
   // Pi takes the wrap-up message from its mailbox as the extension would, and answers SIGTERM by settling cleanly.
   const f = fixture(`
@@ -360,8 +361,10 @@ if (process.argv[1]?.endsWith("/pi-shim.mjs")) {
     const first = f.worker({ runTimeoutMs: 600_000, wrapUpLeadMs: 60_000 });
     const oldOptions = process.env.NODE_OPTIONS;
     let run;
+    // The run starts two days ago, so the shim sends the wrap-up then; the next server notices it today.
+    mock.timers.enable({ apis: ["Date"], now: Date.now() - 2 * 86_400_000 });
     try { process.env.NODE_OPTIONS = `--import="${clock}"`; run = f.start(first); }
-    finally { if (oldOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = oldOptions; }
+    finally { mock.timers.reset(); if (oldOptions === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = oldOptions; }
     await f.shim(run.id);
     await first.shutdown("server received SIGTERM", true);
     const spec = readJson(join(f.runDir(run.id), "run.json"));
@@ -371,6 +374,8 @@ if (process.argv[1]?.endsWith("/pi-shim.mjs")) {
     const exit = await until(() => readJson(join(f.runDir(run.id), "exit.json")), "the shim to stop Pi at its deadline");
     assert.ok(exit.exitedAt >= spec.deadline, "Pi ran until its deadline and no longer");
     assert.match(readFileSync(join(f.dir, got), "utf8"), /^Topiary: this run is stopped in/, "the wrap-up reached Pi with no server running");
+    // The shim's mocked clock cannot date the files it writes: its stop came at the deadline, two days ago.
+    utimesSync(join(f.runDir(run.id), "stop-reason"), new Date(spec.deadline), new Date(spec.deadline));
     // The next server has a longer limit, which this run does not get.
     f.worker({ runTimeoutMs: 60 * 60_000, wrapUpLeadMs: 10 * 60_000 }).reattach();
     const finished = await f.finished(run.id);
@@ -378,6 +383,9 @@ if (process.argv[1]?.endsWith("/pi-shim.mjs")) {
     assert.match(finished.error ?? "", /^Pi exited \(0\); Topiary sent SIGTERM: 10-minute run timeout/);
     assert.equal(count(finished.output, "Topiary asked Pi to stop starting new work"), 1, finished.output);
     assert.equal(finished.retryScheduled, 0);
+    const wrapUps = (days: number) => buildStats(f.board.statsInput({ churn: true }), { days, repo: null }).interventions.find(item => item.kind === "wrap_up")?.count;
+    assert.deepEqual(f.board.statsInput({ churn: true }).interventions!.filter(item => item.kind === "wrap_up").map(item => item.at), [new Date(spec.wrapUpAt).toISOString()], "recorded once, at the time the shim sent it");
+    assert.deepEqual([wrapUps(1), wrapUps(7)], [0, 1], "so the last day leaves it out, though the server noticed it today");
   } finally { f.cleanup(); }
 });
 

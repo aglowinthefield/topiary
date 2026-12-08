@@ -304,6 +304,37 @@ const churnRow = z.strictObject({
   topCards: z.array(churnCard),
 });
 export type ChurnRow = z.infer<typeof churnRow>;
+/** Ways Topiary steps into a run or card on its own, in the order Statistics lists them. */
+export const interventionKinds = [
+  "stuck_steer",
+  "wrap_up",
+  "send_back",
+  "hook_send_back",
+  "ci_fix",
+  "conflict_repair",
+  "retry",
+  "kept_handoff",
+  "known_gaps",
+] as const;
+const interventionKind = z.enum(interventionKinds);
+export type InterventionKind = z.infer<typeof interventionKind>;
+/**
+ * One kind of intervention in range. `cost` is the spend of the runs it started. `merged`, `closed` and `open` count
+ * its distinct cards by how they ended. `reachedReview` and `timedOut` count the runs it steered, for the stuck steer
+ * and the wrap-up message only, and are null for the other kinds.
+ */
+const interventionRow = z.strictObject({
+  kind: interventionKind,
+  count: z.number(),
+  runsStarted: z.number(),
+  cost: z.number(),
+  merged: z.number(),
+  closed: z.number(),
+  open: z.number(),
+  reachedReview: z.number().nullable(),
+  timedOut: z.number().nullable(),
+});
+export type InterventionRow = z.infer<typeof interventionRow>;
 export const stats = z
   .strictObject({
     days: z.number().nullable(),
@@ -347,6 +378,8 @@ export const stats = z
     ),
     /** Newest week first; within a week, the busiest board first. */
     churn: z.array(churnRow),
+    /** Every intervention kind, in `interventionKinds` order, zeros included. */
+    interventions: z.array(interventionRow),
   })
   .meta({ id: "Stats" });
 export type Stats = z.infer<typeof stats>;

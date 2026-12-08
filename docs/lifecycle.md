@@ -128,6 +128,7 @@ These stay plain writes outside the owner, as the ownership test's explicit exce
 - `runs.changedFiles` (`recordChangedFiles`), which switches `reviewAction` but never the stage.
 - Fields that cannot change the stage: `prError`, `prStatusComment`, run output, usage, report, `pid`, `worktree`, `stuck`, `turns`, job progress, `agent`, `humanChecksTicked`, `handoffPending`, and `pr_readiness`.
 - Scheduling markers that only defer or acknowledge work: `dependent_updates`, `conflict_checks`, `card_dependencies`, and `pr_request_acks`.
+- `interventions` records (`recordIntervention`), which Statistics reads and nothing derives a stage from.
 
 ## Transition table
 

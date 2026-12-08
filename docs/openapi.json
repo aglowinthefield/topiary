@@ -10350,6 +10350,70 @@
               ],
               "additionalProperties": false
             }
+          },
+          "interventions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "stuck_steer",
+                    "wrap_up",
+                    "send_back",
+                    "hook_send_back",
+                    "ci_fix",
+                    "conflict_repair",
+                    "retry",
+                    "kept_handoff",
+                    "known_gaps"
+                  ]
+                },
+                "count": {
+                  "type": "number"
+                },
+                "runsStarted": {
+                  "type": "number"
+                },
+                "cost": {
+                  "type": "number"
+                },
+                "merged": {
+                  "type": "number"
+                },
+                "closed": {
+                  "type": "number"
+                },
+                "open": {
+                  "type": "number"
+                },
+                "reachedReview": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "timedOut": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "count",
+                "runsStarted",
+                "cost",
+                "merged",
+                "closed",
+                "open",
+                "reachedReview",
+                "timedOut"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -10362,7 +10426,8 @@
           "byRepo",
           "cardStatus",
           "closeReasons",
-          "churn"
+          "churn",
+          "interventions"
         ],
         "additionalProperties": false
       },

@@ -1,5 +1,5 @@
 // Aggregates what Topiary already records per card (runs, agent reviews, usage) for the Statistics page.
-import type { ChurnRow, DayPoint, GroupRow, RunKind, SendBackReason, Stats } from "../shared/wire.js";
+import { interventionKinds, type ChurnRow, type DayPoint, type GroupRow, type InterventionKind, type InterventionRow, type RunKind, type SendBackReason, type Stats } from "../shared/wire.js";
 export type { Stats };
 /** Churn fields, set only by `statsInput({ churn: true })`: `kind` is why the run happened (src/run-kinds.ts), and every kind but "first" is rework; `timedOut` and `stopped` say Topiary killed it at the run timeout or for a person's Stop, read from the line Topiary wrote then (server/failure-summary.ts). */
 export type StatsRun = { repo: string; id: string; cardId: string; attempt: number; kind?: RunKind; timedOut?: boolean; stopped?: boolean; status: string; startedBy: string; agent: string; ciFix: number; startedAt: string; finishedAt: string | null; cost: number | null; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null; cacheTasks: number; cacheHits: number; cacheSavedMs: number };
@@ -8,7 +8,12 @@ type StatsReview = { repo: string; cardId: string; sendBack?: string | null; sta
 type StatsCard = { repo: string; id: string; title: string; status: string; createdAt: string; updatedAt: string; attempts: number; reviewRounds: number; ciReworks: number };
 /** One close without merging; reason is '' when the operator skipped it. */
 type StatsClose = { repo: string; at: string; reason: string };
-export type StatsInput = { runs: StatsRun[]; reviews: StatsReview[]; cards: StatsCard[]; closes: StatsClose[] };
+/**
+ * One intervention, set only by `statsInput({ churn: true })`: `runId` is the run it acted on, `startedRunId` the run it
+ * started (null when it started none), and `ending` how its card ended, worked out when Statistics is read.
+ */
+export type StatsIntervention = { repo: string; cardId: string; runId: string; kind: InterventionKind; at: string; startedRunId: string | null; ending: "merged" | "closed" | "open" };
+export type StatsInput = { runs: StatsRun[]; reviews: StatsReview[]; cards: StatsCard[]; closes: StatsClose[]; interventions?: StatsIntervention[] };
 export type StatsOptions = { days: number | null; repo: string | null; now?: number };
 
 // Keywords from the reviewer's reason and requested changes. A send-back can match several; "code" also takes those that match none.
@@ -98,6 +103,22 @@ function churn(runs: StatsRun[], reviews: StatsReview[], cards: StatsCard[]): Ch
   })).sort((a, b) => b.week.localeCompare(a.week) || b.runs - a.runs || b.cost - a.cost || a.repo.localeCompare(b.repo));
 }
 
+/** Every kind, zeros included. The stuck steer and wrap-up message also say how the runs they steered ended. */
+function interventions(items: StatsIntervention[], allRuns: StatsRun[]): InterventionRow[] {
+  const runs = new Map(allRuns.map(run => [run.id, run]));
+  return interventionKinds.map(kind => {
+    const own = items.filter(item => item.kind === kind);
+    const started = own.flatMap(item => runs.get(item.startedRunId ?? "") ?? []);
+    const endings = [...new Map(own.map(item => [item.cardId, item.ending])).values()];
+    const steered = kind === "stuck_steer" || kind === "wrap_up" ? own.flatMap(item => runs.get(item.runId) ?? []) : null;
+    return {
+      kind, count: own.length, runsStarted: started.length, cost: sum(started.map(run => run.cost)),
+      merged: endings.filter(ending => ending === "merged").length, closed: endings.filter(ending => ending === "closed").length, open: endings.filter(ending => ending === "open").length,
+      reachedReview: steered && steered.filter(run => run.status === "review").length, timedOut: steered && steered.filter(run => run.timedOut).length,
+    };
+  });
+}
+
 export function buildStats(input: StatsInput, options: StatsOptions): Stats {
   const now = options.now ?? Date.now();
   const since = options.days === null ? -Infinity : now - options.days * 86_400_000;
@@ -162,5 +183,6 @@ export function buildStats(input: StatsInput, options: StatsOptions): Stats {
     cardStatus: [...statusCounts].map(([status, count]) => ({ status, count })),
     closeReasons: [...closeCounts].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || Number(!a.reason) - Number(!b.reason) || a.reason.localeCompare(b.reason)),
     churn: churn(runs, reviews, cards),
+    interventions: interventions((input.interventions ?? []).filter(item => inRepo(item) && inRange(item.at)), input.runs),
   };
 }

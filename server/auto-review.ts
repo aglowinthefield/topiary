@@ -63,6 +63,8 @@ export type ReviewerVerdict = {
   criteria?: CriterionCheck[];
   /** For each of `changes`, the fix-list item it asks for again, or null; left out when none does. */
   fixItems?: (number | null)[];
+  /** How many requested changes Topiary moved to the known gaps; left out when none. */
+  moved?: number;
 };
 /** The prompt asks for at most this many checks only a person can do, each shorter than `maxHumanCheckLength`. A verdict over either still counts: the review is already paid for. */
 const maxHumanChecks = 8;
@@ -846,6 +848,7 @@ export function reviewerVerdict(
     ? `\n\nTopiary moved ${moved.length === 1 ? "1 requested change" : `${moved.length} requested changes`} to the known gaps: a change that needs one of the card's Non-goals is a known gap, and on a re-review a change must also name an acceptance criterion or fix-list item, show a reproduced regression, or be a blocker.${kept.length ? "" : " With none left, the verdict is approve."}`
     : "";
   const extra = {
+    ...(moved.length ? { moved: moved.length } : {}),
     ...(humanChecks.length ? { humanChecks } : {}),
     ...(knownGaps.length ? { knownGaps } : {}),
     ...(criteria.length ? { criteria } : {}),
@@ -1192,6 +1195,8 @@ export class AutoReview {
           fixList || onMain.conflict ? undefined : (verdict.changes ?? []),
         knownGaps: verdict.knownGaps,
       });
+      if (verdict.moved)
+        this.board.recordIntervention(card.id, run.id, "known_gaps");
       // What the next review of this card starts from: the work this one saw, and what it asked for.
       const context: VerdictContext = {
         verdict: verdict.verdict,

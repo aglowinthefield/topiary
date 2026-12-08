@@ -414,7 +414,7 @@ const routes = routeTable([
     if (repo && !visible.has(repo)) throw new HttpError(404, "Board not found");
     const input = board.statsInput({ churn: true });
     // Removed boards stay out, like the Today view.
-    send(res, 200, buildStats({ runs: input.runs.filter(item => visible.has(item.repo)), reviews: input.reviews.filter(item => visible.has(item.repo)), cards: input.cards.filter(item => visible.has(item.repo)), closes: input.closes.filter(item => visible.has(item.repo)) }, { days, repo }));
+    send(res, 200, buildStats({ runs: input.runs.filter(item => visible.has(item.repo)), reviews: input.reviews.filter(item => visible.has(item.repo)), cards: input.cards.filter(item => visible.has(item.repo)), closes: input.closes.filter(item => visible.has(item.repo)), interventions: input.interventions?.filter(item => visible.has(item.repo)) }, { days, repo }));
   }),
   route("PATCH", "/api/boards/:board", {}, async ({ res, params, body }) => { const item = boardOf(params.board); send(res, 200, board.renameBoard(item.id, repoRoot((await body()).repo))); }),
   route("DELETE", "/api/boards/:board", {}, ({ res, params }) => { board.archiveBoard(boardOf(params.board).id); send(res, 200, { ok: true }); }),
