@@ -25,7 +25,8 @@ type Facts = {
   approvingPullRequest?: boolean;
   /** Approve holds the card in memory before it writes its approval (`Board.hold`). */
   held?: boolean;
-  pr?: { state: "OPEN" | "CLOSED" | "MERGED"; checks?: "passing" | "pending" | "failing" | null; ciPending?: boolean };
+  /** `threads`: unresolved review threads that alone block the merge. */
+  pr?: { state: "OPEN" | "CLOSED" | "MERGED"; checks?: "passing" | "pending" | "failing" | null; ciPending?: boolean; threads?: number };
   /** Which run `prPushedRunId` names. */
   pushed?: "latest" | "older";
   /** The person set a PR link by hand. */
@@ -182,6 +183,11 @@ const rows: Row[] = [
   { name: "pr step 6: passing checks", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "passing" } }, wait: "github", action: null },
   { name: "pr step 6: ci feedback with passing checks still waits on GitHub", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "passing" }, feedback: "ci" }, wait: "github", action: null },
   { name: "pr step 6: hook feedback does not stop the GitHub wait", facts: { ...pushedOpen, feedback: "push" }, wait: "github", action: null },
+  { name: "pr step 6: passing checks blocked only by review threads are the person's", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "passing", threads: 2 } }, wait: null, action: "resolve_threads" },
+  { name: "pr step 6: a PR link override with threads is the person's too", facts: { override: true, pr: { state: "OPEN", checks: "passing", threads: 1 }, pushed: "older" }, wait: null, action: "resolve_threads" },
+  { name: "pr step 6: threads with pending checks still wait on GitHub", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "pending", threads: 2 } }, wait: "github", action: null },
+  { name: "pr step 6: threads on a PR from an older run leave Approve", facts: { pr: { state: "OPEN", checks: "passing", threads: 2 }, pushed: "older" }, wait: null, action: "pr_ready" },
+  { name: "pr step 6: a reviewer handoff beats threads", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "passing", threads: 2 }, job: handoff }, wait: null, action: "needs_you" },
   // Step 7.
   { name: "pr step 7: failing checks with CI still pending", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "failing", ciPending: true } }, wait: "ci_fix", action: null },
   { name: "pr step 7: failing checks with ci feedback", facts: { ...pushedOpen, pr: { state: "OPEN", checks: "failing" }, feedback: "ci" }, wait: "ci_fix", action: null },

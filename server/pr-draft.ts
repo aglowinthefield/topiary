@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { Card, Run } from "./board.js";
 import { settledReply } from "./agent.js";
-import { githubMarkdown } from "./github-markdown.js";
+import { asRole, githubMarkdown } from "./github-markdown.js";
 import { defaultSemanticTypes, semanticTitleProblem, type SemanticTitleRules } from "../src/pr-title.js";
 import { redact, redactedHead, redactedTail, redactValue } from "./secrets.js";
 import { execFileSync } from "./blocking.js";
@@ -307,7 +307,8 @@ export async function draftPullRequest(input: { card: Card; run: Run; worktree: 
     const diff = await input.diff(maxDraftPatchChars), prompt = draftPrompt(card, run, rules, diff);
     onProgress(`Asking Pi to draft (prompt ${Math.round(prompt.length / 1000)}k characters, ${diff.files.length} files, up to 3 minutes)`);
     const draft = parseDraftReply(await runPi(piBin, prompt, worktree, models, onProgress, input.signal));
-    return { ...base, ...draft, source: "agent", problem: titleProblem(draft.title) };
+    // The coding agent wrote this body, and the PR posts under the operator's account, so it carries the Creator's icon.
+    return { ...base, ...draft, body: asRole("creator", draft.body), source: "agent", problem: titleProblem(draft.title) };
   } catch (error) {
     const title = cardTitle(card);
     const reason = error instanceof Error ? error.message : String(error);

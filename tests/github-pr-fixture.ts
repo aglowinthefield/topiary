@@ -126,6 +126,31 @@ if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes(
   } } } }));
   process.exit(0);
 }
+// Review threads: one per inline review comment in review-comments.log, with its replies from review-replies.log, and
+// resolved once its id is in resolved-threads.log; the sync's query gets its first page too, with the PR's
+// mergeStateStatus (CLEAN by default) and reviewDecision from prs.json. Pages hold 100 threads, or the number in
+// thread-page-size. review-threads-error fails the thread query, and resolve-error the mutation.
+const reviewLog = name => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8").trim().split("\\n").filter(Boolean).map(line => JSON.parse(line)) : [];
+const threadPage = (number, after) => {
+  const resolved = reviewLog("resolved-threads.log"), replies = reviewLog("review-replies.log");
+  const size = fs.existsSync(path.join(dir, "thread-page-size")) ? Number(fs.readFileSync(path.join(dir, "thread-page-size"), "utf8")) : 100;
+  const all = reviewLog("review-comments.log").filter(item => item.number === number), from = after ? Number(after) : 0;
+  const nodes = all.slice(from, from + size).map(item => ({ id: "T_" + item.id, isResolved: resolved.includes("T_" + item.id),
+    root: { nodes: [{ databaseId: item.id, body: item.body }] }, latest: { nodes: [{ body: [item, ...replies.filter(reply => reply.in_reply_to === item.id)].at(-1).body }] } }));
+  return { pageInfo: { hasNextPage: from + size < all.length, endCursor: from + size < all.length ? String(from + size) : null }, nodes };
+};
+if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes("resolveReviewThread"))) {
+  if (fs.existsSync(path.join(dir, "resolve-error"))) { console.error("gh: Resource not accessible by integration"); process.exit(1); }
+  fs.appendFileSync(path.join(dir, "resolved-threads.log"), JSON.stringify(args.find(arg => arg.startsWith("id=")).slice(3)) + "\\n");
+  console.log(JSON.stringify({ data: { resolveReviewThread: { thread: { isResolved: true } } } }));
+  process.exit(0);
+}
+if (args[0] === "api" && args[1] === "graphql" && args.some(arg => arg.includes("root: comments(first: 1)"))) {
+  if (fs.existsSync(path.join(dir, "review-threads-error"))) { console.error("HTTP 502: Bad Gateway"); process.exit(1); }
+  const number = Number(args.find(arg => arg.startsWith("number=")).slice(7)), after = args.find(arg => arg.startsWith("after="))?.slice(6);
+  console.log(JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: threadPage(number, after) } } } }));
+  process.exit(0);
+}
 if (args[0] === "api" && args[1] === "graphql") {
   if (args.some(arg => arg.startsWith("query=mutation"))) { console.log("{}"); process.exit(0); }
   // graphql-body.json replaces the answer with { body, repeat, exit }: raw output, as a broken or oversized response.
@@ -167,7 +192,8 @@ if (args[0] === "api" && args[1] === "graphql") {
   const node = (pr, at) => {
     if (pr.reviewsError) errors.push({ path: [...at, "reviews"], message: "Something went wrong while executing your query." });
     return { number: pr.number, url: pr.url, state: pr.state, mergedAt: pr.mergedAt ?? null, mergeCommit: pr.mergeCommit ?? null, headRefName: pr.headRefName,
-      headRefOid: pr.headRefOid ?? "", isDraft: !!pr.isDraft, mergeable: pr.mergeable ?? "UNKNOWN",
+      headRefOid: pr.headRefOid ?? "", isDraft: !!pr.isDraft, mergeable: pr.mergeable ?? "UNKNOWN", mergeStateStatus: pr.mergeStateStatus ?? "CLEAN", reviewDecision: pr.reviewDecision ?? null,
+      reviewThreads: (({ pageInfo, nodes }) => ({ pageInfo: { hasNextPage: pageInfo.hasNextPage }, nodes: nodes.map(item => ({ isResolved: item.isResolved })) }))(threadPage(pr.number)),
       commits: { nodes: [{ commit: { id: "C_" + pr.number, statusCheckRollup: { contexts: page(pr, 0) } } }] },
       ...(query.includes("comments(last") ? { ...thread, ...(pr.reviewsError ? { reviews: null } : {}) } : {}) };
   };
@@ -192,13 +218,22 @@ if (args[0] === "api" && /\\/issues\\/(\\d+\\/comments|comments\\/\\d+)$/.test(a
   if (method === "PATCH") { found.body = body; fs.writeFileSync(store, JSON.stringify(comments)); console.log("{}"); process.exit(0); }
   console.log(found.body); process.exit(0);
 }
-// Inline review comments go to review-comments.log as their fields. review-comment-error fails every one, and
-// review-line-error refuses a comment on a line, as GitHub does for a line outside the diff.
-if (args[0] === "api" && /\\/pulls\\/\\d+\\/comments$/.test(args.find(arg => arg.startsWith("repos/")) ?? "")) {
+// Inline review comments go to review-comments.log as their fields, numbered from 5000, and replies to review-replies.log
+// with the comment they answer (in_reply_to). review-comment-error fails every comment, review-line-error refuses a
+// comment on a line, as GitHub does for a line outside the diff, and review-reply-error fails every reply.
+if (args[0] === "api" && /\\/pulls\\/\\d+\\/comments(\\/\\d+\\/replies)?$/.test(args.find(arg => arg.startsWith("repos/")) ?? "")) {
+  const endpoint = args.find(arg => arg.startsWith("repos/")), replyTo = endpoint.match(/comments\\/(\\d+)\\/replies$/);
   const fields = Object.fromEntries(args.flatMap((arg, i) => /^-[fF]$/.test(args[i - 1] ?? "") ? [[arg.slice(0, arg.indexOf("=")), args[i - 1] === "-F" ? Number(arg.slice(arg.indexOf("=") + 1)) : arg.slice(arg.indexOf("=") + 1)]] : []));
+  if (replyTo) {
+    if (fs.existsSync(path.join(dir, "review-reply-error"))) { console.error("gh: Not Found (HTTP 404)"); process.exit(1); }
+    const id = 7000 + reviewLog("review-replies.log").length;
+    fs.appendFileSync(path.join(dir, "review-replies.log"), JSON.stringify({ id, in_reply_to: Number(replyTo[1]), body: fields.body }) + "\\n");
+    console.log(id); process.exit(0);
+  }
   if (fs.existsSync(path.join(dir, "review-comment-error")) || (fields.line && fs.existsSync(path.join(dir, "review-line-error")))) { console.error("gh: Validation Failed: line could not be resolved (HTTP 422)"); process.exit(1); }
-  fs.appendFileSync(path.join(dir, "review-comments.log"), JSON.stringify({ number: Number(args.find(arg => arg.startsWith("repos/")).match(/pulls\\/(\\d+)/)[1]), ...fields }) + "\\n");
-  console.log("{}"); process.exit(0);
+  const id = 5000 + reviewLog("review-comments.log").length;
+  fs.appendFileSync(path.join(dir, "review-comments.log"), JSON.stringify({ id, number: Number(endpoint.match(/pulls\\/(\\d+)/)[1]), ...fields }) + "\\n");
+  console.log(id); process.exit(0);
 }
 if (args[0] === "api") {
   const read = name => fs.existsSync(path.join(dir, name)) ? fs.readFileSync(path.join(dir, name), "utf8") : undefined;
@@ -244,16 +279,20 @@ export function fixture(wtBin?: string, integration: "github-pr" | "default" = "
   const prs = () => (existsSync(join(ghDir, "prs.json")) ? JSON.parse(readFileSync(join(ghDir, "prs.json"), "utf8")) : []) as (PullRequest & { title: string; body: string; base: string })[];
   const setPrs = (value: unknown[]) => writeFileSync(join(ghDir, "prs.json"), JSON.stringify(value));
   const comments = () => existsSync(join(ghDir, "comments.log")) ? readFileSync(join(ghDir, "comments.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { number: number; body: string }) : [];
-  /** Comments posted through the REST API: Topiary's status comments. */
+  /** Comments posted through the REST API: Topiary's status comments and the review record's summary. */
   const statusComments = () => (existsSync(join(ghDir, "issue-comments.json")) ? JSON.parse(readFileSync(join(ghDir, "issue-comments.json"), "utf8")) : []) as { id: string; number: number; body: string }[];
   /** The timeline lines of the PR's one status comment, without their timestamps. */
   const status = (number = 100) => {
-    const found = statusComments().filter(item => item.number === number);
+    const found = statusComments().filter(item => item.number === number && item.body.includes("<!-- topiary-status "));
     assert.ok(found.length <= 1, `one status comment on #${number}, not ${found.length}`);
     return (found[0]?.body ?? "").split("\n").filter(line => line.startsWith("- ")).map(line => line.replace(/^- \d{4}-\d\d-\d\d \d\d:\d\d UTC: /, ""));
   };
   /** Inline review comments posted on pull requests, with the fields Topiary sent. */
-  const reviewComments = () => existsSync(join(ghDir, "review-comments.log")) ? readFileSync(join(ghDir, "review-comments.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { number: number; body: string; commit_id: string; path: string; line?: number; side?: string; subject_type?: string }) : [];
+  const reviewComments = () => existsSync(join(ghDir, "review-comments.log")) ? readFileSync(join(ghDir, "review-comments.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { id: number; number: number; body: string; commit_id: string; path: string; line?: number; side?: string; subject_type?: string }) : [];
+  /** Replies in review threads, with the id of the comment that opened the thread. */
+  const reviewReplies = () => existsSync(join(ghDir, "review-replies.log")) ? readFileSync(join(ghDir, "review-replies.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as { id: number; in_reply_to: number; body: string }) : [];
+  /** The GraphQL ids of the review threads Topiary resolved, "T_" and the id of the thread's first comment. */
+  const resolvedThreads = () => existsSync(join(ghDir, "resolved-threads.log")) ? readFileSync(join(ghDir, "resolved-threads.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string) : [];
   const calls = () => existsSync(join(ghDir, "calls.log")) ? readFileSync(join(ghDir, "calls.log"), "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]) : [];
   /** Lands a commit on origin/main from another clone, as other merged work would. */
   const landUpstream = (name: string) => {
@@ -269,7 +308,7 @@ export function fixture(wtBin?: string, integration: "github-pr" | "default" = "
     return git(upstream, "rev-parse", "HEAD");
   };
   const cleanup = () => { board.close(); process.env.PATH = previousPath; delete process.env.FAKE_GH_DIR; delete process.env.FAKE_GH_ORIGIN; rmSync(dir, { recursive: true, force: true }); };
-  return { dir, ghDir, origin, repo, upstream, data, fakePi, board, repoBoard, github, sync, prs, setPrs, calls, comments, reviewComments, statusComments, status, landUpstream, squashMerge, cleanup };
+  return { dir, ghDir, origin, repo, upstream, data, fakePi, board, repoBoard, github, sync, prs, setPrs, calls, comments, reviewComments, reviewReplies, resolvedThreads, statusComments, status, landUpstream, squashMerge, cleanup };
 }
 export type Fixture = ReturnType<typeof fixture>;
 

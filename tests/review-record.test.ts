@@ -9,7 +9,7 @@ import type { CriterionCheck, Finding } from "../shared/findings.js";
 import { Integration } from "../server/integration.js";
 import { Worker } from "../server/worker.js";
 import { AutoReview, reviewerVerdict, sendBackReason } from "../server/auto-review.js";
-import { findingComment, reviewRecord, reviewSummary, type ReviewRound } from "../server/review-record.js";
+import { findingComment, reviewRecord, reviewSummary, type RecordedFinding, type ReviewRound } from "../server/review-record.js";
 import { approve, commitArgs, fixture, git, reviewedCard, waitForRun, type Fixture } from "./github-pr-fixture.js";
 
 const finding = (title: string, fields: Partial<Finding> = {}): Finding =>
@@ -20,7 +20,12 @@ const round = (runId: string, verdict: string, findings: Finding[], fields: Part
 /** A re-review's criterion on fix-list item `n`. */
 const fix = (n: number, verdict: CriterionCheck["verdict"], evidence = "Checked.") => ({ id: `Fix ${n}`, verdict, evidence });
 const docsFinding = finding("Docs out of date", { severity: "minor", category: "documentation", path: "README.md" });
-const titles = (record: ReturnType<typeof reviewRecord>) => record && { ...record, open: record.open.map(item => `${item.finding.title}${item.unverified ? " (unverified)" : ""}`) };
+/** A record as counts of its settled findings and the titles of its open ones. */
+const titles = (record: ReturnType<typeof reviewRecord>) => record && {
+  rounds: record.rounds, fixed: record.findings.filter(item => item.state === "fixed").length, dropped: record.findings.filter(item => item.state === "dropped").length,
+  open: record.findings.filter(item => item.state === "open").map(item => `${item.finding.title}${item.unverified ? " (unverified)" : ""}`),
+};
+const opened = (record: ReturnType<typeof reviewRecord>) => record!.findings.filter(item => item.state === "open");
 const fixList = [tokenLogged, noTest];
 
 test("a fix-list item asked for again across attempts counts once, as fixed when a later review confirms it", () => {
@@ -36,12 +41,15 @@ test("a fix-list item asked for again across attempts counts once, as fixed when
   assert.equal(reviewSummary(record), [
     "Topiary's agent reviewer checked this work in 3 review rounds before this pull request opened.", "",
     "- Fixed before this pull request, as a later review confirmed: 2 findings",
-    "- Left for a person: none",
-  ].join("\n"));
+    "- Left for a person: none", "",
+    "Topiary is posting each finding as a review thread on the diff.",
+  ].join("\n"), "before its threads are posted, the summary claims none of them");
+  assert.match(reviewSummary(record, { posted: 2, failed: 0, resolved: 2, unresolved: 0 }),
+    /- Left for a person: none\n\nPosted as review threads on the diff: 2 of 2 findings\. Resolved after the replies that settled them: 2 of 2 fixed or dropped findings\.$/);
   // Left unmet by the final review, the item is open once, as the final review worded it.
   const unmet = reviewRecord(rounds.slice(0, 2), fixList)!;
   assert.deepEqual(titles(unmet), { rounds: 2, fixed: 1, dropped: 0, open: ["Token logged"] });
-  assert.equal(unmet.open[0].finding.why, "The retry path still logs it.");
+  assert.equal(opened(unmet)[0].finding.why, "The retry path still logs it.");
   // A re-review's own change asked for again word for word is the same finding too.
   const regression = finding("Retry loops forever", { path: "server/retry.ts" });
   assert.deepEqual(titles(reviewRecord([round("r1", "approve", []), round("r2", "request_changes", [regression]), round("r3", "request_changes", [regression])], [])),
@@ -58,7 +66,8 @@ test("a second review of the same attempt is its own round and settles what the 
   ];
   const record = reviewRecord(rounds, fixList)!;
   assert.deepEqual(titles(record), { rounds: 3, fixed: 0, dropped: 1, open: ["Token logged"] }, "two attempts, three rounds");
-  assert.match(reviewSummary(record), /- Judged not valid by a later review: 1 finding\n- Left for a person: 1 finding, each posted as a review comment on the diff$/);
+  assert.match(reviewSummary(record, { posted: 2, failed: 0, resolved: 1, unresolved: 0 }),
+    /- Judged not valid by a later review: 1 finding\n- Left for a person: 1 finding\n\n[^\n]+settled them: 1 of 1 fixed or dropped finding\. The findings left for a person stay open for you to resolve\.$/);
 });
 
 test("each fix-list item keeps its own status, so items the reviewer asks for again as one change are each settled once", () => {
@@ -98,8 +107,8 @@ test("findings no later review recorded a status for stay open and are told apar
   // The re-review listed no fix-list criteria (an older reviewer, or it skipped them), and a person approved.
   const record = reviewRecord([round("r1", "request_changes", fixList), round("r2", "approve", [])], fixList)!;
   assert.deepEqual(titles(record), { rounds: 2, fixed: 0, dropped: 0, open: ["Token logged (unverified)", "No retry test (unverified)"] });
-  assert.match(reviewSummary(record), /Fixed before this pull request, as a later review confirmed: none\n- Left for a person: 2 findings, each posted as a review comment on the diff; no later review recorded a status for 2 of them$/);
-  assert.match(findingComment(record.open[0]), /Left for a person by Topiary's agent reviewer\. No review after the one that raised it recorded whether it was fixed$/);
+  assert.match(reviewSummary(record), /Fixed before this pull request, as a later review confirmed: none\n- Left for a person: 2 findings; no later review recorded a status for 2 of them\n/);
+  assert.match(findingComment(opened(record)[0]), /Left for a person by Topiary's agent reviewer\. No review after the one that raised it recorded whether it was fixed$/);
   // A re-review's new change gets no fix-list status, so one a later review approved past stays unverified.
   const regression = finding("Retry loops forever", { path: "server/retry.ts" });
   assert.deepEqual(titles(reviewRecord([round("r1", "approve", []), round("r2", "request_changes", [regression]), round("r3", "approve", [])], [])),
@@ -112,9 +121,10 @@ test("findings no later review recorded a status for stay open and are told apar
 });
 
 test("an inline comment reads Severity · Category: title, then why and the fix; one moved off its line names the line and the tree", () => {
-  const item = { finding: finding("Timeout ignored", { path: "feature.txt", line: 3 }), tree: "a".repeat(40), unverified: false };
-  assert.equal(findingComment(item), "**Major · Bug: Timeout ignored**\n\nTimeout ignored: why.\n\nFix: Timeout ignored: fix.\n\nLeft for a person by Topiary's agent reviewer");
-  assert.equal(findingComment(item, true).split("\n\n")[0], "`feature.txt:3` in the work the reviewer saw (tree aaaaaaaaaaaa)");
+  const item: RecordedFinding = { id: "f1", finding: finding("Timeout ignored", { path: "feature.txt", line: 3 }), tree: "a".repeat(40), state: "open", unverified: false, evidence: "", checkedTree: "" };
+  assert.equal(findingComment(item), "🔍 **Major · Bug: Timeout ignored**\n\nTimeout ignored: why.\n\nFix: Timeout ignored: fix.\n\nLeft for a person by Topiary's agent reviewer");
+  assert.equal(findingComment(item, true).split("\n\n")[0], "🔍 `feature.txt:3` in the work the reviewer saw (tree aaaaaaaaaaaa)");
+  assert.match(findingComment({ ...item, state: "fixed" }), /\n\nRaised by Topiary's agent reviewer$/, "a settled finding was not left for a person");
 });
 
 test("a re-review's changes keep the fix-list item each asks for again, in severity order", () => {
@@ -141,9 +151,11 @@ async function rerun(f: Fixture, cardId: string) {
   await waitForRun(f.board, run.id);
 }
 const latestRun = (f: Fixture, cardId: string) => f.board.listRuns(cardId)[0].id;
+/** The review record's summary comments, as GitHub has them now: edited once the threads are posted. */
+const summaries = (f: Fixture) => f.statusComments().filter(item => item.body.includes("Topiary's agent reviewer checked this work"));
 const timeout = finding("Timeout ignored", { path: "feature.txt", line: 1 }), docs = finding("Docs out of date", { severity: "minor", category: "documentation", path: "README.md" });
 
-test("opening a pull request posts the review record and an inline comment for each finding left for a person", async () => {
+test("opening a pull request posts the review record and a thread for every finding, resolving the settled ones", async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f), first = latestRun(f, card.id);
@@ -156,21 +168,33 @@ test("opening a pull request posts the review record and an inline comment for e
     const opened = await approve(f, card.id);
     assert.equal(opened.prState, "OPEN");
 
-    const [summary, ...others] = f.comments();
-    assert.equal(others.length, 0, "one comment");
+    const [summary, ...others] = summaries(f);
+    assert.equal(others.length, 0, "one summary");
     assert.equal(summary.number, opened.prNumber);
-    assert.match(summary.body, /in 2 review rounds[\s\S]*as a later review confirmed: 2 findings\n- Left for a person: 2 findings/);
-    assert.doesNotMatch(summary.body, /Token logged/, "fixed findings are counted, not posted");
+    assert.match(summary.body, /^🔍 Topiary's agent reviewer checked this work in 2 review rounds[\s\S]*as a later review confirmed: 2 findings\n- Left for a person: 2 findings\n\nPosted as review threads on the diff: 4 of 4 findings\. Resolved after the replies that settled them: 2 of 2 fixed or dropped findings\. The findings left for a person stay open for you to resolve\.\n\nPosted by Topiary$/);
+    assert.doesNotMatch(summary.body, /Token logged/, "the summary counts findings; their threads name them");
     const head = git(f.origin, "rev-parse", `topiary/${card.id}`);
-    assert.deepEqual(f.reviewComments().map(({ body, ...fields }) => ({ ...fields, heading: body.split("\n")[0] })), [
-      { number: opened.prNumber, commit_id: head, path: "feature.txt", line: 1, side: "RIGHT", heading: "**Major · Bug: Timeout ignored**" },
-      { number: opened.prNumber, commit_id: head, path: "README.md", subject_type: "file", heading: "**Minor · Documentation: Docs out of date**" },
+    // The fixed findings were raised on a tree Git can't compare with the head, so they go on their files.
+    assert.deepEqual(f.reviewComments().map(({ id, body, ...fields }) => ({ id, ...fields, heading: body.split("\n")[0] })), [
+      { id: 5000, number: opened.prNumber, commit_id: head, path: "server/a.ts", subject_type: "file", heading: "🔍 `server/a.ts:12` in the work the reviewer saw (tree " + `tree-${first}`.slice(0, 12) + ")" },
+      { id: 5001, number: opened.prNumber, commit_id: head, path: "tests/a.test.ts", subject_type: "file", heading: "🔍 **Minor · Testing: No retry test**" },
+      { id: 5002, number: opened.prNumber, commit_id: head, path: "feature.txt", line: 1, side: "RIGHT", heading: "🔍 **Major · Bug: Timeout ignored**" },
+      { id: 5003, number: opened.prNumber, commit_id: head, path: "README.md", subject_type: "file", heading: "🔍 **Minor · Documentation: Docs out of date**" },
     ]);
-    assert.match(f.reviewComments()[0].body, /Timeout ignored: why\.\n\nFix: Timeout ignored: fix\./);
+    assert.match(f.reviewComments()[2].body, /Timeout ignored: why\.\n\nFix: Timeout ignored: fix\.\n\nLeft for a person by Topiary's agent reviewer\n\n<!-- topiary-finding \w+ -->$/);
+    assert.match(f.reviewComments()[1].body, /\n\nRaised by Topiary's agent reviewer\n\n<!-- topiary-finding \w+ -->$/);
+    // Each fixed finding names the tree the confirming review saw, then that review confirms it, and its thread is resolved.
+    const fixedIn = `🛠️ Fixed in tree ${tree.slice(0, 12)}, the work the review below checked.`;
+    assert.deepEqual(f.reviewReplies().map(item => [item.in_reply_to, item.body]), [
+      [5000, fixedIn], [5000, "🔍 Confirmed fixed: Checked.\n\n<!-- topiary-settled -->"],
+      [5001, fixedIn], [5001, "🔍 Confirmed fixed: Checked.\n\n<!-- topiary-settled -->"],
+    ]);
+    assert.deepEqual(f.resolvedThreads(), ["T_5000", "T_5001"], "the findings left for a person stay open");
 
-    // Pushing again to the open pull request posts no second record.
+    // Pushing again to the open pull request posts no second record, and the sync has nothing to settle.
     await approve(f, card.id);
-    assert.deepEqual([f.comments().length, f.reviewComments().length], [1, 2]);
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual([summaries(f).length, f.reviewComments().length, f.reviewReplies().length, f.resolvedThreads().length], [1, 4, 4, 2]);
   } finally { f.cleanup(); }
 });
 
@@ -202,13 +226,15 @@ test("reviews through the agent reviewer become rounds, a second review of one a
       [[false, "request_changes", []], [true, "approve", ["unmet"]], [true, "approve", ["met"]]]);
 
     await approve(f, card.id);
-    assert.equal(f.comments().length, 1);
-    assert.ok(f.comments()[0].body.startsWith([
-      "Topiary's agent reviewer checked this work in 3 review rounds before this pull request opened.", "",
+    assert.equal(summaries(f).length, 1);
+    assert.ok(summaries(f)[0].body.startsWith([
+      "🔍 Topiary's agent reviewer checked this work in 3 review rounds before this pull request opened.", "",
       "- Fixed before this pull request, as a later review confirmed: 1 finding",
       "- Left for a person: none\n",
-    ].join("\n")), f.comments()[0].body);
-    assert.deepEqual(f.reviewComments(), [], "a fixed finding is counted, not posted");
+    ].join("\n")), summaries(f)[0].body);
+    assert.deepEqual(f.reviewComments().map(item => item.path), ["feature.txt"], "the fixed finding has its thread");
+    assert.deepEqual(f.reviewReplies().map(item => item.body.split("\n")[0]), [`🛠️ Fixed in tree ${f.board.listReviewRounds(card.id, attempt).at(-1)!.reviewedTree.slice(0, 12)}, the work the review below checked.`, "🔍 Confirmed fixed: Loads once now."]);
+    assert.deepEqual(f.resolvedThreads(), ["T_5000"]);
   } finally { f.cleanup(); }
 });
 
@@ -231,7 +257,7 @@ test("a finding whose file changed after the review goes on its file, naming the
       await approve(f, card.id);
       const [moved] = f.reviewComments();
       assert.deepEqual([moved.commit_id, moved.path, moved.line, moved.subject_type], [head, file, undefined, "file"], file);
-      assert.ok(moved.body.startsWith(`\`${file}:1\` in the work the reviewer saw (tree ${tree.slice(0, 12)})\n\n**Major · Bug: Timeout ignored**`), moved.body);
+      assert.ok(moved.body.startsWith(`🔍 \`${file}:1\` in the work the reviewer saw (tree ${tree.slice(0, 12)})\n\n**Major · Bug: Timeout ignored**`), moved.body);
     } finally { f.cleanup(); }
   }
 });
@@ -244,7 +270,7 @@ test("Approve returns once the pull request is recorded, while its review record
     let release!: () => void, posting = false;
     const gate = new Promise<void>(resolve => { release = resolve; });
     // GitHub holds the summary comment until the test lets it fail.
-    f.github.comment = async () => { posting = true; await gate; throw new Error("GitHub timed out"); };
+    f.github.createComment = async () => { posting = true; await gate; throw new Error("GitHub timed out"); };
     const errors = t.mock.method(console, "error", () => {});
     const opened = await integration.openPullRequest(card, integration.review(card).fingerprint, f.github);
     assert.equal(posting, true, "posting started");
@@ -252,7 +278,7 @@ test("Approve returns once the pull request is recorded, while its review record
     assert.deepEqual(f.reviewComments(), [], "nothing past the held comment has posted");
     release();
     await integration.reviewRecordsPosted();
-    assert.ok(errors.mock.calls.some(call => String(call.arguments[0]) === "Could not comment on acme/widgets#100: GitHub timed out"));
+    assert.ok(errors.mock.calls.some(call => String(call.arguments[0]) === "Could not post the review record's summary on acme/widgets#100: GitHub timed out"));
     assert.equal(f.reviewComments().length, 1, "the inline comment still posts after the summary fails");
   } finally { f.cleanup(); }
 });
@@ -266,7 +292,7 @@ test("a review record that fails to prepare or post never changes the pull reque
     const opened = await approve(f, card.id);
     assert.deepEqual([opened.prState, opened.prNumber, f.board.getCard(card.id)!.prPushedRunId], ["OPEN", 100, latestRun(f, card.id)], "the pull request and its push are recorded");
     assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).includes("Could not post the review record on acme/widgets#100: rounds unreadable")));
-    assert.deepEqual([f.comments().length, f.reviewComments().length], [0, 0]);
+    assert.deepEqual([summaries(f).length, f.reviewComments().length], [0, 0]);
   } finally { f.cleanup(); }
 
   const g = fixture();
@@ -277,7 +303,7 @@ test("a review record that fails to prepare or post never changes the pull reque
     writeFileSync(join(g.ghDir, "review-line-error"), "");
     await approve(g, card.id);
     assert.deepEqual(g.reviewComments().map(item => [item.path, item.line, item.subject_type]), [["feature.txt", undefined, "file"], ["README.md", undefined, "file"]]);
-    assert.match(g.reviewComments()[0].body, /^`feature\.txt:1` in the work the reviewer saw/);
+    assert.match(g.reviewComments()[0].body, /^🔍 `feature\.txt:1` in the work the reviewer saw/);
   } finally { g.cleanup(); }
 
   const h = fixture();
@@ -288,7 +314,7 @@ test("a review record that fails to prepare or post never changes the pull reque
     writeFileSync(join(h.ghDir, "review-comment-error"), "");
     const opened = await approve(h, card.id);
     assert.equal(opened.prState, "OPEN", "every comment failed and the pull request still opened");
-    assert.deepEqual([h.prs().length, h.comments().length, h.reviewComments().length], [1, 0, 0]);
+    assert.deepEqual([h.prs().length, summaries(h).length, h.reviewComments().length], [1, 0, 0]);
   } finally { h.cleanup(); }
 });
 
@@ -306,8 +332,134 @@ test("publishing a local merge as a pull request posts the review record of the 
     const published = await integration.publishLocalMerge(f.board.getCard(card.id)!, f.github);
     await integration.reviewRecordsPosted();
     assert.equal(published.card.prNumber, 100);
-    assert.match(f.comments()[0].body, /in 1 review round[\s\S]*- Left for a person: 1 finding/);
+    assert.match(summaries(f)[0].body, /in 1 review round[\s\S]*- Left for a person: 1 finding/);
     assert.deepEqual(f.reviewComments().map(item => [item.number, item.commit_id, item.path, item.line]), [[100, candidate, "feature.txt", 1]]);
+  } finally { f.cleanup(); }
+});
+
+test("a review on the open pull request's head settles its threads through the sync, without another push", async () => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f), first = latestRun(f, card.id), tree = commitWork(f, card.id);
+    f.board.recordReviewScope(card.id, { fixList: [timeout, docs] });
+    f.board.recordReviewRound(card.id, round(first, "request_changes", [timeout, docs], { reviewedTree: tree }));
+    // A person approved past the reviewer's findings, so both are left for a person.
+    await approve(f, card.id);
+    const head = git(f.origin, "rev-parse", `topiary/${card.id}`), pushes = () => f.calls().filter(call => call[0] === "pr" && call[1] === "create").length;
+    assert.equal(git(f.origin, "rev-parse", `${head}^{tree}`), tree, "the pull request holds the reviewed work");
+    assert.deepEqual([f.reviewComments().map(item => item.id), f.reviewReplies(), f.resolvedThreads()], [[5000, 5001], [], []]);
+
+    // A re-review of the same head hands off to a person: it judges the docs finding not valid, and confirms a fix
+    // to the timeout that is only in a tree the pull request does not hold yet.
+    f.board.recordReviewRound(card.id, round(first, "needs_human", [], { reviewedTree: "f".repeat(40), criteria: [fix(1, "met", "Reads the timeout now."), fix(2, "met", "Not valid: README.md has no such section.")] }));
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.reviewReplies().map(item => [item.in_reply_to, item.body]), [[5001, "🔍 Not valid: README.md has no such section.\n\n<!-- topiary-settled -->"]]);
+    assert.deepEqual(f.resolvedThreads(), ["T_5001"], "the unpublished fix leaves its thread open");
+    assert.deepEqual([git(f.origin, "rev-parse", `topiary/${card.id}`), pushes()], [head, 1], "nothing was pushed");
+    assert.deepEqual(f.board.listReviewThreadsPending(f.repo), [], "settled as far as the head allows");
+
+    // The same review confirming the fix in the tree the pull request holds settles it, naming the head.
+    f.board.recordReviewRound(card.id, round(first, "needs_human", [], { reviewedTree: tree, criteria: [fix(1, "met", "Reads the timeout now."), fix(2, "met", "Not valid: README.md has no such section.")] }));
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.reviewReplies().slice(1).map(item => [item.in_reply_to, item.body]), [
+      [5000, `🛠️ Fixed in ${head.slice(0, 12)}, this pull request's head, which is the work the review below checked.`],
+      [5000, "🔍 Confirmed fixed: Reads the timeout now.\n\n<!-- topiary-settled -->"],
+    ]);
+    assert.deepEqual(f.resolvedThreads(), ["T_5001", "T_5000"]);
+    assert.deepEqual([summaries(f).length, f.reviewComments().length], [1, 2], "no second record and no new threads");
+  } finally { f.cleanup(); }
+});
+
+test("a push carrying a reviewed fix to an open pull request settles its thread on the next sync, and a thread resolved by hand is left alone", async () => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f), first = latestRun(f, card.id);
+    f.board.recordReviewScope(card.id, { fixList: [timeout, docs] });
+    f.board.recordReviewRound(card.id, round(first, "request_changes", [timeout, docs], { reviewedTree: commitWork(f, card.id) }));
+    await approve(f, card.id);
+    writeFileSync(join(f.ghDir, "resolved-threads.log"), `${JSON.stringify("T_5001")}\n`);
+    await rerun(f, card.id);
+    writeFileSync(join(f.data, "worktrees", card.id, "timeout.txt"), "read\n");
+    const tree = commitWork(f, card.id);
+    f.board.recordReviewRound(card.id, round(latestRun(f, card.id), "approve", [], { reviewedTree: tree, criteria: [fix(1, "met", "Reads the timeout now."), fix(2, "met", "Not valid: README.md has no such section.")] }));
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.reviewReplies(), [], "the fix is not on the pull request yet; the dropped finding's thread was resolved by hand");
+
+    await approve(f, card.id);
+    const head = git(f.origin, "rev-parse", `topiary/${card.id}`);
+    assert.equal(git(f.origin, "rev-parse", `${head}^{tree}`), tree);
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.reviewReplies().map(item => [item.in_reply_to, item.body.split("\n")[0]]), [
+      [5000, `🛠️ Fixed in ${head.slice(0, 12)}, this pull request's head, which is the work the review below checked.`], [5000, "🔍 Confirmed fixed: Reads the timeout now."],
+    ]);
+    assert.deepEqual(f.resolvedThreads(), ["T_5001", "T_5000"]);
+  } finally { f.cleanup(); }
+});
+
+test("posting failures show in the summary, and a failed reply or resolve is retried by the sync without stopping the pull request", async t => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f), first = latestRun(f, card.id);
+    f.board.recordReviewScope(card.id, { fixList: [timeout] });
+    f.board.recordReviewRound(card.id, round(first, "request_changes", [timeout]));
+    f.board.recordReviewRound(card.id, round(first, "approve", [], { criteria: [fix(1, "met", "Not valid: config.ts reads the timeout.")] }));
+    const errors = t.mock.method(console, "error", () => {});
+    const logged = (pattern: RegExp) => errors.mock.calls.some(call => pattern.test(String(call.arguments[0])));
+    writeFileSync(join(f.ghDir, "review-reply-error"), "");
+    const opened = await approve(f, card.id);
+    assert.equal(opened.prState, "OPEN");
+    assert.match(summaries(f)[0].body, /- Judged not valid by a later review: 1 finding\n- Left for a person: none\n\nPosted as review threads on the diff: 1 of 1 finding\. Resolved after the replies that settled them: 0 of 1 fixed or dropped finding\. Topiary retries the 1 thread a failed reply or resolve left open on its next GitHub sync\.\n/);
+    assert.deepEqual([f.reviewComments().length, f.reviewReplies().length, f.resolvedThreads().length], [1, 0, 0], "unanswered, the thread stays open");
+    assert.ok(logged(/^Could not reply in the review thread of feature\.txt:1 on acme\/widgets#100: /));
+    assert.equal(f.board.listReviewThreadsPending(f.repo).length, 1, "queued for the sync");
+
+    // The next sync answers it with the reviewer's evidence; resolving fails.
+    rmSync(join(f.ghDir, "review-reply-error")); writeFileSync(join(f.ghDir, "resolve-error"), "");
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.reviewReplies().map(item => [item.in_reply_to, item.body]), [[5000, "🔍 Not valid: config.ts reads the timeout.\n\n<!-- topiary-settled -->"]]);
+    assert.ok(logged(/^Could not resolve the review thread of feature\.txt:1 on acme\/widgets#100: /));
+
+    // Threads GitHub can't list are logged; once it can, the answered thread is resolved without a second answer.
+    rmSync(join(f.ghDir, "resolve-error")); writeFileSync(join(f.ghDir, "review-threads-error"), "");
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.ok(logged(/^Could not read the review threads on acme\/widgets#100: /));
+    rmSync(join(f.ghDir, "review-threads-error"));
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual([f.reviewReplies().length, f.resolvedThreads(), f.board.listReviewThreadsPending(f.repo)], [1, ["T_5000"], []]);
+  } finally { f.cleanup(); }
+
+  const g = fixture();
+  try {
+    const card = await reviewedCard(g);
+    g.board.recordReviewRound(card.id, round(latestRun(g, card.id), "request_changes", [timeout, docs]));
+    t.mock.method(console, "error", () => {});
+    // GitHub takes the first thread and refuses the second.
+    const post = g.github.reviewComment.bind(g.github);
+    g.github.reviewComment = async (...args) => { if (args[3] === "README.md") throw new Error("HTTP 502"); return post(...args); };
+    await approve(g, card.id);
+    assert.match(summaries(g)[0].body, /\n\nPosted as review threads on the diff: 1 of 2 findings\. 1 could not be posted; Topiary logged why\. The findings left for a person stay open for you to resolve\.\n/);
+  } finally { g.cleanup(); }
+});
+
+test("a pull request with more review threads than one read holds is never taken as read whole", async t => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f), first = latestRun(f, card.id);
+    f.board.recordReviewScope(card.id, { fixList: [timeout] });
+    f.board.recordReviewRound(card.id, round(first, "request_changes", [timeout]));
+    await approve(f, card.id);
+    // Eleven pages of other threads come after the finding's, past the ten Topiary reads.
+    writeFileSync(join(f.ghDir, "thread-page-size"), "1");
+    for (let n = 0; n < 11; n++) writeFileSync(join(f.ghDir, "review-comments.log"), `${JSON.stringify({ id: 6000 + n, number: 100, body: "Someone's thread", path: "feature.txt" })}\n`, { flag: "a" });
+    const read = await f.github.reviewThreads("acme/widgets", 100);
+    assert.deepEqual([read.threads.length, read.complete, read.threads[0].commentId], [10, false, 5000]);
+
+    const errors = t.mock.method(console, "error", () => {});
+    f.board.recordReviewRound(card.id, round(first, "approve", [], { criteria: [fix(1, "met", "Not valid: config.ts reads the timeout.")] }));
+    await f.sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(f.resolvedThreads(), ["T_5000"], "the thread it found is settled");
+    assert.ok(errors.mock.calls.some(call => String(call.arguments[0]).startsWith("Could not read every review thread on acme/widgets#100: GitHub returned the first 10 and more follow")));
+    assert.equal(f.board.listReviewThreadsPending(f.repo).length, 1, "the rest are tried again");
   } finally { f.cleanup(); }
 });
 

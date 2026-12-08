@@ -81,7 +81,7 @@ test("github-pr: a reviewer handoff opens ready with the findings first and leav
     const integration = new Integration(f.board, f.data);
     const opened = await integration.openPullRequest(card, integration.review(card).fingerprint, f.github, undefined, "auto-pull-request", undefined, f.board.autoReviewHandoff(run.id)!);
     const pr = f.prs()[0];
-    assert.match(pr.body, /^The agent reviewer left this for a person:\n\nProduct call/);
+    assert.match(pr.body, /^🔍 The agent reviewer left this for a person:\n\nProduct call/);
     assert.equal(pr.isDraft, false);
     f.setPrs([{ ...pr, headRefOid: git(run.worktree!, "rev-parse", "HEAD"), statusCheckRollup: [{ name: "tests", conclusion: "FAILURE" }] }]);
     const fixes: string[] = [];

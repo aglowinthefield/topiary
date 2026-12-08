@@ -67,6 +67,7 @@ export const reviewActionLabels: Record<ReviewAction, string> = {
   needs_you: "Needs you",
   changes_requested: "Changes requested",
   review_stopped: "Review stopped",
+  resolve_threads: "Resolve threads",
 };
 
 /**

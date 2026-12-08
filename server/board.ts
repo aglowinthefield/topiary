@@ -133,7 +133,7 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
@@ -514,15 +514,16 @@ export class Board {
     const { value, pr } = pullRequestLink(url);
     const board = this.boardForRepo(card.repo), repo = board && githubRepo(board.remoteUrl);
     if (pr && repo && pr.repo.toLowerCase() !== repo.toLowerCase()) throw new Error(`Pull request is in ${pr.repo}, but this board's remote is ${repo}`);
-    this.db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, updatedAt=? WHERE id=?")
+    this.db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, updatedAt=? WHERE id=?")
       .run(value || null, pr?.number ?? null, value || null, now(), cardId);
     return this.getCard(cardId)!;
   }
-  recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean }): void {
+  /** `threads` is the count of unresolved review threads when they alone block the merge (`prUnresolvedThreads`). */
+  recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number }): void {
     // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
-    this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=? WHERE id=?
+    this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
       AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id))`)
-      .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, cardId, pr.state, pr.number);
+      .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
   }
   /**
    * Topiary pushed `runId`'s work to the card's PR. `sha` is the commit it pushed, or null when the PR head is not a
@@ -748,7 +749,7 @@ export class Board {
       const approval = this.db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
       if (card?.status !== "done" || approval?.candidate !== candidate) throw new Error("Card changed while publishing; reload it and retry");
       this.db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
-      this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prPushedRunId=?, updatedAt=? WHERE id=?")
+      this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
         .run(pr.number, pr.url, approval.runId, now(), cardId);
       this.explain(cardId, `Local merge published as pull request #${pr.number}; Done again once it merges`);
       this.clearMergeFailure(cardId);
@@ -1226,7 +1227,7 @@ export class Board {
     };
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
-      const { failedError, failedKind, knownGapsPending: _pending, ...fields } = row;
+      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
       const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
@@ -1378,9 +1379,29 @@ export class Board {
     return (this.db.prepare(`SELECT ${reviewerSendBackCount} AS n FROM cards WHERE id=?`).get(cardId) as { n: number } | undefined)?.n ?? 0;
   }
   /** Records an agent review that reached a verdict as one of its card's review rounds, redacted field by field. */
+  /** On a card with an open pull request, the round may settle findings its threads hold, so the sync looks again. */
   recordReviewRound(cardId: string, round: ReviewRound): void {
-    this.db.prepare("INSERT INTO review_rounds(cardId, runId, at, verdict, reason, reviewedTree, findings, fixItems, criteria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(cardId, round.runId, now(), round.verdict, redact(round.reason).slice(0, 4000), round.reviewedTree, JSON.stringify(redactValue(round.findings)), JSON.stringify(round.fixItems), JSON.stringify(redactValue(round.criteria)));
+    this.transaction(() => {
+      this.db.prepare("INSERT INTO review_rounds(cardId, runId, at, verdict, reason, reviewedTree, findings, fixItems, criteria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(cardId, round.runId, now(), round.verdict, redact(round.reason).slice(0, 4000), round.reviewedTree, JSON.stringify(redactValue(round.findings)), JSON.stringify(round.fixItems), JSON.stringify(redactValue(round.criteria)));
+      this.queueReviewThreads(cardId);
+    });
+  }
+  /**
+   * Marks the card's open pull request as due for its review threads to be settled (`reviewThreadsPending`): after a
+   * review round, a push, or a posting that left a settled thread open. A no-op without an open pull request.
+   */
+  queueReviewThreads(cardId: string): void {
+    this.db.prepare("UPDATE cards SET reviewThreadsPending=reviewThreadsPending+1 WHERE id=? AND prNumber IS NOT NULL AND prState='OPEN'").run(cardId);
+  }
+  /** Cards on this repository whose open pull request, from their own branch, is due for its review threads to be settled. */
+  listReviewThreadsPending(repo: string): { cardId: string; prNumber: number; pending: number }[] {
+    return this.db.prepare("SELECT id AS cardId, prNumber, reviewThreadsPending AS pending FROM cards WHERE repo=? AND reviewThreadsPending>0 AND prNumber IS NOT NULL AND prState='OPEN' AND prOverrideUrl IS NULL")
+      .all(repo) as { cardId: string; prNumber: number; pending: number }[];
+  }
+  /** The threads are settled as of `pending`; a round or push since keeps the card due. */
+  clearReviewThreadsPending(cardId: string, pending: number): void {
+    this.db.prepare("UPDATE cards SET reviewThreadsPending=0 WHERE id=? AND reviewThreadsPending=?").run(cardId, pending);
   }
   /** The card's review rounds up to and including those of attempt `runId`, oldest first, redacted as they are decoded. */
   listReviewRounds(cardId: string, runId: string): ReviewRound[] {
@@ -2162,7 +2183,7 @@ export class Board {
       this.db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
       // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
       if (card.prState === "CLOSED" && !card.prOverrideUrl)
-        this.db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0 WHERE id=?").run(cardId);
+        this.db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?").run(cardId);
       // Any run, however started, is the attempt a queued start asked for; it must not start another later.
       this.db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId);
       // A waiting automatic conflict repair is this run when Topiary started it, and void when a person did.

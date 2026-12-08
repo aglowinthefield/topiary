@@ -27,3 +27,14 @@ export function githubMarkdown(text: string): string {
       : `${name} (kept in Topiary as a card attachment, not published to GitHub)`;
   });
 }
+
+/**
+ * Every comment Topiary posts for one of its agent roles opens with the role's icon, since all of them post under the
+ * operator's GitHub account: the agent reviewer's (review record, findings, its replies) with 🔍, and the coding run's
+ * (status, send-backs, fix runs, "Fixed in" replies, PR drafts) with 🛠️. A comment that only relays the operator's own action (a
+ * merge queue command, a merge under their Merge automatically setting) carries none, as the operator's own comments do.
+ */
+const roleIcons = { reviewer: "🔍", creator: "🛠️" } as const;
+export type Role = keyof typeof roleIcons;
+/** `body` opening with `role`'s icon, or unchanged for none or when it already does (a reused PR draft, say). */
+export const asRole = (role: Role | null, body: string) => role && !body.startsWith(roleIcons[role]) ? `${roleIcons[role]} ${body}` : body;
