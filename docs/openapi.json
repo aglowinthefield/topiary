@@ -1811,7 +1811,8 @@
                                   "agent_approved",
                                   "needs_you",
                                   "changes_requested",
-                                  "review_stopped"
+                                  "review_stopped",
+                                  "resolve_threads"
                                 ]
                               },
                               {
@@ -8775,7 +8776,8 @@
                   "agent_approved",
                   "needs_you",
                   "changes_requested",
-                  "review_stopped"
+                  "review_stopped",
+                  "resolve_threads"
                 ]
               },
               {
@@ -8950,6 +8952,9 @@
           "prCiPending": {
             "type": "number"
           },
+          "prUnresolvedThreads": {
+            "type": "number"
+          },
           "conflictRepairs": {
             "type": "number"
           },
@@ -9050,6 +9055,7 @@
           "autoMergeRefusal",
           "prPushedRunId",
           "prCiPending",
+          "prUnresolvedThreads",
           "conflictRepairs",
           "conflictRepairFailures",
           "conflictRepairRunId",

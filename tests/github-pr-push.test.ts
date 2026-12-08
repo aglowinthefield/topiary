@@ -104,7 +104,7 @@ test("github-pr: with a PR template and a semantic-PR check, Approve drafts from
     const draft = await draftFor(f, card.id, drafter.path);
     assert.equal(draft.source, "agent");
     assert.equal(draft.title, "feat(web): add feature file");
-    assert.match(draft.body, /## Staging QA[\s\S]*## Screenshots/);
+    assert.match(draft.body, /^🛠️ Summary\n[\s\S]*## Staging QA[\s\S]*## Screenshots/, "the coding agent's draft carries its icon");
     assert.equal(draft.problem, "");
     assert.equal(draft.templatePath, ".github/PULL_REQUEST_TEMPLATE.md");
     assert.deepEqual(draft.semantic?.scopes, ["web", "api", "deps"]);
@@ -129,12 +129,12 @@ test("github-pr: with a PR template and a semantic-PR check, Approve drafts from
     assert.equal(approved.prNumber, 100);
     const [pr] = f.prs();
     assert.equal(pr.title, "fix(api): add feature file");
-    assert.match(pr.body, /^Summary\n\n- Adds feature\.txt\.[\s\S]*No screenshots: nonvisual fixture file\n\nEdited\.\n\n---\n\nOpened by Topiary for card `[\w-]+`\.\n\n<details><summary>Run summary/);
+    assert.match(pr.body, /^🛠️ Summary\n\n- Adds feature\.txt\.[\s\S]*No screenshots: nonvisual fixture file\n\nEdited\.\n\n---\n\nOpened by Topiary for card `[\w-]+`\.\n\n<details><summary>Run summary/);
 
     // An agent failure still gives the operator the template and the reason, and flags the card title.
     const broken = await draftFor(f, card.id, join(f.dir, "no-such-pi"));
     assert.equal(broken.source, "card");
-    assert.equal(broken.body, prTemplate.trim());
+    assert.equal(broken.body, prTemplate.trim(), "a template no agent filled in carries no icon");
     assert.match(broken.problem, /ENOENT[\s\S]*Title must look like/);
     const fenced = await draftFor(f, card.id, fakeDrafter(f, "not json").path);
     assert.match(fenced.problem, /reply was not JSON/);
@@ -596,6 +596,24 @@ test("publish as PR: a conflicting diverged topiary/<id> stops with nothing push
     assert.equal(git(f.origin, "rev-parse", `refs/heads/${branch}`), theirs);
     assert.equal(f.board.getCard(card.id)?.locallyMerged, true, "the card is still offered for publishing");
     assert.equal(git(f.repo, "worktree", "list", "--porcelain").includes("topiary-publish-merge"), false);
+  } finally { f.cleanup(); }
+});
+
+test("github-pr: an agent-drafted pull request opened without a person carries the Creator's icon once, however often its draft is read", async () => {
+  const f = fixture();
+  try {
+    landPullRequestRules(f);
+    const card = await reviewedCard(f, "Add feature"), integration = new Integration(f.board, f.data);
+    // The drafter already opened its body with the icon, and the stored draft is read again for the push.
+    const drafter = fakeDrafter(f, JSON.stringify({ title: "feat(web): add feature file", body: "🛠️ Summary\n\n- Adds feature.txt." }));
+    const readiness = new Readiness(f.board, integration, {
+      draft: (current, run) => draftPullRequest({ card: current, run, worktree: run.worktree!, diff: chars => integration.draftDiff(current, chars), piBin: drafter.path, models: [] }),
+      sendBack: () => false,
+    });
+    assert.equal((await readiness.draft(card)).body, "🛠️ Summary\n\n- Adds feature.txt.");
+    const fingerprint = integration.reviewFingerprint(card);
+    await integration.openPullRequest(f.board.getCard(card.id)!, fingerprint, f.github, await readiness.draft(card), "auto-pull-request");
+    assert.match(f.prs()[0].body, /^🛠️ Summary\n\n- Adds feature\.txt\.\n\n---\n\nOpened by Topiary/);
   } finally { f.cleanup(); }
 });
 

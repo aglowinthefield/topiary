@@ -21,7 +21,8 @@ export type Facts = {
   now: string;
   status: CardStatus;
   autoRetryAt: string | null;
-  pr: { state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null };
+  /** `threads`: unresolved review threads that alone block the open PR's merge (`prUnresolvedThreads`). */
+  pr: { state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null; threads: number };
   /** The card's live board; undefined once the board is archived. */
   board?: { integration: IntegrationMode; autoReviewEnabled: boolean; autoReviewEnabledAt: string | null };
   /** The latest run, the one with the highest attempt. */
@@ -53,7 +54,7 @@ export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "me
 const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.approval === "pending" || facts.hold === "approve";
 
 type FactsRow = {
-  status: CardStatus; autoRetryAt: string | null; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null;
+  status: CardStatus; autoRetryAt: string | null; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null; prUnresolvedThreads: number;
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
@@ -62,7 +63,7 @@ type FactsRow = {
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
 export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toISOString()): Facts | undefined {
-  const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl,
+  const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl, c.prUnresolvedThreads,
       b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt,
       r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles,
       j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry, j.verdict, j.noVerdict,
@@ -81,7 +82,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
   if (!row) return undefined;
   return {
     now, status: row.status, autoRetryAt: row.autoRetryAt,
-    pr: { state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl },
+    pr: { state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl, threads: row.prUnresolvedThreads },
     board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt },
     run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles },
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
@@ -161,6 +162,8 @@ function baseWait(facts: Facts, board: NonNullable<Facts["board"]>, run: NonNull
   // A run newer than the pushed one (a CI fix, a rerun) waits for Approve to push it.
   if (pr.state !== "OPEN" || (!pr.overrideUrl && pr.pushedRunId !== run.id)) return null;
   if (feedback === "conflict" || feedback === "comment") return "ci_fix";
+  // Checks pass and only unresolved review threads stop the merge: resolving them is the person's turn.
+  if (pr.threads && pr.checks === "passing") return null;
   if (pr.checks !== "failing") return "github";
   return pr.ciPending || feedback === "ci" ? "ci_fix" : null;
 }
@@ -172,6 +175,7 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
   if (approvalPending(facts) || facts.mergeFailure) return null;
   if (run.changedFiles === 0) return "accept_findings";
   if (job && pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return handoffAction(job);
+  if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && pr.threads && pr.checks === "passing") return "resolve_threads";
   if (pr.state === "CLOSED" || pr.checks === "failing") return null;
   if (job?.state === "approved") return "agent_approved";
   if (job?.state === "needs_human") return handoffAction(job);

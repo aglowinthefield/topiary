@@ -7,10 +7,10 @@ import { join, resolve } from "node:path";
 import { approvalInProgress, Board, RunLimitError, type AutoReviewJob, type Card } from "./board.js";
 import { loopGuards } from "./repo-limits.js";
 import { mergesLocally } from "../shared/card-state.js";
-import { boardGithubRepo, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, postPullRequestComment, updatePullRequestStatus } from "./github.js";
+import { boardGithubRepo, changedPaths, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, postPullRequestComment, updatePullRequestStatus } from "./github.js";
 import { cardTitle, pullRequestBody, pullRequestTitle, readPullRequestRules, type DraftDiff } from "./pr-draft.js";
 import { semanticTitleProblem } from "../src/pr-title.js";
-import { githubMarkdown } from "./github-markdown.js";
+import { asRole, githubMarkdown } from "./github-markdown.js";
 import { postReviewRecord, reviewRecord } from "./review-record.js";
 import { githubRepo } from "./github-url.js";
 import { commitIdentityArgs } from "./git-identity.js";
@@ -1107,7 +1107,10 @@ export class Integration {
       const earlier = this.board.getCard(card.id);
       const verified = this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl && state === "push" && (updated || (earlier?.prPushedRunId === run.id && earlier.prPushedSha === candidate));
       this.board.recordPullRequestPush(card.id, run.id, verified ? candidate : null, failedRepair);
+      // A new pull request gets the whole record. A push to an open one may carry fixes its reviews confirmed, so the
+      // GitHub sync settles their threads against the new head.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, run.id, state === "on-origin" ? undefined : candidate);
+      else this.board.queueReviewThreads(card.id);
       return this.board.getCard(card.id)!;
     });
     const opened = await (pushedBy === "operator" ? this.board.withPullRequestApproval(card.id, open) : open());
@@ -1132,19 +1135,16 @@ export class Integration {
   /**
    * Posts the review record (server/review-record.ts) on a pull request Topiary just opened, started in the background
    * once the pull request and its push are on the card and the card's hold is released, so it never changes or delays
-   * their outcome. Every failure, reading
-   * the review rounds and comparing trees included, is logged and none is thrown (delivery/I4). `runId` is the pushed
-   * attempt; `head` the pushed commit, or undefined when origin's branch already held the work and stays its head.
+   * their outcome. Every failure, reading the review rounds and comparing trees included, is logged and none is thrown
+   * (delivery/I4); a settled thread left open is queued for the GitHub sync. `runId` is the pushed attempt; `head` the
+   * pushed commit, or undefined when origin's branch already held the work and stays its head.
    */
   private async publishReviewRecord(github: GitHub, slug: string, card: Card, number: number, runId: string, head: string | undefined): Promise<void> {
     try {
       const record = reviewRecord(this.board.listReviewRounds(card.id, runId), this.board.fixList(card.id) ?? []);
       if (!record) return;
       const at = head ?? await readGit(card.repo, "rev-parse", `refs/remotes/origin/topiary/${card.id}`);
-      // Raw and NUL-separated: Git quotes a path with unusual characters (café.txt) in its plain output, and trimming
-      // would change one that starts or ends with a space, so neither would match the finding's path.
-      await postReviewRecord(github, slug, number, at, record, async (tree, commit, paths) =>
-        (await gitCommandAsync(card.repo, ["--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", tree, commit, "--", ...paths], true)).split("\0").filter(Boolean));
+      if (!await postReviewRecord(github, slug, number, at, record, changedPaths(card.repo))) this.board.queueReviewThreads(card.id);
     } catch (error) { console.error(`Could not post the review record on ${slug}#${number}: ${error instanceof Error ? error.message : String(error)}`); }
   }
 
@@ -1210,13 +1210,13 @@ export class Integration {
       // Null content means the caller found the PR open and checked no title, so a PR that closed since gets none.
       if (!content) throw new Error(`The pull request for ${branch} closed while Topiary was pushing, so no new one was opened with an unchecked title. ${pushed ? `${branch} is pushed. ` : ""}Try again to open a new pull request`);
       const pending = this.board.knownGapsPending(card.id), body = pullRequestBody(content.body, current, { output });
-      url = await github.create(slug, branch, content.title, handoff ? `${githubMarkdown(handoff)}\n\n---\n\n${body}` : body);
+      url = await github.create(slug, branch, content.title, handoff ? `${githubMarkdown(asRole("reviewer", handoff))}\n\n---\n\n${body}` : body);
       // The new body lists the gaps as they were read; any recorded since stay due.
       this.board.clearKnownGapsPending(card.id, pending);
       this.delivered("pr", undefined);
     } else if (handoff && existing?.state === "OPEN") {
       // An existing pull request gets the findings as a comment; if it fails, the caller records it as pending.
-      try { await postPullRequestComment(github, slug, existing.number, handoff); }
+      try { await postPullRequestComment(github, slug, existing.number, "reviewer", handoff); }
       catch (error) { console.error(`Could not post the reviewer's findings on ${slug}#${existing.number}: ${error instanceof Error ? error.message : String(error)}`); handoffPosted = false; }
     }
     return { number: Number(url.match(/\/pull\/(\d+)/)?.[1]), url, isDraft: existing?.state === "OPEN" && !!existing.isDraft, handoffPosted, opened };

@@ -24,7 +24,7 @@ const mainSha = (f: Fixture) => git(f.origin, "rev-parse", "main");
 const merges = (f: Fixture) => f.calls().filter(call => call[0] === "pr" && call[1] === "merge");
 const sync = (f: Fixture) => f.sync.syncBoard(f.repoBoard.id);
 /** PR comments other than the review record Topiary posts when it opens the PR (see tests/review-record.test.ts). */
-const laterComments = (f: Fixture) => f.comments().filter(item => !item.body.startsWith("Topiary's agent reviewer checked this work"));
+const laterComments = (f: Fixture) => f.comments().filter(item => !item.body.startsWith("🔍 Topiary's agent reviewer checked this work"));
 const db = <T>(f: Fixture, use: (db: DatabaseSync) => T) => { const handle = new DatabaseSync(join(f.dir, "board.sqlite")); try { return use(handle); } finally { handle.close(); } };
 
 /**

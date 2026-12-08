@@ -66,7 +66,8 @@ export type ReviewWait = z.infer<typeof reviewWait>;
  * `agent_approved`: the agent reviewer approved the latest attempt and only your Approve is left. The agent reviewer
  * handed the attempt to you with `changes_requested` (it asked for changes the card can no longer be sent back for),
  * `review_stopped` (it stopped before a verdict, so Review again may be all it needs) or `needs_you` (anything else: a
- * check only a person can make, or work Topiary would not review).
+ * check only a person can make, or work Topiary would not review). `resolve_threads`: the pushed PR's checks pass and only
+ * its unresolved review threads (`prUnresolvedThreads`) stop it merging, so it waits on you to resolve them on GitHub.
  */
 const reviewAction = z.enum([
   "pr_ready",
@@ -75,6 +76,7 @@ const reviewAction = z.enum([
   "needs_you",
   "changes_requested",
   "review_stopped",
+  "resolve_threads",
 ]);
 export type ReviewAction = z.infer<typeof reviewAction>;
 /**
@@ -82,6 +84,7 @@ export type ReviewAction = z.infer<typeof reviewAction>;
  * `prPushedRunId` is the run whose work Approve last pushed to the PR; a newer run needs Approve again.
  * `prCiPending` is set while Topiary holds a CI failure to send back to Pi (waiting for the other checks to settle).
  * `prClosedNumber` is the closed PR the card ran again past; sync ignores it, so Approve opens a new one.
+ * `prUnresolvedThreads` counts the open PR's unresolved review threads when they are all that stops it merging, else 0.
  */
 const cardPullRequest = {
   prOverrideUrl: z.string().nullable(),
@@ -96,6 +99,7 @@ const cardPullRequest = {
   autoMergeRefusal: z.string().nullable(),
   prPushedRunId: z.string().nullable(),
   prCiPending: z.number(),
+  prUnresolvedThreads: z.number(),
   conflictRepairs: z.number(),
   conflictRepairFailures: z.number(),
   conflictRepairRunId: z.string().nullable(),

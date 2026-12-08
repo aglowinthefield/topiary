@@ -57,7 +57,7 @@ test("githubMarkdown rewrites a link whose label holds code, but not a link writ
 test("PR comments end in a text-only Posted by Topiary line, with Topiary links turned into text and no remote image", async () => {
   const posted: unknown[][] = [];
   const github = { comment: async (...args: unknown[]) => { posted.push(args); } } as unknown as GitHub;
-  await postPullRequestComment(github, "o/r", 7, `CI failed.\n${shot}`);
-  assert.deepEqual(posted, [["o/r", 7, `${githubMarkdown(`CI failed.\n${shot}`)}\n\nPosted by Topiary`]]);
+  await postPullRequestComment(github, "o/r", 7, "creator", `CI failed.\n${shot}`);
+  assert.deepEqual(posted, [["o/r", 7, `${githubMarkdown(`🛠️ CI failed.\n${shot}`)}\n\nPosted by Topiary`]]);
   assert.doesNotMatch(String(posted[0][2]), /<img|https?:|\/api\//);
 });

@@ -4993,7 +4993,9 @@ function ActivityBadge({
                   ? "The agent review stopped before a verdict; Review again may be all it needs"
                   : card.reviewAction === "needs_you"
                     ? "The agent reviewer left this attempt for you; see its Reviews tab"
-                    : "Ready for your review"
+                    : card.reviewAction === "resolve_threads"
+                      ? "Checks pass, and only unresolved review threads stop the pull request merging; resolve them on GitHub"
+                      : "Ready for your review"
         }
       >
         {reviewActionText(card) || "Your turn"}

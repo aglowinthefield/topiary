@@ -14,7 +14,7 @@ const kinds = Object.keys(slotPolicy) as OperationKind[];
 
 const review: Facts = {
   now: "2026-01-01T00:00:00.000Z", status: "review", autoRetryAt: null,
-  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null },
+  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0 },
   board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null },
   run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1 },
   approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, queued: null, hold: null, approvingPullRequest: false,
