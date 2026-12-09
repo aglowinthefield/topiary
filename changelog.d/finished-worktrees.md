@@ -1,1 +1,0 @@
-- Topiary removes the worktree folders of Done and archived cards once they hold no uncommitted work, keeping their branches, so finished cards no longer fill the disk. Running or reopening such a card checks its branch out again, and conflict repair works on a card whose worktree is gone.

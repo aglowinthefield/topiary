@@ -1,1 +1,0 @@
-- Statistics lists each way Topiary steps into a run (the stuck steer, the wrap-up message, send-backs, CI fixes, conflict repairs, automatic retries, kept hand-offs, findings moved to known gaps) with how often it happened, what the runs it started cost, and how its cards ended, so you can tell which ones pay off.

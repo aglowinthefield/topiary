@@ -2,6 +2,12 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.3 - 2026-12-09
+
+- Topiary removes the worktree folders of Done and archived cards once they hold no uncommitted work, keeping their branches, so finished cards no longer fill the disk. Running or reopening such a card checks its branch out again, and conflict repair works on a card whose worktree is gone.
+- With automatic pull requests on, every attempt is pushed to the card's pull request, not just the first, so the PR always holds the latest work and conflict repair can run on it. Work nobody approved goes up as a draft, and Approve or an agent approval marks it ready.
+- Statistics lists each way Topiary steps into a run (the stuck steer, the wrap-up message, send-backs, CI fixes, conflict repairs, automatic retries, kept hand-offs, findings moved to known gaps) with how often it happened, what the runs it started cost, and how its cards ended, so you can tell which ones pay off.
+
 ## 0.2.2 - 2026-12-08
 
 - A new pull request's review record now posts every finding as an inline thread. Findings a later review confirmed fixed or judged not valid carry the replies that settled them and are resolved, and the summary says how many threads posted and resolved. While the PR is open, the GitHub sync answers and resolves the threads later reviews settle, including a re-review that pushes nothing; a fix counts only once the PR holds the reviewed work. Topiary's comments and agent-drafted PR descriptions open with the icon of the agent they speak for (🔍 reviewer, 🛠️ coding agent), and a card whose merge only unresolved review threads block shows Resolve threads, with a link, instead of waiting on GitHub.
