@@ -1,3 +1,4 @@
+import { restorableWorktree } from "./finished-worktrees.js";
 import { execFile } from "node:child_process";
 import { command, worktrunkVersion } from "./platform.js";
 import { existsSync } from "node:fs";
@@ -618,6 +619,10 @@ ${checkFragment}`;
   async ready(repo: string, number: number): Promise<void> {
     await this.gh(["pr", "ready", String(number), "--repo", repo]);
   }
+  /** Turns an open PR back into a draft, so nobody queues work no one approved. */
+  async markDraft(repo: string, number: number): Promise<void> {
+    await this.gh(["pr", "ready", String(number), "--repo", repo, "--undo"]);
+  }
   /** Posts a comment on a PR. The body may quote an agent's report, so it is redacted. */
   async comment(repo: string, number: number, body: string): Promise<void> {
     await this.gh(["pr", "comment", String(number), "--repo", repo, "--body", commentBody(body)]);
@@ -696,9 +701,9 @@ ${checkFragment}`;
   async editPullRequestBody(repo: string, number: number, body: string): Promise<void> {
     await this.gh(["pr", "edit", String(number), "--repo", repo, "--body", redact(body)]);
   }
-  /** Opens a PR ready for review and returns its URL. The title and body are redacted. `gh` errors (title rules, permissions) are thrown verbatim. */
-  async create(repo: string, branch: string, title: string, body: string): Promise<string> {
-    const output = await this.gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main", "--title", redact(title), "--body", redact(body)]);
+  /** Opens a PR, ready for review or as a draft, and returns its URL. The title and body are redacted. `gh` errors (title rules, permissions) are thrown verbatim. */
+  async create(repo: string, branch: string, title: string, body: string, draft = false): Promise<string> {
+    const output = await this.gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main", "--title", redact(title), "--body", redact(body), ...(draft ? ["--draft"] : [])]);
     const url = output.trim().split("\n").reverse().find(line => parsePullRequestUrl(line.trim()));
     if (!url) throw new Error(`gh pr create did not print a pull request URL: ${output.trim().slice(0, 500)}`);
     return url.trim();
@@ -1530,12 +1535,16 @@ export class GitHubSync {
     const head = pr.headRefOid;
     if (!this.rework || card.prOverrideUrl || !head || this.board.getCiFeedback(card.id)?.source === "ci") return undefined;
     const worktree = join(this.dataDir, "worktrees", card.id);
-    if (!existsSync(worktree)) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree, so no conflict repair from here`); return undefined; }
+    // A card whose worktree was removed when it finished, then reopened, is judged by its kept branch; the repair run checks
+    // the branch out again (`Worker.start`).
+    const kept = !existsSync(worktree);
+    if (kept && !restorableWorktree(card.repo, this.dataDir, card.id)) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree to repair in or restore, so no conflict repair from here`); return undefined; }
     let mainTip: string;
     try {
-      if (await git(worktree, "rev-parse", "HEAD") !== head || await git(worktree, "status", "--porcelain")) return undefined;
-      mainTip = await git(worktree, "rev-parse", "origin/main");
-      if (await isAncestor(worktree, mainTip, head)) return undefined;
+      if (kept) { if (await git(card.repo, "rev-parse", "--verify", "--quiet", `refs/heads/topiary/${card.id}`) !== head) return undefined; }
+      else if (await git(worktree, "rev-parse", "HEAD") !== head || await git(worktree, "status", "--porcelain")) return undefined;
+      mainTip = await git(kept ? card.repo : worktree, "rev-parse", "origin/main");
+      if (await isAncestor(kept ? card.repo : worktree, mainTip, head)) return undefined;
     } catch { return undefined; }
     if (pr.mergeable !== "CONFLICTING") return undefined;
     const key = head, short = head.slice(0, 12);
@@ -1554,7 +1563,7 @@ export class GitHubSync {
     // GitHub can still report the previous conflict after main moves. Only queue work if these tips conflict.
     const files: string[] = [];
     let details = "";
-    try { await git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", head, mainTip); return undefined; }
+    try { await git(kept ? card.repo : worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", head, mainTip); return undefined; }
     catch (error) {
       if ((error as { exitCode?: unknown }).exitCode !== 1) return undefined;
       // Raw stdout, NUL-delimited: the merged tree's id, then each conflicted path with its real spelling.

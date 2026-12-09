@@ -739,6 +739,16 @@ export class Board {
   }
   /** The merged card's worktree and branch are removed, or removal gave up: it can be reopened again. */
   endCleanup(cardId: string): void { this.cleaningUp.delete(cardId); }
+  /**
+   * Holds a Done or archived card while `FinishedWorktrees` removes its worktree, so it can't be reopened and run
+   * meanwhile; `endCleanup` releases it. False when the card is not finished or is already held.
+   */
+  beginFinishedCleanup(cardId: string): boolean {
+    const status = this.getCard(cardId)?.status;
+    if (this.cleaningUp.has(cardId) || this.holds.has(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
+    this.cleaningUp.add(cardId);
+    return true;
+  }
   /** Done cards on this board that Topiary merged into local main (`approvals.merged=1`), with the approved candidate. */
   listLocalMerges(repo: string): { card: Card; candidate: string; runId: string }[] {
     const rows = this.db.prepare(`SELECT approvals.cardId, approvals.candidate, approvals.runId FROM approvals JOIN cards ON cards.id=approvals.cardId
@@ -757,6 +767,7 @@ export class Board {
       const card = this.getCard(cardId);
       const approval = this.db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
       if (card?.status !== "done" || approval?.candidate !== candidate) throw new Error("Card changed while publishing; reload it and retry");
+      if (this.cleaningUp.has(cardId)) throw new Error("Topiary is removing this finished card's worktree; publish it once that finishes");
       this.db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
       this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
         .run(pr.number, pr.url, approval.runId, now(), cardId);
@@ -1060,9 +1071,11 @@ export class Board {
    * `setAutoPullRequest`. With auto-review on, the agent reviewer goes first: its approval opens the PR itself, and a
    * card it sends back reruns, so only a run whose review ended in a hand-off to a person (or that no review covers,
    * because it finished before auto-review was turned on) is a candidate here.
-   * Only a card's first PR is opened this way: updating a pushed PR still takes Approve (CI fixes excepted, which
-   * GitHub sync pushes), and so does replacing a PR that closed unmerged. Each run is tried once, and a card at most `loopGuards.autoPullRequestPushes` times, so a pre-push
-   * hook that keeps refusing the agent's fixes cannot loop forever.
+   * Every attempt Topiary has not pushed is a candidate, so a card's open pull request always holds its latest work, as
+   * a draft until it is approved (see `Integration.openPullRequest`). Replacing a PR that closed unmerged still takes
+   * Approve. A CI fix or conflict repair is GitHub sync's to push, unless the reviewer handed it to a person, which
+   * sync refuses. Each run is tried once, and at most `loopGuards.autoPullRequestPushes` runs since the card's last push,
+   * so a pre-push hook that keeps refusing the agent's fixes cannot loop forever.
    */
   listAutoPullRequestCandidates(): { card: Card; run: Run }[] {
     return this.listBoards().flatMap(repoBoard => [...this.awaitingAutoPullRequest(repoBoard)])
@@ -1075,16 +1088,17 @@ export class Board {
    */
   private *awaitingAutoPullRequest(repoBoard: RepoBoard): Generator<{ cardId: string; run: Run }> {
     if (repoBoard.integration !== "github-pr" || !repoBoard.autoPullRequestEnabled) return;
-    const cards = this.db.prepare(`SELECT id, prOverrideUrl, prPushedRunId, prClosedNumber FROM cards WHERE repo=? AND status='review'`).all(repoBoard.repo) as Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber">[];
+    const cards = this.db.prepare(`SELECT id, prOverrideUrl, prPushedRunId, prClosedNumber, prState FROM cards WHERE repo=? AND status='review'`).all(repoBoard.repo) as Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber" | "prState">[];
     for (const card of cards) {
       const run = this.listRuns(card.id)[0];
       if (run && this.awaitsAutoPullRequest(repoBoard, card, run)) yield { cardId: card.id, run };
     }
   }
-  private awaitsAutoPullRequest(repoBoard: RepoBoard, card: Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber">, run: Run): boolean {
-    const attempts = this.db.prepare("SELECT COUNT(*) AS n, SUM(runId=?) AS tried FROM auto_pull_requests WHERE cardId=?").get(run.id, card.id) as { n: number; tried: number | null };
+  private awaitsAutoPullRequest(repoBoard: RepoBoard, card: Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber" | "prState">, run: Run): boolean {
+    const attempts = this.db.prepare(`SELECT COUNT(*) AS n, SUM(claims.runId=?) AS tried FROM auto_pull_requests claims JOIN runs ON runs.id=claims.runId
+      WHERE claims.cardId=? AND runs.attempt > COALESCE((SELECT attempt FROM runs WHERE id=?), 0)`).get(run.id, card.id, card.prPushedRunId ?? "") as { n: number; tried: number | null };
     return run.status === "review" && !!run.finishedAt && !!repoBoard.autoPullRequestEnabledAt && run.finishedAt > repoBoard.autoPullRequestEnabledAt &&
-      !run.ciFix && !card.prOverrideUrl && !card.prPushedRunId && !card.prClosedNumber && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
+      (!run.ciFix || this.autoReviewHandoff(run.id) !== null) && !card.prOverrideUrl && card.prPushedRunId !== run.id && !card.prClosedNumber && card.prState !== "MERGED" && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
       !this.hasRequestedChanges(card.id, run.id) && !this.hasDraftReviewComments(card.id, run.id) && !this.agentReviewPending(repoBoard, card.id, run);
   }
   /** Whether the agent reviewer still has a say on this run before a pull request may open: it is queued, running, or sent the card back. */
@@ -1751,7 +1765,7 @@ export class Board {
     expectCard(card, expected);
     if (card.status === "running" || card.status === "interrupted") throw new Error("Resolve the active or interrupted run first");
     if (card.status === "archived") throw new Error("Restore this archived card to Done first");
-    if (this.cleaningUp.has(id)) throw new Error("Topiary is removing this merged card's worktree and branch; reopen it once that finishes");
+    if (this.cleaningUp.has(id)) throw new Error("Topiary is removing this finished card's worktree; reopen it once that finishes");
     if (this.approvalPending(id)) throw new Error("Approval is in progress; retry Approve and merge into local main");
     // New hotspots join only a hotspot card still in Triage, so one that left would take files back and change its fixed list.
     if (status === "triage" && this.isHotspotCard(id)) throw new Error("A conflict hotspot card can't go back to Triage: its file list is fixed once it leaves, and new hotspots go on the next card");

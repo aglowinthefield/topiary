@@ -40,6 +40,18 @@ async function repairRound(f: Fixture, sync: GitHubSync, cardId: string, attempt
   return git(f.origin, "rev-parse", `refs/heads/topiary/${cardId}`);
 }
 
+test("github-pr: a card whose worktree was removed is repaired from its kept branch, which the repair checks out again", async () => {
+  const f = fixture();
+  const sync = repairingSync(f, mergeRepair);
+  try {
+    const { card } = await conflictingPr(f, "feature.txt", "main 1\n");
+    git(f.repo, "worktree", "remove", join(f.data, "worktrees", card.id));
+    const fixed = await repairRound(f, sync, card.id, 2);
+    git(f.repo, "fetch", "-q", "origin");
+    assert.equal(git(f.repo, "merge-base", "--is-ancestor", "origin/main", fixed), "", "the repair merged main and was pushed");
+  } finally { f.cleanup(); }
+});
+
 test("github-pr: a conflict repair that merged main is repaired again when main moves, without counting against the limit", async () => {
   const f = fixture();
   const sync = repairingSync(f, mergeRepair);

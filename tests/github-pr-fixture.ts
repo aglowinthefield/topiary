@@ -59,7 +59,7 @@ if (args[0] === "pr" && args[1] === "edit") {
 if (args[0] === "pr" && args[1] === "ready") {
   if (fs.existsSync(path.join(dir, "ready-error"))) { console.error("GraphQL: ready failed"); process.exit(1); }
   const pr = prs.find(item => item.number === Number(args[2]));
-  if (pr) pr.isDraft = false;
+  if (pr) pr.isDraft = args.includes("--undo");
   fs.writeFileSync(file, JSON.stringify(prs)); process.exit(0);
 }
 // pr merge refuses with merge-error's text while it exists, and when --match-head-commit is not the PR's head, as GitHub does.

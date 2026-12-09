@@ -1,0 +1,1 @@
+- With automatic pull requests on, every attempt is pushed to the card's pull request, not just the first, so the PR always holds the latest work and conflict repair can run on it. Work nobody approved goes up as a draft, and Approve or an agent approval marks it ready.

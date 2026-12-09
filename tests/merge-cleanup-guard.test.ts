@@ -284,7 +284,7 @@ async function reopenDuringRemoval(f: Fixture, tool: string, args: string) {
   f.setPrs([{ ...pr, headRefOid: git(f.origin, "rev-parse", `topiary/${card.id}`), ...merged(f.squashMerge(`topiary/${card.id}`)) }]);
   await whileHeld(f, tool, args, () => f.sync.syncBoard(f.repoBoard.id), () => {
     assert.equal(f.board.getCard(card.id)?.status, "done");
-    assert.throws(() => f.board.setStatus(card.id, "ready"), /removing this merged card's worktree and branch/);
+    assert.throws(() => f.board.setStatus(card.id, "ready"), /removing this finished card's worktree/);
     assert.throws(() => new Worker(f.board, f.data, f.fakePi).start(f.board.getCard(card.id)!), /Reopen this card before starting a run/);
   });
   assert.equal(existsSync(join(f.data, "worktrees", card.id)), false, "the worktree is removed");
