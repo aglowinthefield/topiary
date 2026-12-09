@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FinishedWorktrees } from "../server/finished-worktrees.js";
+import { FinishedWorktrees, restoreWorktree } from "../server/finished-worktrees.js";
 import { Worker } from "../server/worker.js";
 import { fixture, git, reviewedCard, approve, waitForRun } from "./github-pr-fixture.js";
 
@@ -42,5 +42,15 @@ test("a card in Review keeps its worktree", async () => {
     const card = await reviewedCard(f);
     await new FinishedWorktrees(f.board, f.data).release([card.id]);
     assert.equal(existsSync(join(f.data, "worktrees", card.id)), true);
+  } finally { f.cleanup(); }
+});
+
+test("a worktree moved by hand is not replaced: Git still lists its branch, so restoring refuses", async () => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f), worktree = join(f.data, "worktrees", card.id);
+    renameSync(worktree, `${worktree}-moved`);
+    assert.equal(restoreWorktree(f.repo, f.data, card.id), false);
+    assert.equal(existsSync(worktree), false);
   } finally { f.cleanup(); }
 });

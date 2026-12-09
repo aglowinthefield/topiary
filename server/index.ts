@@ -796,7 +796,8 @@ const routes = routeTable([
     if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
     const moved = board.setStatus(item.id, status, undefined, { from });
     // A card reopened straight to Review needs its worktree for review and Approve, which a finished card lost.
-    if (moved.status === "review") restoreWorktree(moved.repo, dataDir, moved.id);
+    if (moved.status === "review" && !existsSync(join(dataDir, "worktrees", moved.id)) && !restoreWorktree(moved.repo, dataDir, moved.id))
+      board.noteCard(moved.id, `Reopened, but Topiary could not check out topiary/${moved.id} again; restore its worktree before reviewing`);
     send(res, 200, moved);
   }),
   route("POST", "/api/boards/:board/cards/:card/stop", {}, ({ res, params }) => {

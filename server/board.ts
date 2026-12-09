@@ -767,6 +767,7 @@ export class Board {
       const card = this.getCard(cardId);
       const approval = this.db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
       if (card?.status !== "done" || approval?.candidate !== candidate) throw new Error("Card changed while publishing; reload it and retry");
+      if (this.cleaningUp.has(cardId)) throw new Error("Topiary is removing this finished card's worktree; publish it once that finishes");
       this.db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
       this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
         .run(pr.number, pr.url, approval.runId, now(), cardId);

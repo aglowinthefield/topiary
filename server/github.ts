@@ -1,3 +1,4 @@
+import { restorableWorktree } from "./finished-worktrees.js";
 import { execFile } from "node:child_process";
 import { command, worktrunkVersion } from "./platform.js";
 import { existsSync } from "node:fs";
@@ -1537,16 +1538,14 @@ export class GitHubSync {
     // A card whose worktree was removed when it finished, then reopened, is judged by its kept branch; the repair run checks
     // the branch out again (`Worker.start`).
     const kept = !existsSync(worktree);
+    if (kept && !restorableWorktree(card.repo, this.dataDir, card.id)) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree to repair in or restore, so no conflict repair from here`); return undefined; }
     let mainTip: string;
     try {
       if (kept) { if (await git(card.repo, "rev-parse", "--verify", "--quiet", `refs/heads/topiary/${card.id}`) !== head) return undefined; }
       else if (await git(worktree, "rev-parse", "HEAD") !== head || await git(worktree, "status", "--porcelain")) return undefined;
       mainTip = await git(kept ? card.repo : worktree, "rev-parse", "origin/main");
       if (await isAncestor(kept ? card.repo : worktree, mainTip, head)) return undefined;
-    } catch {
-      if (kept) console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree or branch at the PR head, so no conflict repair from here`);
-      return undefined;
-    }
+    } catch { return undefined; }
     if (pr.mergeable !== "CONFLICTING") return undefined;
     const key = head, short = head.slice(0, 12);
     const said = (error: string) => ({ error });

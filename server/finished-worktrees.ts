@@ -7,19 +7,24 @@ import { execFileSync } from "./blocking.js";
 
 const run = promisify(execFile);
 
+const gitSync = (site: string, repo: string, ...args: string[]) => execFileSync(site, "git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
 /**
- * Checks out a card's kept branch again where `FinishedWorktrees` removed its worktree, and returns whether it did.
- * False when the worktree exists, the branch is gone (a fresh card, whose worktree `Worker.start` creates), or Git
- * still lists the branch in a worktree somewhere else.
+ * Whether a card's worktree is gone and its kept branch can be checked out again: the branch exists and Git lists it
+ * in no worktree. A worktree Git still lists was moved or deleted by hand, not by `FinishedWorktrees`, and may hold
+ * work, so it is never pruned or replaced.
  */
+export function restorableWorktree(repo: string, dataDir: string, cardId: string): boolean {
+  const branch = `topiary/${cardId}`;
+  if (existsSync(join(dataDir, "worktrees", cardId))) return false;
+  try { gitSync("finished-worktrees.restorable.branch", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`); } catch { return false; }
+  return !gitSync("finished-worktrees.restorable.list", repo, "worktree", "list", "--porcelain").split("\n").includes(`branch refs/heads/${branch}`);
+}
+
+/** Checks out a card's kept branch again where `FinishedWorktrees` removed its worktree, and returns whether it did. */
 export function restoreWorktree(repo: string, dataDir: string, cardId: string): boolean {
-  const worktree = join(dataDir, "worktrees", cardId), branch = `topiary/${cardId}`;
-  const sync = (site: string, ...args: string[]) => execFileSync(site, "git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  if (existsSync(worktree)) return false;
-  try { sync("finished-worktrees.restore.branch", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`); } catch { return false; }
-  // No prune: a worktree Git still lists was moved or deleted by hand, not by `FinishedWorktrees`, and may hold work, so
-  // Git's refusal to check the branch out twice stands and the caller reports the missing worktree.
-  try { sync("finished-worktrees.restore.add", "worktree", "add", worktree, branch); } catch { return false; }
+  if (!restorableWorktree(repo, dataDir, cardId)) return false;
+  try { gitSync("finished-worktrees.restore.add", repo, "worktree", "add", join(dataDir, "worktrees", cardId), `topiary/${cardId}`); } catch { return false; }
   return true;
 }
 const git = async (cwd: string, ...args: string[]) => (await run("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000 })).stdout.trim();

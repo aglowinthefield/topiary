@@ -1,3 +1,4 @@
+import { restoreWorktree } from "./finished-worktrees.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { execFileSync } from "./blocking.js";
 import { createHash } from "node:crypto";
@@ -1040,6 +1041,8 @@ export class Integration {
       // An open PR keeps its title and body; only a new one must pass the repository's title check.
       const existing = await github.findByBranch(slug, branch);
       const hasOpenPr = existing?.state === "OPEN";
+      // Only Approve replaces a pull request that closed, which sync may not have recorded yet (a run was going).
+      if (pushedBy === "auto-pull-request" && existing && !hasOpenPr) throw new Error(`Pull request #${existing.number} is ${existing.state.toLowerCase()}, so Topiary did not open another on its own`);
       const title = draft ? pullRequestTitle(draft.title) : cardTitle(card);
       // Fetched before the title check, which reads a title policy file from origin/main as the PR's base will have it.
       step("Fetching origin");
@@ -1088,9 +1091,10 @@ export class Integration {
       const pr = await this.ensurePullRequest(card, run.output, slug, github, pushed, hasOpenPr ? null : { title, body: draft ? draft.body : card.body }, handoff, pushedBy === "auto-pull-request");
       // A failed findings comment is kept and retried by the GitHub sync rather than lost.
       if (handoff && !pr.handoffPosted) this.board.setHandoffPending(run.id, true);
-      // Unapproved attempts go up as drafts. A person's Approve makes the PR ready and settles any hand-off.
+      // Unapproved attempts go up as drafts. A person's Approve makes the PR ready and settles any hand-off, unless origin
+      // has commits they never saw ("on-origin"), which stay a draft for them to review (delivery/I2).
       if (pushedBy === "operator") {
-        if (pr.isDraft) await github.ready(slug, pr.number);
+        if (pr.isDraft && state === "push") await github.ready(slug, pr.number);
         if (this.board.autoReviewHandoff(run.id) !== null) this.board.resolveHandoff(run.id);
       }
       // An agent approval makes the draft ready too. If GitHub refuses, the error leaves the card in Review for a
@@ -1307,6 +1311,8 @@ export class Integration {
       step("Opening the pull request");
       const pr = await this.ensurePullRequest(card, this.board.listRuns(card.id)[0]?.output ?? "", slug, github, state === "on-origin" ? null : { sha: toPush, why: merged ? `work the operator approved in Topiary and merged into local main earlier, merged with ${merged} commit${merged === 1 ? "" : "s"} already on the branch, now published as a pull request` : "work the operator approved in Topiary and merged into local main earlier, now published as a pull request" }, content);
       const result = { card: this.board.recordPublishedLocalMerge(card.id, candidate, pr), main: await this.mainRecovery(repo) };
+      // Back in Review, the card needs the worktree a finished card may have lost.
+      restoreWorktree(repo, this.dataDir, card.id);
       // The approval's attempt, which may be older than the card's latest.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, merge.runId, state === "on-origin" ? undefined : toPush);
       return result;

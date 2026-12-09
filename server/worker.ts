@@ -16,7 +16,7 @@ import { knownSecrets, addWebhookSecret, redact, redactedTail, redactValue } fro
 import { credentialSocket, verified } from "./run-identity.js";
 import { connect } from "node:net";
 import { findingsMarkdown, sameFindings } from "../shared/findings.js";
-import { restoreWorktree } from "./finished-worktrees.js";
+import { restorableWorktree, restoreWorktree } from "./finished-worktrees.js";
 import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, planCatchUp, runProcess, type OnSpawn, type Planned } from "./catch-up.js";
 
 /**
@@ -369,10 +369,11 @@ export class Worker {
     // run out, when no send-back hands them over.
     const fixList = this.board.fixList(card.id) ?? [];
     const ciFeedback = this.board.getCiFeedback(card.id);
-    // A finished card's worktree was removed and its branch kept; a new run checks the branch out again.
-    const restored = restoreWorktree(root, this.dataDir, card.id);
-    if (conflict && !existsSync(worktree)) throw new Error("Card worktree is missing; inspect and restore it before repairing the conflict");
-    if (conflict && (
+    // A finished card's worktree was removed and its branch kept; the run checks the branch out again once claimed, so
+    // the conflict checks below hold by construction for it.
+    const kept = restorableWorktree(root, this.dataDir, card.id);
+    if (conflict && !existsSync(worktree) && !kept) throw new Error("Card worktree is missing; inspect and restore it before repairing the conflict");
+    if (conflict && !kept && (
       realpathSync.native(git("worker.start.repair-top", worktree, "rev-parse", "--show-toplevel")) !== realpathSync.native(worktree) ||
       git("worker.start.repair-branch", worktree, "symbolic-ref", "--short", "HEAD") !== branch ||
       realpathSync.native(git("worker.start.repair-repo-common", root, "rev-parse", "--path-format=absolute", "--git-common-dir")) !==
@@ -396,7 +397,7 @@ export class Worker {
     // A github-pr card starts from, is brought up to date with, and conflicts with origin/main, fetched now; a local
     // card, local main. Neither builds on whatever the repository's own checkout has checked out.
     const mainRef = prMode ? "origin/main" : "main";
-    let created: "new" | "restored" | false = restored ? "restored" : false, tip = "", behind = false;
+    let created: "new" | "restored" | false = false, tip = "", behind = false;
     try {
       if (existsSync(worktree) && realpathSync.native(git("worker.start.worktree-top", worktree, "rev-parse", "--show-toplevel")) !== realpathSync.native(worktree)) throw new Error("Existing path is not the card worktree");
       mkdirSync(join(this.dataDir, "worktrees"), { recursive: true });
@@ -405,6 +406,7 @@ export class Worker {
       if (!tip) throw new Error(prMode
         ? "origin/main does not exist after fetching origin. Topiary starts cards on origin/main; check that the repository's default branch is main."
         : "The repository has no local main branch. Topiary starts cards on main and merges them into it; create main, then run again.");
+      if (kept && restoreWorktree(root, this.dataDir, card.id)) created = "restored";
       if (!existsSync(worktree)) { git("worker.start.worktree", root, "worktree", "add", "-b", branch, worktree, tip); created = "new"; }
       // A conflict repair merges main in as its task.
       else behind = !conflict && !isAncestor("worker.start.is-current", worktree, tip, "HEAD");

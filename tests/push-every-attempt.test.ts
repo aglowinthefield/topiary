@@ -75,3 +75,17 @@ test("each attempt after a push is a candidate, and the push cap counts only att
     assert.deepEqual(candidates(), [], "a merged pull request takes no more pushes");
   } finally { f.cleanup(); }
 });
+
+test("an automatic push never replaces a pull request that closed, even before sync records it", async () => {
+  const f = fixture();
+  try {
+    const integration = new Integration(f.board, f.data);
+    const card = await reviewedCard(f);
+    await integration.openPullRequest(card, integration.review(card).fingerprint, f.github, undefined, "auto-pull-request");
+    f.setPrs(f.prs().map(pr => ({ ...pr, state: "CLOSED" })));
+    writeFileSync(join(f.board.listRuns(card.id)[0].worktree!, "later.txt"), "later\n");
+    const current = f.board.getCard(card.id)!;
+    await assert.rejects(integration.openPullRequest(current, integration.review(current).fingerprint, f.github, undefined, "auto-pull-request"), /#100 is closed/);
+    assert.equal(f.prs().length, 1, "no second pull request");
+  } finally { f.cleanup(); }
+});
