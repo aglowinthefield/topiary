@@ -641,8 +641,9 @@ test("auto-merge: a ready handoff stays Needs you with passing checks and the ex
     await integration.openPullRequest(card, integration.review(card).fingerprint, f.github, undefined, "auto-pull-request", undefined, f.board.autoReviewHandoff(run.id)!);
     const head = f.board.getCard(card.id)!.prPushedSha!;
     assert.equal(head, git(f.origin, "rev-parse", `topiary/${card.id}`));
-    assert.equal(f.prs()[0].isDraft, false);
-    setPr(f, { headRefOid: head, mergeable: "MERGEABLE", statusCheckRollup: passing });
+    assert.equal(f.prs()[0].isDraft, true, "a hand-off opens as a draft");
+    // A person marks it ready on GitHub; that is not an approval Topiary merges on.
+    setPr(f, { isDraft: false, headRefOid: head, mergeable: "MERGEABLE", statusCheckRollup: passing });
     setChecks(f, { [head]: "SUCCESS", [mainSha(f)]: "SUCCESS" });
     await sync(f);
     assert.deepEqual(merges(f), []);

@@ -9,16 +9,17 @@ const run = promisify(execFile);
 
 /**
  * Checks out a card's kept branch again where `FinishedWorktrees` removed its worktree, and returns whether it did.
- * False when the worktree exists or the branch is gone, which leaves a fresh card's worktree to `Worker.start`.
+ * False when the worktree exists, the branch is gone (a fresh card, whose worktree `Worker.start` creates), or Git
+ * still lists the branch in a worktree somewhere else.
  */
 export function restoreWorktree(repo: string, dataDir: string, cardId: string): boolean {
   const worktree = join(dataDir, "worktrees", cardId), branch = `topiary/${cardId}`;
   const sync = (site: string, ...args: string[]) => execFileSync(site, "git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   if (existsSync(worktree)) return false;
   try { sync("finished-worktrees.restore.branch", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`); } catch { return false; }
-  // Git still lists a removed folder's worktree until it is pruned, and refuses to check its branch out twice.
-  sync("finished-worktrees.restore.prune", "worktree", "prune");
-  sync("finished-worktrees.restore.add", "worktree", "add", worktree, branch);
+  // No prune: a worktree Git still lists was moved or deleted by hand, not by `FinishedWorktrees`, and may hold work, so
+  // Git's refusal to check the branch out twice stands and the caller reports the missing worktree.
+  try { sync("finished-worktrees.restore.add", "worktree", "add", worktree, branch); } catch { return false; }
   return true;
 }
 const git = async (cwd: string, ...args: string[]) => (await run("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000 })).stdout.trim();

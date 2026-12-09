@@ -70,7 +70,7 @@ test("a card's PR is found by its topiary/<id> branch, and an attached PR link o
   } finally { f.cleanup(); }
 });
 
-test("github-pr: a reviewer handoff opens ready with the findings first and leaves failing CI to the person", async () => {
+test("github-pr: a reviewer handoff opens as a draft with the findings first and leaves failing CI to the person", async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f);
@@ -82,7 +82,7 @@ test("github-pr: a reviewer handoff opens ready with the findings first and leav
     const opened = await integration.openPullRequest(card, integration.review(card).fingerprint, f.github, undefined, "auto-pull-request", undefined, f.board.autoReviewHandoff(run.id)!);
     const pr = f.prs()[0];
     assert.match(pr.body, /^🔍 The agent reviewer left this for a person:\n\nProduct call/);
-    assert.equal(pr.isDraft, false);
+    assert.equal(pr.isDraft, true);
     f.setPrs([{ ...pr, headRefOid: git(run.worktree!, "rev-parse", "HEAD"), statusCheckRollup: [{ name: "tests", conclusion: "FAILURE" }] }]);
     const fixes: string[] = [];
     const sync = new GitHubSync(f.board, f.data, f.github, undefined, 60_000, card => { fixes.push(card.id); });
@@ -93,9 +93,9 @@ test("github-pr: a reviewer handoff opens ready with the findings first and leav
     assert.equal(current.prChecks, "failing", "checks stay visible");
     assert.equal(current.reviewWait, null, "the card is not waiting on GitHub: a person decides");
     assert.equal(current.reviewAction, "needs_you", "the reviewer handed it to a person");
-    // An explicit approval releases the hold; it does not mark an already-ready PR ready again.
+    // An explicit approval releases the hold and marks the draft ready.
     await integration.openPullRequest(current, integration.review(current).fingerprint, f.github);
-    assert.ok(!f.calls().some(call => call[0] === "pr" && call[1] === "ready"));
+    assert.equal(f.prs()[0].isDraft, false);
     assert.equal(f.board.autoReviewHandoff(run.id), null);
     await sync.tick(true);
     assert.deepEqual(fixes, [card.id], "the same failed check is actionable after approval");
