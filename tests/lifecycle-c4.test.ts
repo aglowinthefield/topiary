@@ -169,7 +169,7 @@ test("c4 L51: an agent approval pushes while its review job is still running, an
   } finally { f.cleanup(); }
 });
 
-test("c4 L52: an automatic PR is claimed for a run that is not a CI fix and has no link, push record or closed PR, once per run, and holds an agent slot; a PR found by sync does not stop it", async t => {
+test("c4 L52: an automatic PR is claimed for a run that is not a CI fix, not pushed, and has no link, closed or merged PR, once per run, and holds an agent slot; a PR found by sync does not stop it", async t => {
   const f = fixture();
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   try {
@@ -191,12 +191,11 @@ test("c4 L52: an automatic PR is claimed for a run that is not a CI fix and has 
     assert.equal(f.board.machineCapacity().active, before);
     assert.equal(f.board.claimAutoPullRequest(plain.card.id, plain.run.id), false, "still tried once after the slot is freed");
 
-    // The guard reads no stage: a merged PR still waiting for origin/main puts the card in review.github, and it is claimed.
+    // A merged PR still waiting for origin/main (review.github) takes no more pushes.
     const merged = boardOnlyCard(f, "Merged");
     f.board.recordPullRequest(merged.card.id, { number: 8, url: "https://github.com/acme/widgets/pull/8", state: "MERGED", error: "Merged on GitHub; waiting for abc to reach origin/main" });
     assert.equal(f.board.getCard(merged.card.id)!.reviewWait, "github");
-    assert.equal(f.board.claimAutoPullRequest(merged.card.id, merged.run.id), true);
-    f.board.finishAutoPullRequest(merged.run.id);
+    assert.equal(f.board.claimAutoPullRequest(merged.card.id, merged.run.id), false);
 
     // An open PR that sync found on the card's branch is not a push record, so it does not stop the claim.
     f.board.recordPullRequest(found.card.id, { number: 7, url: "https://github.com/acme/widgets/pull/7", state: "OPEN" });

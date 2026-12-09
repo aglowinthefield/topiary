@@ -353,9 +353,10 @@ test("Topiary's own requeue of updated work replaces a waiting Review again, and
 
 /**
  * A pull-request board where the card's review stopped without a verdict and automatic pull requests opened a PR for
- * the hand-off, then a person queued Review again; the fake reviewer approves next. `reviewerRuns` counts its runs.
+ * the hand-off as a draft (`readied`: a person then marked it ready on GitHub), then a person queued Review again; the
+ * fake reviewer approves next. `reviewerRuns` counts its runs.
  */
-async function stoppedReviewWithPR(title: string, legacyDraft = false) {
+async function stoppedReviewWithPR(title: string, readied = false) {
   const f = githubFixture();
   f.board.setAutoReview(f.repoBoard.id, true);
   const card = await githubReviewedCard(f, title);
@@ -371,8 +372,9 @@ async function stoppedReviewWithPR(title: string, legacyDraft = false) {
   await auto.tick();
   const handedOff = f.board.getCard(card.id)!;
   await integration.openPullRequest(handedOff, integration.review(handedOff).fingerprint, f.github, undefined, "auto-pull-request", undefined, f.board.autoReviewHandoff(run.id)!);
-  assert.equal(isDraft(f), false, "new hand-offs open ready for review");
-  if (legacyDraft) f.setPrs(f.prs().map(pr => ({ ...pr, isDraft: true, headRefOid: gitIn(f.origin, "rev-parse", pr.headRefName) })));
+  assert.equal(isDraft(f), true, "hand-offs open as drafts");
+  // GitHub reports the pushed head; `readied` is a person marking the draft ready on GitHub.
+  f.setPrs(f.prs().map(pr => ({ ...pr, isDraft: !readied, headRefOid: gitIn(f.origin, "rev-parse", pr.headRefName) })));
   assert.equal(f.board.getCard(card.id)!.reviewWait, null, "the hand-off is the person's turn");
   const queued = await integration.reviewAgain(f.board.getCard(card.id)!);
   assert.equal(queued.reviewWait, "agent_review", "a retry on the PR is the agent's turn");
@@ -382,7 +384,7 @@ async function stoppedReviewWithPR(title: string, legacyDraft = false) {
 const isDraft = (f: ReturnType<typeof githubFixture>) => (f.prs()[0] as { isDraft?: boolean }).isDraft;
 
 test("Review again on a ready hand-off records the reviewed tree and preserves the run's push evidence", async () => {
-  const { f, card, run, auto } = await stoppedReviewWithPR("Already ready");
+  const { f, card, run, auto } = await stoppedReviewWithPR("Already ready", true);
   try {
     const pushed = f.board.getCard(card.id)!.prPushedSha;
     assert.ok(pushed);
@@ -395,7 +397,7 @@ test("Review again on a ready hand-off records the reviewed tree and preserves t
 });
 
 test("an approved Review again marks the run's hand-off draft ready", async () => {
-  const { f, card, run, integration, auto } = await stoppedReviewWithPR("Readied", true);
+  const { f, card, run, integration, auto } = await stoppedReviewWithPR("Readied");
   try {
     let refused = false;
     const check = f.github.check.bind(f.github);
@@ -415,7 +417,7 @@ test("an approved Review again marks the run's hand-off draft ready", async () =
 });
 
 test("if GitHub refuses to mark the draft ready, the card stays with a person, whose Approve marks it ready", async () => {
-  const { f, card, run, integration, auto } = await stoppedReviewWithPR("Refused", true);
+  const { f, card, run, integration, auto } = await stoppedReviewWithPR("Refused");
   try {
     writeFileSync(join(f.ghDir, "ready-error"), "");
     await auto.tick();
@@ -433,7 +435,7 @@ test("if GitHub refuses to mark the draft ready, the card stays with a person, w
 });
 
 test("an approved Review again leaves the draft for a person when origin's branch has commits the reviewer never saw", async () => {
-  const { f, card, run, auto } = await stoppedReviewWithPR("Pushed to", true);
+  const { f, card, run, auto } = await stoppedReviewWithPR("Pushed to");
   try {
     // Someone pushes to the draft's branch on GitHub after the review stopped.
     const branch = `topiary/${card.id}`;
@@ -453,7 +455,7 @@ test("an approved Review again leaves the draft for a person when origin's branc
 });
 
 test("a push during the retry's PR update leaves the newer head in draft", async t => {
-  const { f, card, run, auto } = await stoppedReviewWithPR("Head race", true);
+  const { f, card, run, auto } = await stoppedReviewWithPR("Head race");
   try {
     const lookup = f.github.findByBranch.bind(f.github);
     let lookups = 0;

@@ -22,6 +22,7 @@ import { CommitHookError, Integration, IntegrationConflictError, PushHookError }
 import { OriginMain } from "./origin-main.js";
 import { AutoReview, sendBackReason } from "./auto-review.js";
 import { taskState } from "./task-state.js";
+import { FinishedWorktrees, restoreWorktree } from "./finished-worktrees.js";
 import { AutoPickup } from "./auto-pickup.js";
 import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
@@ -170,6 +171,7 @@ const autoPullRequest = new AutoPullRequest(board, card => integration.reviewFin
 // Local boards: whether each Done card's merge is on origin/main, read from the last fetch.
 const originMain = new OriginMain(board);
 const autoPickup = new AutoPickup(board, worker);
+const finishedWorktrees = new FinishedWorktrees(board, dataDir);
 // Only a hosted server (npm start) updates itself. Under the dev supervisor the checkout is someone's working copy.
 // What this process is running: package.json's version plus the commit it started on (null outside a git checkout).
 const version = (() => {
@@ -792,7 +794,10 @@ const routes = routeTable([
     const { item } = cardOf(params), { status, withDependencies, from } = await body();
     // Drag-to-Ready also brings the Triage cards this one waits on; the reply lists every card that moved, this one first.
     if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
-    send(res, 200, board.setStatus(item.id, status, undefined, { from }));
+    const moved = board.setStatus(item.id, status, undefined, { from });
+    // A card reopened straight to Review needs its worktree for review and Approve, which a finished card lost.
+    if (moved.status === "review") restoreWorktree(moved.repo, dataDir, moved.id);
+    send(res, 200, moved);
   }),
   route("POST", "/api/boards/:board/cards/:card/stop", {}, ({ res, params }) => {
     const run = board.listRuns(cardOf(params).item.id)[0];
@@ -850,7 +855,7 @@ server.on("error", (error) => { board.close(); closeSync(lock); unlinkSync(lockP
 // down, and mark the rest Interrupted. After every run listener above is registered, so a finish here notifies them.
 worker.reattach();
 // TOPIARY_PORT=0 takes any free port; the log line and the supervisor's message name the one bound.
-server.listen(port, bindHost, () => { const bound = (server.address() as { port: number }).port; chatEnv.TOPIARY_URL = workEnv.TOPIARY_URL = agentUrl(bound); console.log(`Topiary listening on http://${bindHost}:${bound}`); process.send?.({ type: "listening", port: bound }); autoReview.start(); autoPickup.start(); telemetry.start(); push.start();
+server.listen(port, bindHost, () => { const bound = (server.address() as { port: number }).port; chatEnv.TOPIARY_URL = workEnv.TOPIARY_URL = agentUrl(bound); console.log(`Topiary listening on http://${bindHost}:${bound}`); process.send?.({ type: "listening", port: bound }); autoReview.start(); autoPickup.start(); finishedWorktrees.start(); telemetry.start(); push.start();
   autoPullRequest.start(); githubSync.start(); pullFeed.start();
   if (updates) {
     // UI-only updates install on their own. Ones that restart the server do too while nothing a restart waits for is
@@ -908,7 +913,7 @@ const shutdown = (signal: "SIGINT" | "SIGTERM" | "SIGBREAK" | "SIGHUP") => {
   // Open keep-alive and event-stream connections would keep the process alive, and their requests would hit a closed database.
   server.close(); server.closeAllConnections(); clearInterval(updateTimer); push.stop(); autoPickup.shutdown(); pullFeed.shutdown(); chats.shutdown();
   // No new runs from here on: a push refused by a hook would otherwise start a fix run after the workers were stopped. The refusal stays recorded for the next start.
-  worker.stopStarts(); void Promise.all([githubSync.shutdown(), autoReview.shutdown(), autoPullRequest.drain(), integration.drain()]).then(() => worker.shutdown(`server received ${signal}`, true)).then(finishTreeKills).then(() => telemetry.shutdown()).then(() => { board.close(); closeSync(lock); unlinkSync(lockPath); if (process.connected) process.disconnect(); process.exit(); }); };
+  worker.stopStarts(); void Promise.all([githubSync.shutdown(), autoReview.shutdown(), autoPullRequest.drain(), integration.drain(), finishedWorktrees.drain()]).then(() => worker.shutdown(`server received ${signal}`, true)).then(finishTreeKills).then(() => telemetry.shutdown()).then(() => { board.close(); closeSync(lock); unlinkSync(lockPath); if (process.connected) process.disconnect(); process.exit(); }); };
 // The dev supervisor (scripts/dev-server.mjs) asks for a drain before reloading code, so integrating one card into
 // this checkout does not kill other work. Card runs outlive the restart in their own shims and the next server
 // reattaches to them, so the drain waits for agent reviews, automatic and operator pull request work, chat and
@@ -921,7 +926,7 @@ const startDrain = (onDrained: () => void) => {
   process.send?.({ type: "draining", activeRuns: drainCount() });
   // New work of each kind is refused from here on, so each settles once.
   // GitHub can still read PRs during a drain. Shutdown above waits for worktree removals before releasing the lock.
-  void Promise.all([integration.drain(), worker.drain(), autoReview.drain(), autoPullRequest.drain(), chats.drain(), readiness.drain(), Promise.allSettled(inFlight)]).then(onDrained);
+  void Promise.all([integration.drain(), worker.drain(), autoReview.drain(), autoPullRequest.drain(), chats.drain(), readiness.drain(), finishedWorktrees.drain(), Promise.allSettled(inFlight)]).then(onDrained);
 };
 process.on("message", (message: unknown) => {
   const type = (message as { type?: unknown } | null)?.type;
