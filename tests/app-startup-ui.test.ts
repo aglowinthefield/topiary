@@ -29,7 +29,8 @@ test("a load whose app did not start is tried again, and one that never starts f
 
     entryLoads = 0;
     failEntry = Infinity;
-    await assert.rejects(page.reload(), /The app did not start after 3 loads: .*\/src\/entry\.tsx \(net::ERR_FAILED\)/);
+    // Each browser words the failure its own way: Chromium says net::ERR_FAILED, WebKit "Blocked by Web Inspector".
+    await assert.rejects(page.reload(), /The app did not start after 3 loads: .*\/src\/entry\.tsx \([^)]+\)/);
     assert.equal(entryLoads, 3);
   } finally {
     await browser.close();
