@@ -1192,6 +1192,8 @@ export class GitHubSync {
     // Checks GitHub could not return this time keep the card's last known state, and send nothing back or drop nothing.
     const checks = pr.checksError ? card.prChecks : checksState(pr);
     if (pr.state !== "MERGED" && card.prState === "MERGED" && card.prNumber === pr.number) return;
+    // A card reopened after this PR's merge was settled waits for the PR its next Approve opens.
+    if (pr.state === "MERGED" && this.board.settledPullRequest(card.id) === pr.number) return;
     if (pr.state === "OPEN") {
       const refusal = this.refusal(card, pr.headRefOid);
       if (refusal) { this.board.recordPullRequest(card.id, { ...pr, checks, error: refusal, threads: pr.threadsBlock }); return; }

@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { approvalInProgress, Board, RunLimitError, type AutoReviewJob, type Card } from "./board.js";
 import { loopGuards } from "./repo-limits.js";
 import { mergesLocally } from "../shared/card-state.js";
-import { boardGithubRepo, changedPaths, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, postPullRequestComment, updatePullRequestStatus } from "./github.js";
+import { boardGithubRepo, changedPaths, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, type PullRequest, postPullRequestComment, updatePullRequestStatus } from "./github.js";
 import { cardTitle, pullRequestBody, pullRequestTitle, readPullRequestRules, type DraftDiff } from "./pr-draft.js";
 import { semanticTitleProblem } from "../src/pr-title.js";
 import { asRole, githubMarkdown } from "./github-markdown.js";
@@ -1019,7 +1019,7 @@ export class Integration {
   async openPullRequest(card: Card, reviewedFingerprint: string, github: GitHub, draft?: { title: string; body: string }, pushedBy: "operator" | "ci-fix" | "agent-review" | "auto-pull-request" = "operator", prechecked?: () => Promise<string | null>, handoff?: string): Promise<Card> {
     const repoBoard = this.board.boardForRepo(card.repo);
     if (repoBoard?.integration !== "github-pr") throw new Error("This board merges locally; use Approve and merge into local main");
-    if (this.board.getCard(card.id)?.prState === "MERGED" && !this.board.wasIntegrated(card.id)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
+    if (this.board.mergeUnsettled(card.id)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
     if (card.prOverrideUrl) throw new Error(`This card is linked to ${card.prOverrideUrl}. Topiary only pushes topiary/${card.id}; update that pull request yourself, or clear the link`);
     const slug = boardGithubRepo(repoBoard);
     /** Posts the review record of a pull request this opened, after the hold ends. */
@@ -1041,6 +1041,8 @@ export class Integration {
       // An open PR keeps its title and body; only a new one must pass the repository's title check.
       const existing = await github.findByBranch(slug, branch);
       const hasOpenPr = existing?.state === "OPEN";
+      const merged = this.unsettledMerge(card.id, existing);
+      if (merged) throw new Error(`Pull request #${merged} has merged, so Topiary pushed nothing and opened no other; GitHub sync settles the card`);
       // Only Approve replaces a pull request that closed, which sync may not have recorded yet (a run was going).
       if (pushedBy === "auto-pull-request" && existing && !hasOpenPr) throw new Error(`Pull request #${existing.number} is ${existing.state.toLowerCase()}, so Topiary did not open another on its own`);
       const title = draft ? pullRequestTitle(draft.title) : cardTitle(card);
@@ -1216,6 +1218,8 @@ export class Integration {
     if (!url) {
       // Put the findings in the body so the first reviewer sees them even if comments fail.
       // Null content means the caller found the PR open and checked no title, so a PR that closed since gets none.
+      const merged = this.unsettledMerge(card.id, existing);
+      if (merged) throw new Error(`Pull request #${merged} merged while Topiary was pushing, so no other was opened; GitHub sync settles the card`);
       if (!content) throw new Error(`The pull request for ${branch} closed while Topiary was pushing, so no new one was opened with an unchecked title. ${pushed ? `${branch} is pushed. ` : ""}Try again to open a new pull request`);
       const pending = this.board.knownGapsPending(card.id), body = pullRequestBody(content.body, current, { output });
       url = await github.create(slug, branch, content.title, handoff ? `${githubMarkdown(asRole("reviewer", handoff))}\n\n---\n\n${body}` : body, draft);
@@ -1228,6 +1232,19 @@ export class Integration {
       catch (error) { console.error(`Could not post the reviewer's findings on ${slug}#${existing.number}: ${error instanceof Error ? error.message : String(error)}`); handoffPosted = false; }
     }
     return { number: Number(url.match(/\/pull\/(\d+)/)?.[1]), url, isDraft: opened ? draft : !!existing?.isDraft, handoffPosted, opened };
+  }
+
+  /**
+   * The number of `pr`, found by the card's branch, when it merged without a settlement of that exact PR, else null. Before every push and PR
+   * creation: a squash merge leaves the branch outside origin/main, so only the PR says the work landed, and a new PR
+   * would duplicate it. A Review or Failed card is linked to the merge so GitHub sync settles it Done. Only a card
+   * reopened after sync settled this very PR may open another from the branch.
+   */
+  private unsettledMerge(cardId: string, pr: PullRequest | undefined): number | null {
+    if (pr?.state !== "MERGED" || this.board.settledPullRequest(cardId) === pr.number) return null;
+    const status = this.board.getCard(cardId)?.status;
+    if (status === "review" || status === "failed") this.board.recordPullRequest(cardId, { number: pr.number, url: pr.url, state: "MERGED" });
+    return pr.number;
   }
 
   /**
@@ -1274,7 +1291,19 @@ export class Integration {
       if (isAncestor("integration.publishLocalMerge.is-ancestor", repo, candidate, "refs/remotes/origin/main")) throw new Error("This card's approved work is already on origin/main; there is nothing to publish");
       const branch = `topiary/${card.id}`;
       // An open PR keeps its title; a new one gets the card title, which must pass the repository's title check first.
-      const content = (await github.findByBranch(slug, branch))?.state === "OPEN" ? null : { title: cardTitle(card), body: card.body };
+      const existing = await github.findByBranch(slug, branch);
+      if (existing?.state === "MERGED" && this.board.settledPullRequest(card.id) !== existing.number) {
+        // The work went out as this PR, which then merged, but the card never moved off its local merge (or a person
+        // pushed the branch and merged it): link the card to that merge for GitHub sync to settle, and open nothing.
+        const head = existing.headRefOid ?? "";
+        if (head !== candidate && !(head && hasCommit("integration.publishLocalMerge.has-merged-head", repo, head) && isAncestor("integration.publishLocalMerge.merged-head", repo, candidate, head)))
+          throw new Error(`Pull request #${existing.number} from ${branch} merged without this card's approved commit, so Topiary opened no other from that branch. Open one by hand and link it to the card`);
+        const result = { card: this.board.recordPublishedLocalMerge(card.id, candidate, existing), main: await this.mainRecovery(repo) };
+        this.board.recordPullRequest(card.id, { number: existing.number, url: existing.url, state: "MERGED" });
+        restoreWorktree(repo, this.dataDir, card.id);
+        return { ...result, card: this.board.getCard(card.id)! };
+      }
+      const content = existing?.state === "OPEN" ? null : { title: cardTitle(card), body: card.body };
       if (content) refuseTitle(repo, content.title, "Rename the card so its title passes, then publish again");
       const state = remoteBranchState(repo, branch, candidate, null);
       // Open PRs from the branch may be in a merge queue Topiary put them in; each push below takes them out first.
