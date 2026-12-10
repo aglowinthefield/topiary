@@ -134,7 +134,15 @@ test("merge method UI: a result at one head does not hide the button once the li
   const { page } = ctx;
   try {
     const row = page.locator("[data-pr='7']");
+    // The list the page reloads after the press: by then the result is shown, so the wait below sees it go.
+    let pressed = false;
+    const reloaded = page.waitForResponse(response => {
+      const at = new URL(response.url()).pathname;
+      if (at === "/api/boards/board/pull-requests/7/merge") pressed = true;
+      return pressed && at === "/api/boards/board/pull-requests";
+    });
     await row.getByRole("button", { name: "Queue merge" }).click();
+    await reloaded;
     await page.waitForFunction(() => document.querySelector("[data-pr='7'] button[title*='Comments']") !== null && !document.querySelector("[data-pr='7'] [role=status]"));
     assert.equal(await row.getByText("Queue command posted").count(), 0);
     assert.equal(await row.getByRole("button", { name: "Queue merge" }).isEnabled(), true);
