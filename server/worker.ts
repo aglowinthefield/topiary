@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { execFileSync } from "./blocking.js";
+import { execFile, execFileSync } from "./blocking.js";
 import { command, killTree, processStartTime, spawnTree, worktrunkVersion, type RunScope } from "./platform.js";
 import { constants, closeSync, existsSync, fstatSync, watch, type FSWatcher, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -23,19 +23,20 @@ import { applyCatchUp, CatchUpChanged, CatchUpGitError, operationInProgress, pla
  * What the worktree's uncommitted work looks like now: the changed and untracked paths with a hash of each file's
  * content. It changes whenever a turn edits a file, whichever tool did it, including an edit that keeps the line count
  * and a write to a file that was already untracked. Null when Git cannot answer, so a Git hiccup is not a change.
+ * Read without holding the event loop: it runs at every turn end of every run.
  */
-function worktreeFingerprint(worktree: string): string | null {
-  const gitOut = (site: string, args: string[], input?: string) => execFileSync(site, "git", ["-C", worktree, ...args], { encoding: "utf8", input, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"], maxBuffer: Number.POSITIVE_INFINITY });
+async function worktreeFingerprint(worktree: string): Promise<string | null> {
+  const gitOut = (site: string, args: string[], input?: string) => execFile(site, "git", ["-C", worktree, ...args], { input });
   try {
     const paths = [
-      ...gitOut("worker.worktreeFingerprint.diff", ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"]).split("\0"),
-      ...gitOut("worker.worktreeFingerprint.ls-files", ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0"),
+      ...(await gitOut("worker.worktreeFingerprint.diff", ["diff", "--name-only", "--no-renames", "-z", "HEAD", "--"])).split("\0"),
+      ...(await gitOut("worker.worktreeFingerprint.ls-files", ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0"),
     ].filter(Boolean).sort();
     // Deleted paths and directories (submodules) have no content to hash; their names alone are in the fingerprint.
     // `--stdin-paths` reads one path per line, so a name holding a newline is left to the name list too.
     const files = paths.filter(path => !path.includes("\n") && statSync(join(worktree, path), { throwIfNoEntry: false })?.isFile());
     // Hashed, since it is saved with the run's checkpoint and a file name may hold a secret.
-    return createHash("sha256").update(`${paths.join("\0")}\n${files.length ? gitOut("worker.worktreeFingerprint.hash-object", ["hash-object", "--no-filters", "--stdin-paths"], `${files.join("\n")}\n`) : ""}`).digest("base64");
+    return createHash("sha256").update(`${paths.join("\0")}\n${files.length ? await gitOut("worker.worktreeFingerprint.hash-object", ["hash-object", "--no-filters", "--stdin-paths"], `${files.join("\n")}\n`) : ""}`).digest("base64");
   } catch { return null; }
 }
 
@@ -190,7 +191,7 @@ type ShimInfo = { shimPid: number; shimStart: string | null; piPid: number; piSt
 /** Pi's exit as the shim recorded it in `exit.json`, or `error` when Pi could not start. */
 type ShimExit = { code?: number | null; signal?: NodeJS.Signals | null; error?: string; exitedAt?: number; spoolError?: string };
 /** What decides a run's next transcript lines, saved with each applied offset (`runs.followState`). */
-type FollowState = { snapshot: string; fingerprint: string | null; stuck: StuckState; wrapUpNoticed: boolean };
+type FollowState = { snapshot: string; fingerprint?: string | null; stuck: StuckState; wrapUpNoticed: boolean };
 
 /** Metadata is a bounded regular file, never a pipe or a link to another file. */
 function readRecord(path: string, max: number): string | null {
@@ -833,7 +834,17 @@ export class Worker {
     const saved = run.followState ? JSON.parse(run.followState) as FollowState : null;
     // What the transcript's next lines depend on: the last worktree listing (hashed), stuck detection and the worktree
     // at the last turn end, and whether the wrap-up notice is in. Saved with each applied offset.
-    let lastSnapshot = saved?.snapshot ?? "", lastFingerprint = saved ? saved.fingerprint : worktreeFingerprint(worktree);
+    // `lastFingerprint` is undefined until the worktree has first been read.
+    let lastSnapshot = saved?.snapshot ?? "", lastFingerprint = saved?.fingerprint;
+    // Git reads the fingerprint off the event loop, in `fingerprinting`, and no event is applied while it runs. A turn
+    // end's line is applied only once the fingerprint taken for it (`turnFingerprint`) is in, so effects keep log order
+    // and the offset saved meanwhile is still before that line.
+    let fingerprinting: Promise<void> | undefined, turnFingerprint: string | null | undefined;
+    const readFingerprint = (then: (fingerprint: string | null) => void) => {
+      fingerprinting = worktreeFingerprint(worktree).then(fingerprint => { fingerprinting = undefined; then(fingerprint); });
+    };
+    // Before Pi's first turn can end, so that turn is compared with the worktree as it started.
+    if (lastFingerprint === undefined) readFingerprint(fingerprint => { lastFingerprint = fingerprint; });
     let wrapUpNoticed = saved?.wrapUpNoticed ?? false, flaggedStuck = !!run.stuck;
     const stuck = new StuckDetector(saved?.stuck);
     const checkpoint = () => JSON.stringify({ snapshot: lastSnapshot, fingerprint: lastFingerprint, stuck: stuck.state, wrapUpNoticed } satisfies FollowState);
@@ -872,7 +883,8 @@ export class Worker {
         case "live": this.live.set(run.id, effect.activity); break;
         case "toolStarted": flagStuck(stuck.toolCall(effect.name, effect.args)); break;
         case "turnEnded": {
-          const fingerprint = worktreeFingerprint(worktree);
+          const fingerprint = turnFingerprint ?? null;
+          turnFingerprint = undefined;
           const changed = effect.edited || (fingerprint !== null && fingerprint !== lastFingerprint);
           if (fingerprint !== null) lastFingerprint = fingerprint;
           if (changed && flaggedStuck) {
@@ -921,8 +933,11 @@ export class Worker {
     // after it wait in `held` until their newline arrives.
     const log = openSync(join(dir, "events.jsonl"), "r");
     let consumed = 0, held: Buffer[] = [], heldBytes = 0;
-    /** Hands on the whole lines in the next batch of the log, up to `limit`. True when there is more to read. */
-    const readBatch = (limit: number, onLine: (line: string) => void): boolean => {
+    /**
+     * Hands on the whole lines in the next batch of the log, up to `limit`. True when there is more to read. A line
+     * `onLine` turns down (false) is not consumed: it and what follows are read again next time.
+     */
+    const readBatch = (limit: number, onLine: (line: string) => boolean): boolean => {
       const end = Math.min(limit, fstatSync(log).size), start = consumed + heldBytes;
       if (end <= start) return false;
       const chunk = Buffer.allocUnsafe(Math.min(READ_BATCH, end - start));
@@ -930,11 +945,15 @@ export class Worker {
       held.push(read); heldBytes += read.length;
       if (read.indexOf(10) >= 0) {
         const data = held.length === 1 ? read : Buffer.concat(held, heldBytes);
-        let from = 0, i: number;
-        while ((i = data.indexOf(10, from)) >= 0) { onLine(data.toString("utf8", from, i)); from = i + 1; }
+        let from = 0, i: number, stopped = false;
+        while ((i = data.indexOf(10, from)) >= 0) {
+          if (!onLine(data.toString("utf8", from, i))) { stopped = true; break; }
+          from = i + 1;
+        }
         consumed += from;
-        held = from < data.length ? [data.subarray(from)] : [];
-        heldBytes = data.length - from;
+        held = !stopped && from < data.length ? [data.subarray(from)] : [];
+        heldBytes = held.length ? data.length - from : 0;
+        if (stopped) return false;
       }
       return read.length > 0 && start + read.length < end;
     };
@@ -952,16 +971,26 @@ export class Worker {
         // last server's secrets called for (`heldOutput`), and this server may know fewer.
         if (effect.type === "append" && heldLength) replayedText = (replayedText + effect.text).slice(-heldLength);
       }
+      return true;
     };
     const applyLine = (line: string) => {
       const result = reducePiLine(stream, line, { now: Date.now(), worktree, redact });
+      // A turn end waits for the worktree's fingerprint; the line is reduced again once it is in.
+      if (turnFingerprint === undefined && result.effects.some(effect => effect.type === "turnEnded")) {
+        readFingerprint(fingerprint => { turnFingerprint = fingerprint; });
+        return false;
+      }
       stream = result.state;
       try { for (const effect of result.effects) applyEffect(effect); }
       catch { stream = { ...stream, protocolError: INVALID_STREAM }; }
+      return true;
     };
     let touchedAt = 0;
-    /** Reads one batch: replay, or apply and record how far it got in the same transaction, so a restart repeats nothing. */
-    const step = (): boolean => {
+    /**
+     * Reads one batch: replay, or apply and record how far it got in the same transaction, so a restart repeats nothing.
+     * True when there is more to read, or the fingerprint read to wait for before reading on.
+     */
+    const step = (): boolean | Promise<void> => {
       if (replaying) {
         if (readBatch(run.eventsOffset, replayLine)) return true;
         replaying = false;
@@ -970,12 +999,13 @@ export class Worker {
         return true;
       }
       if (fstatSync(log).size <= consumed + heldBytes) return false;
+      if (fingerprinting) return fingerprinting;
       // Any output counts as activity; a write every 10s is enough for the board to tell working from quiet.
       if (Date.now() - touchedAt >= 10_000) { touchedAt = Date.now(); this.board.touch(run.id); }
       return this.board.transaction(() => {
         const more = readBatch(Infinity, applyLine);
         this.board.recordEventsOffset(run.id, consumed, checkpoint());
-        return more;
+        return fingerprinting ?? more;
       });
     };
 
@@ -1042,7 +1072,10 @@ export class Worker {
         // exit.json is written after Pi's last event, so once it exists, reading to the end gets everything.
         const exit = readExit();
         if (this.idleWaiters.length) this.settleIdle();
-        if (step()) { setImmediate(tick); return; }
+        const next = step();
+        if (next === true) { setImmediate(tick); return; }
+        // Still reading: the log is read on once Git has answered, and `check` starts no second reader meanwhile.
+        if (next) { void next.then(() => setImmediate(tick)); return; }
         reading = false;
         if (exit) return close(exit);
         if (!livenessDue) return;
