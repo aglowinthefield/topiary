@@ -1102,6 +1102,7 @@ test("a card the reviewer hands to a person, or sends back too often, becomes a 
       if (verdict === requestChanges) {
         // Out of reruns: two earlier send-backs on this card.
         for (const id of ["old-1", "old-2"]) item.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2020-01-01T00:00:00.000Z','[{}]')").run(current.card.id, id);
+        item.board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
       }
       await new AutoReview(item.board, new Integration(item.board, item.data), join(item.dir, "fake-pi"), () => { throw new Error("must not rerun"); }).tick();
       assert.deepEqual(item.board.listAutoPullRequestCandidates().map(entry => entry.card.id), [current.card.id]);
@@ -1168,6 +1169,7 @@ test("a long handoff keeps every requested change", async () => {
     await new Promise(resolve => setTimeout(resolve, 5));
     const current = item.reviewedCard();
     for (const id of ["old-1", "old-2"]) item.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2020-01-01T00:00:00.000Z','[{}]')").run(current.card.id, id);
+    item.board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
     await new AutoReview(item.board, new Integration(item.board, item.data), join(item.dir, "fake-pi"), () => { throw new Error("must not rerun"); }).tick();
     const handoff = item.board.autoReviewHandoff(current.run.id) ?? "";
     assert.ok(handoff.length > 19000);
@@ -1272,6 +1274,7 @@ async function outOfSendBacks(fakePi = (calls: string) => `#!/bin/sh\necho revie
   const current = item.reviewedCard(), cardId = current.card.id;
   writeFileSync(join(current.worktree, "README.md"), lines((line, n) => n === 18 ? "line 18 from the card" : line));
   for (const id of ["old-1", "old-2"]) item.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2020-01-01T00:00:00.000Z','[{}]')").run(cardId, id);
+  item.board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
   const integration = new Integration(item.board, item.data), pushed: string[] = [];
   const auto = new AutoReview(item.board, integration, piBin, () => { throw new Error("must not rerun"); }, async card => { pushed.push(card.id); return card; });
   return {

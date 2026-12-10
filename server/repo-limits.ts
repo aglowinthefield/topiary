@@ -1,12 +1,12 @@
 import { availableParallelism } from "node:os";
-import { maxReviewerSendBacks } from "../shared/card-state.js";
 import { runTimeoutMinutes } from "../shared/run-limits.js";
 
 /**
  * Every limit on what a board may start, decided here. Call sites ask; they do not compare numbers themselves.
  *
  * - Loop guards stop automatic repair loops (send-backs, CI fixes, retries). They always apply: without them a
- *   failure can repeat forever.
+ *   failure can repeat forever. The reviewer send-back limit is one too, but each board sets it
+ *   (`reviewerSendBackLimit` in shared/card-state.ts).
  * - Capacity is how many runs and agent reviews a board runs at once. It always applies.
  * - The run time limit stops one run after the board's set minutes. It always applies.
  * - Spend limits (daily automatic starts, daily cost budget, per-run cost limit, the largest diff the agent reviewer takes) apply only
@@ -16,8 +16,6 @@ import { runTimeoutMinutes } from "../shared/run-limits.js";
 
 /** Loop guards. Each stops one kind of automatic repeat; a person takes over after it. */
 export const loopGuards = {
-  /** Times the agent reviewer sends a card back to its implementer. The UI shows it, so it lives in shared/. */
-  reviewerSendBacks: maxReviewerSendBacks,
   /** Refused commit or pre-push hooks sent back to the agent in a row. */
   hookSendBacks: 2,
   /** Runs Topiary starts to fix a card's failing CI. */

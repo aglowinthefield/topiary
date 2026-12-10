@@ -12,6 +12,7 @@ import { runTimeoutMinutes } from "../shared/run-limits.js";
 import { sharedCaches } from "../shared/shared-caches.js";
 import { repoColors, repoIcons } from "../src/repo-appearance.js";
 import { maxStaleReviewDays } from "../src/stale-review.js";
+import { reviewerSendBackLimit } from "../shared/card-state.js";
 import { themeNames } from "../src/themes.js";
 import { cardPriority, cardSource, closeReasons } from "./board.js";
 import { isWebhookUrl, webhookUrlRule } from "./webhook.js";
@@ -145,6 +146,7 @@ const mergeMethodRule = rule(`Update mergeMethod as one of ${mergeMethods.join("
 const appearanceRule = { error: (issue: z.core.$ZodRawIssue) => typeof issue.input === "string" ? "Invalid repository icon or color" : "Specify icon and color together" };
 const cacheNames = Object.keys(sharedCaches) as [keyof typeof sharedCaches, ...(keyof typeof sharedCaches)[]];
 const staleRule = rule(`Stale review days must be a whole number from 0 (off) to ${maxStaleReviewDays}`);
+const sendBackRule = rule(`Reviewer send-back limit must be a whole number from ${reviewerSendBackLimit.min} to ${reviewerSendBackLimit.max}`);
 const concurrencyRule = rule("Auto-pickup concurrency must be between 1 and 4"), dailyLimitRule = rule("Auto-pickup daily start limit must be 0 (no limit) or between 1 and 99");
 const timeoutRule = rule(`Run time limit must be a whole number of minutes from ${runTimeoutMinutes.min} to ${runTimeoutMinutes.max}`), costLimitRule = rule("Per-run cost limit must be off or between $0.01 and $10,000");
 const budgetRule = rule("Auto-pickup daily cost budget must be off or between $0.01 and $10,000"), reviewConcurrencyRule = rule("Agent review concurrency must be between 1 and 4");
@@ -174,6 +176,7 @@ const settingGroups = [
   { name: "mergeMethod", keys: ["mergeMethod"], mixed: mergeMethodRule.error },
   { name: "diffLimits", keys: ["autoReviewMaxFiles", "autoReviewMaxPatchChars"], mixed: diffLimitRule.error },
   { name: "staleReviewDays", keys: ["staleReviewDays"], mixed: "Update staleReviewDays separately from other board settings" },
+  { name: "reviewerSendBackLimit", keys: ["reviewerSendBackLimit"], mixed: "Update reviewerSendBackLimit separately from other board settings" },
   { name: "limits", keys: ["limitsEnabled"], mixed: alone("limitsEnabled", "a boolean").error },
   { name: "autoReviewConcurrency", keys: ["autoReviewConcurrency"], mixed: alone("autoReviewConcurrency", "an integer from 1 to 4").error },
   { name: "autoReview", keys: ["autoReviewEnabled", "verificationCommand"], mixed: alone("autoReviewEnabled", "a boolean").error },
@@ -230,6 +233,7 @@ const boardSettingFields = z.looseObject({
   autoReviewMaxFiles: diffLimit("Auto-review file limit", 100_000).optional(),
   autoReviewMaxPatchChars: diffLimit("Auto-review patch size limit", 1_000_000_000).optional(),
   staleReviewDays: z.int(staleRule).min(0, staleRule).max(maxStaleReviewDays, staleRule).optional(),
+  reviewerSendBackLimit: z.int(sendBackRule).min(reviewerSendBackLimit.min, sendBackRule).max(reviewerSendBackLimit.max, sendBackRule).optional(),
   limitsEnabled: z.boolean(alone("limitsEnabled", "a boolean")).optional(),
   autoReviewConcurrency: z.int(alone("autoReviewConcurrency", "an integer from 1 to 4")).min(1, reviewConcurrencyRule).max(4, reviewConcurrencyRule).optional(),
   autoReviewEnabled: z.boolean(alone("autoReviewEnabled", "a boolean")).optional(),

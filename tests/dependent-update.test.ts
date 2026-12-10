@@ -284,6 +284,7 @@ test("a dependent out of reviewer send-backs keeps its hand-off when brought up 
     f.child.finish();
     // The reviewer already sent this card back twice.
     for (const id of ["old-1", "old-2"]) f.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2020-01-01T00:00:00.000Z','[{}]')").run(f.child.card.id, id);
+    f.board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
     const auto = new AutoReview(f.board, f.integration, piBin);
     await auto.tick();
     const handoff = f.board.autoReviewHandoff(f.child.run.id);
@@ -327,6 +328,7 @@ test("on a pull-request board, a dependent out of send-backs brought up to date 
     writeFileSync(join(f.child.worktree, "notes.txt"), "notes\nfrom child\n");
     f.child.finish();
     for (const id of ["old-1", "old-2"]) f.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2020-01-01T00:00:00.000Z','[{}]')").run(f.child.card.id, id);
+    f.board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
     const auto = new AutoReview(f.board, f.integration, piBin);
     await auto.tick();
     const handoff = f.board.autoReviewHandoff(f.child.run.id);

@@ -1449,6 +1449,9 @@
                       "staleReviewDays": {
                         "type": "number"
                       },
+                      "reviewerSendBackLimit": {
+                        "type": "number"
+                      },
                       "cardCounts": {
                         "type": "object",
                         "propertyNames": {
@@ -1517,6 +1520,7 @@
                       "autoPullRequestEnabledAt",
                       "sharedCaches",
                       "staleReviewDays",
+                      "reviewerSendBackLimit",
                       "cardCounts",
                       "newCards",
                       "chatUnread"
@@ -2896,6 +2900,21 @@
                     ],
                     "additionalProperties": false,
                     "title": "staleReviewDays"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "reviewerSendBackLimit": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 99
+                      }
+                    },
+                    "required": [
+                      "reviewerSendBackLimit"
+                    ],
+                    "additionalProperties": false,
+                    "title": "reviewerSendBackLimit"
                   },
                   {
                     "type": "object",
@@ -8547,6 +8566,9 @@
           },
           "staleReviewDays": {
             "type": "number"
+          },
+          "reviewerSendBackLimit": {
+            "type": "number"
           }
         },
         "required": [
@@ -8589,7 +8611,8 @@
           "autoPullRequestEnabled",
           "autoPullRequestEnabledAt",
           "sharedCaches",
-          "staleReviewDays"
+          "staleReviewDays",
+          "reviewerSendBackLimit"
         ],
         "additionalProperties": false
       },
@@ -8717,6 +8740,9 @@
               "number",
               "null"
             ]
+          },
+          "reviewerSendBackLimit": {
+            "type": "number"
           },
           "autoRetries": {
             "type": "number"
@@ -9027,6 +9053,7 @@
           "lastActivityAt",
           "reviewSince",
           "reviewerSendBacks",
+          "reviewerSendBackLimit",
           "autoRetries",
           "autoRetryAt",
           "reviewWait",

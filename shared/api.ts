@@ -154,6 +154,8 @@ export const repoBoard = z
     sharedCaches: z.array(z.enum(cacheNames)),
     /** Days a card may sit in Review before the board marks it stale and the push digest lists it; 0 is off. */
     staleReviewDays: z.number(),
+    /** Times the agent reviewer may send a card back to its implementer; its next request for changes goes to a person. */
+    reviewerSendBackLimit: z.number(),
   })
   .meta({ id: "Board" });
 export type RepoBoard = z.infer<typeof repoBoard>;

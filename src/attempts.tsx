@@ -5,7 +5,6 @@ import { Badge } from "./components/ui/badge.js";
 import { Button } from "./components/ui/button.js";
 import {
   atSendBackLimit,
-  maxReviewerSendBacks,
   sendBackText,
   type AutoReviewJob,
   type Card,
@@ -52,7 +51,7 @@ export function SendBackBadge({
   jobs,
   short = false,
 }: {
-  card: Pick<Card, "status" | "reviewerSendBacks">;
+  card: Pick<Card, "status" | "reviewerSendBacks" | "reviewerSendBackLimit">;
   jobs?: AutoReviewJob[];
   /** The count alone in plain small print, for a board tile; what happens next stays in the hover. */
   short?: boolean;
@@ -72,7 +71,7 @@ export function SendBackBadge({
     ? ""
     : atLimit
       ? " The agent still reviews the next attempt and can approve it, but if it asks for changes again, the card comes to you."
-      : ` After ${maxReviewerSendBacks} send-backs, the reviewer's next request for changes comes to you.`;
+      : ` After ${card.reviewerSendBackLimit} send-backs, the reviewer's next request for changes comes to you.`;
   const props = {
     "data-testid": "send-back-count",
     title: `The agent reviewer sent this card back to its implementer.${limit}\n${reasons.length ? reasons.join("\n") : "Open the card for the reviewer's reasons."}`,
@@ -81,7 +80,7 @@ export function SendBackBadge({
   if (short)
     return (
       <span {...props}>
-        Sent back {card.reviewerSendBacks}/{maxReviewerSendBacks}
+        Sent back {card.reviewerSendBacks}/{card.reviewerSendBackLimit}
       </span>
     );
   return (

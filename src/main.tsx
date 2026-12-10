@@ -102,6 +102,7 @@ import {
   validateRunCostLimit,
   validateRunTimeoutMinutes,
 } from "../shared/run-limits.js";
+import { reviewerSendBackLimit } from "../shared/card-state.js";
 import {
   repoColors,
   repoColorVar,
@@ -4193,6 +4194,52 @@ export function App() {
                 <span className="text-muted-foreground">
                   Always applies. Ten minutes before, the agent is asked for its
                   report.
+                </span>
+              </label>
+              <label className="mt-3 flex items-center gap-2 text-xs">
+                Reviewer send-backs
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  min={reviewerSendBackLimit.min}
+                  max={reviewerSendBackLimit.max}
+                  step={1}
+                  aria-label="Reviewer send-backs"
+                  key={`reviewerSendBackLimit-${pickupBoard.id}-${pickupBoard.reviewerSendBackLimit}`}
+                  defaultValue={pickupBoard.reviewerSendBackLimit}
+                  disabled={busy}
+                  onBlur={(event) => {
+                    const saved = pickupBoard.reviewerSendBackLimit;
+                    const value = Number(event.target.value);
+                    if (
+                      event.target.value.trim() === "" ||
+                      !Number.isSafeInteger(value) ||
+                      value < reviewerSendBackLimit.min ||
+                      value > reviewerSendBackLimit.max ||
+                      value === saved
+                    ) {
+                      event.target.value = String(saved);
+                      return;
+                    }
+                    const input = event.target;
+                    void action(async () => {
+                      updateBoard(
+                        await api<Board>(`/boards/${pickupBoard.id}/settings`, {
+                          method: "PATCH",
+                          body: JSON.stringify({
+                            reviewerSendBackLimit: value,
+                          }),
+                        }),
+                      );
+                    }).then((stored) => {
+                      if (!stored) input.value = String(saved);
+                    });
+                  }}
+                  className="w-20 rounded-md border border-border bg-background px-2 py-1 tabular-nums"
+                />
+                <span className="text-muted-foreground">
+                  Always applies. After this many, the agent reviewer's next
+                  request for changes comes to you.
                 </span>
               </label>
               {pickupBoard.limitsEnabled && (

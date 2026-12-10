@@ -163,6 +163,8 @@ export const card = z
     reviewSince: z.string().nullable(),
     /** Times the agent reviewer sent this card back to its implementer; null when its board has auto-review off. */
     reviewerSendBacks: z.number().nullable(),
+    /** Send-backs its board allows before the reviewer's next request for changes goes to a person. */
+    reviewerSendBackLimit: z.number(),
     /** Automatic retries spent after temporary provider failures since the card's last successful run. */
     autoRetries: z.number(),
     /** When auto-pickup may retry this Ready card after a temporary provider failure; null when no retry is waiting. */

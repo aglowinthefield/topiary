@@ -485,6 +485,7 @@ const routes = routeTable([
       }
       case "diffLimits": send(res, 200, board.setAutoReviewDiffLimits(repoBoard.id, { maxFiles: input.autoReviewMaxFiles, maxPatchChars: input.autoReviewMaxPatchChars })); return;
       case "staleReviewDays": send(res, 200, board.setStaleReviewDays(repoBoard.id, input.staleReviewDays)); return;
+      case "reviewerSendBackLimit": send(res, 200, board.setReviewerSendBackLimit(repoBoard.id, input.reviewerSendBackLimit!)); return;
       case "limits": send(res, 200, board.setLimitsEnabled(repoBoard.id, input.limitsEnabled!)); return;
       case "autoReviewConcurrency": send(res, 200, board.setAutoReviewConcurrency(repoBoard.id, input.autoReviewConcurrency!)); return;
       // Older clients still send the removed verificationCommand alongside; it is ignored.

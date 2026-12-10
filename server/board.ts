@@ -10,6 +10,7 @@ import { defaultChatModel, parseAgentModels, parseBoardAgentModels, resolveAgent
 import { githubRepo, parsePullRequestUrl } from "./github-url.js";
 import { atMachineCapacity, atRunCapacity, autoStartRefusal, freeAgentSlots, freeReviewSlots, machineAgentLimit, maxMachineAgents, budgetReached, dailyStartsReached, loopGuards, nextStartAt, runLimits } from "./repo-limits.js";
 import { validateRunCostLimit, validateRunTimeoutMinutes } from "../shared/run-limits.js";
+import { reviewerSendBackLimit } from "../shared/card-state.js";
 import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
 import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
@@ -31,7 +32,7 @@ export type { Attachment, AutoReviewJob, Chat, ChatMessage, ChatPart, Discussion
 export { reviewActionLabels } from "../shared/card-state.js";
 /** `local` merges into local main on Approve; `github-pr` opens a PR and waits for it to merge on GitHub. */
 export type IntegrationMode = "local" | "github-pr";
-type BoardRow = { id: string; repo: string; icon: RepoIcon; color: RepoColor; remoteUrl: string; autoReviewEnabled: number; autoReviewEnabledAt: string | null; limitsEnabled: number; autoReviewConcurrency: number; autoReviewMaxFiles: number; autoReviewMaxPatchChars: number; autoPickupEnabled: number; pickupConcurrency: number; pickupDailyLimit: number; autoPickupResetRunRowid: number; autoPickupEnabledAt: string | null; autoPickupError: string; agentModels: string; pickupCostBudget: number | null; runCostLimit: number | null; runTimeoutMinutes: number; integration: IntegrationMode; integrationError: string; integrationWarning: string; integrationSyncedAt: string | null; integrationChosen: number; githubMainProtected: number | null; integrationNote: string; pushMainAfterMerge: number; autoPullRequestEnabled: number; autoPullRequestEnabledAt: string | null; autoMergeEnabled: number; autoMergePausedSha: string; mergeMethod: MergeMethod | null; mergeMethodChosen: number; sharedCaches: string; staleReviewDays: number };
+type BoardRow = { id: string; repo: string; icon: RepoIcon; color: RepoColor; remoteUrl: string; autoReviewEnabled: number; autoReviewEnabledAt: string | null; limitsEnabled: number; autoReviewConcurrency: number; autoReviewMaxFiles: number; autoReviewMaxPatchChars: number; autoPickupEnabled: number; pickupConcurrency: number; pickupDailyLimit: number; autoPickupResetRunRowid: number; autoPickupEnabledAt: string | null; autoPickupError: string; agentModels: string; pickupCostBudget: number | null; runCostLimit: number | null; runTimeoutMinutes: number; integration: IntegrationMode; integrationError: string; integrationWarning: string; integrationSyncedAt: string | null; integrationChosen: number; githubMainProtected: number | null; integrationNote: string; pushMainAfterMerge: number; autoPullRequestEnabled: number; autoPullRequestEnabledAt: string | null; autoMergeEnabled: number; autoMergePausedSha: string; mergeMethod: MergeMethod | null; mergeMethodChosen: number; sharedCaches: string; staleReviewDays: number; reviewerSendBackLimit: number };
 const toRepoBoard = (row: BoardRow, starts: string[], cost24h: number): RepoBoard => ({
   id: row.id, repo: row.repo, icon: row.icon, color: row.color, remoteUrl: row.remoteUrl,
   autoReviewEnabledAt: row.autoReviewEnabledAt, autoReviewConcurrency: row.autoReviewConcurrency, autoReviewMaxFiles: row.autoReviewMaxFiles, autoReviewMaxPatchChars: row.autoReviewMaxPatchChars, pickupConcurrency: row.pickupConcurrency,
@@ -46,7 +47,7 @@ const toRepoBoard = (row: BoardRow, starts: string[], cost24h: number): RepoBoar
   pickupCostBudget: row.pickupCostBudget, runCostLimit: row.runCostLimit, runTimeoutMinutes: row.runTimeoutMinutes, cost24h, integration: row.integration, integrationError: row.integrationError, integrationWarning: row.integrationWarning, integrationSyncedAt: row.integrationSyncedAt,
   integrationChosen: row.integrationChosen !== 0, githubMainProtected: row.githubMainProtected === null ? null : row.githubMainProtected !== 0, integrationNote: row.integrationNote,
   autoPickupBudgetReached: budgetReached(limitSettings(row), cost24h),
-  limitsEnabled: row.limitsEnabled !== 0, staleReviewDays: row.staleReviewDays,
+  limitsEnabled: row.limitsEnabled !== 0, staleReviewDays: row.staleReviewDays, reviewerSendBackLimit: row.reviewerSendBackLimit,
 });
 const limitSettings = (row: BoardRow) => ({ ...row, limitsEnabled: row.limitsEnabled !== 0 });
 // Token and cost columns are NULL for attempts recorded before Topiary tracked usage; new attempts start at 0.
@@ -189,7 +190,7 @@ function conflictHotspotBody(files: Omit<ConflictHotspot, "lastAt">[], diff: (ca
     "Change no files on this card. End your report with a `topiary-plan` block holding one subtask per fix, or an empty array when every file is ordinary churn. Closing this card, however it closes, dismisses its files until they conflict again.",
   ].join("\n");
 }
-const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoReviewEnabledAt, limitsEnabled, autoReviewConcurrency, autoReviewMaxFiles, autoReviewMaxPatchChars, autoPickupEnabled, pickupConcurrency, pickupDailyLimit, autoPickupResetRunRowid, autoPickupEnabledAt, autoPickupError, agentModels, pickupCostBudget, runCostLimit, runTimeoutMinutes, integration, integrationError, integrationWarning, integrationSyncedAt, integrationChosen, githubMainProtected, integrationNote, pushMainAfterMerge, autoPullRequestEnabled, autoPullRequestEnabledAt, autoMergeEnabled, autoMergePausedSha, mergeMethod, mergeMethodChosen, sharedCaches, staleReviewDays";
+const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoReviewEnabledAt, limitsEnabled, autoReviewConcurrency, autoReviewMaxFiles, autoReviewMaxPatchChars, autoPickupEnabled, pickupConcurrency, pickupDailyLimit, autoPickupResetRunRowid, autoPickupEnabledAt, autoPickupError, agentModels, pickupCostBudget, runCostLimit, runTimeoutMinutes, integration, integrationError, integrationWarning, integrationSyncedAt, integrationChosen, githubMainProtected, integrationNote, pushMainAfterMerge, autoPullRequestEnabled, autoPullRequestEnabledAt, autoMergeEnabled, autoMergePausedSha, mergeMethod, mergeMethodChosen, sharedCaches, staleReviewDays, reviewerSendBackLimit";
 /** Where a card was created: the board's own UI, or anywhere else (CLI, chat, agents, GitHub, plans). */
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
@@ -237,12 +238,15 @@ export type CloseReason = typeof closeReasons[number];
 const cardSpend = `(SELECT ${usageColumns.join(", ")} FROM runs spent WHERE spent.cardId=cards.id UNION ALL SELECT ${usageColumns.join(", ")} FROM auto_review_jobs spent WHERE spent.cardId=cards.id)`;
 // A send-back is an agent review that left changes for the implementer. The auto-review loop guard and the card's count share it.
 const reviewerSendBackCount = "(SELECT COUNT(*) FROM auto_review_jobs sent WHERE sent.cardId=cards.id AND sent.changes<>'')";
+// The card's board's send-back limit; a card whose repository has no board gets the default.
+const reviewerSendBackLimitOf = `COALESCE((SELECT b.reviewerSendBackLimit FROM boards b WHERE b.repo=cards.repo), ${reviewerSendBackLimit.default})`;
 const cardQuery = `SELECT cards.*, COALESCE(SUM(runs.turns), 0) AS turns, COALESCE(MAX(runs.turnsIncomplete), 0) AS turnsIncomplete,
   COUNT(runs.id) AS attempts,
   (SELECT SUM(rework.cost) FROM runs rework WHERE rework.cardId=cards.id AND rework.attempt>1) AS reworkCost,
   (SELECT COUNT(*) FROM attachments a WHERE a.cardId=cards.id) AS attachmentCount,
   (SELECT COUNT(DISTINCT rc.runId) FROM review_comments rc WHERE rc.cardId=cards.id AND rc.state='requested') AS reviewRounds,
   CASE WHEN EXISTS (SELECT 1 FROM boards b WHERE b.repo=cards.repo AND b.autoReviewEnabled=1) THEN ${reviewerSendBackCount} END AS reviewerSendBacks,
+  ${reviewerSendBackLimitOf} AS reviewerSendBackLimit,
   COALESCE((SELECT latest.agent FROM runs latest WHERE latest.cardId=cards.id ORDER BY latest.attempt DESC LIMIT 1), '') AS runAgent,
   COALESCE((SELECT job.agent FROM auto_review_jobs job WHERE job.cardId=cards.id AND job.reusedFrom='' ORDER BY job.startedAt DESC LIMIT 1), '') AS reviewAgent,
   (SELECT latest.lastActivityAt FROM runs latest WHERE latest.cardId=cards.id ORDER BY latest.attempt DESC LIMIT 1) AS lastActivityAt,
@@ -1024,6 +1028,12 @@ export class Board {
     this.db.prepare("UPDATE boards SET staleReviewDays=? WHERE id=?").run(validateStaleReviewDays(days), id);
     return this.getBoard(id)!;
   }
+  /** Times the agent reviewer may send a card back to its implementer before a request for changes goes to a person. */
+  setReviewerSendBackLimit(id: string, limit: number): RepoBoard {
+    if (!this.getBoard(id)) throw new Error("Board not found");
+    this.db.prepare("UPDATE boards SET reviewerSendBackLimit=? WHERE id=?").run(limit, id);
+    return this.getBoard(id)!;
+  }
   /** Turns the board's spend limits on or off; the stored values are kept either way. */
   setLimitsEnabled(id: string, enabled: boolean): RepoBoard {
     if (!this.getBoard(id)) throw new Error("Board not found");
@@ -1466,6 +1476,10 @@ export class Board {
   /** How many times the agent reviewer has sent this card back to its implementer. */
   reviewerSendBacks(cardId: string): number {
     return (this.db.prepare(`SELECT ${reviewerSendBackCount} AS n FROM cards WHERE id=?`).get(cardId) as { n: number } | undefined)?.n ?? 0;
+  }
+  /** Whether the agent reviewer has used every send-back its board allows this card, so a request for changes goes to a person. */
+  outOfReviewerSendBacks(cardId: string): boolean {
+    return (this.db.prepare(`SELECT ${reviewerSendBackCount} >= ${reviewerSendBackLimitOf} AS out FROM cards WHERE id=?`).get(cardId) as { out: number } | undefined)?.out === 1;
   }
   /** Records an agent review that reached a verdict as one of its card's review rounds, redacted field by field. */
   /** On a card with an open pull request, the round may settle findings its threads hold, so the sync looks again. */

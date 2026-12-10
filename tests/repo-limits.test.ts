@@ -81,7 +81,6 @@ test("a board stores its run limits: 60 minutes and no cost limit to start, bad 
 });
 
 test("loop guards are fixed numbers, not board settings", () => {
-  assert.equal(loopGuards.reviewerSendBacks, 2);
   assert.equal(loopGuards.ciFixRuns, 3);
   assert.deepEqual([...loopGuards.autoRetryDelaysMinutes], [1, 5, 15]);
 });
