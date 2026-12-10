@@ -12,7 +12,7 @@ import { atMachineCapacity, atRunCapacity, autoStartRefusal, freeAgentSlots, fre
 import { validateRunCostLimit, validateRunTimeoutMinutes } from "../shared/run-limits.js";
 import { reviewerSendBackLimit } from "../shared/card-state.js";
 import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
-import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
+import type { ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
 import { bySeverity, findingsMarkdown, readCriteria, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, Lifecycle, logAfterCommit, reviewable, transaction, type ReviewFacts } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, Lifecycle, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -186,8 +186,6 @@ const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoRe
 /** Where a card was created: the board's own UI, or anywhere else (CLI, chat, agents, GitHub, plans). */
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
-/** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry. */
-const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
 /** How the card event `keepAutoReview` writes begins: a kept hand-off, which Statistics counts from it. */
 const keptHandoffNote = "Kept the agent reviewer's hand-off";
 /**
@@ -219,8 +217,6 @@ function countUpTo(items: Iterable<unknown>, most: number): number {
   if (most > 0) for (const _ of items) if (++count >= most) break;
   return count;
 }
-/** Minutes an automatic run that failed on a `transient` or `rate-limit` provider error waits before pickup retries its card. */
-const autoRetryDelaysMinutes = loopGuards.autoRetryDelaysMinutes;
 /** A status change (fromStatus/toStatus set) or a note (both null), with why it happened. */
 export type CardEvent = { at: string; fromStatus: CardStatus | null; toStatus: CardStatus | null; reason: string; closeReason: CloseReason | "" | null; closeNote: string };
 /** Why work was closed without merging. The operator may skip it, which stores '' instead. */
@@ -265,8 +261,7 @@ function chatTitle(message: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
-/** A run could not start because the repository already has as many runs as its auto-pickup concurrency allows. */
-export class RunLimitError extends Error {}
+export { RunLimitError };
 /** A run could not start because the server is draining for a restart; the next server can start it. */
 export class DrainingError extends Error {}
 /** Why a card refuses runs, comments and review changes while Approve holds it or has recorded its approval. */
@@ -299,8 +294,8 @@ export class Board {
     this.db = new DatabaseSync(path);
     this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({
       hold: this.holds.has(cardId) ? "approve" : this.cleaningUp.has(cardId) ? "cleanup" : null,
-      approvingPullRequest: this.approvingPullRequests.has(cardId),
-    }));
+      approvingPullRequest: this.approvingPullRequests.has(cardId), merging: this.merging.has(cardId),
+    }), this);
     this.db.exec("PRAGMA journal_mode = WAL");
     migrate(this.db);
     // Preserve old cards and runs. A stored repository path is never reinterpreted against today's cwd.
@@ -312,7 +307,7 @@ export class Board {
   }
   /** The database handle, for stores that keep their own tables beside the board's. */
   get sqlite(): DatabaseSync { return this.db; }
-  /** Ends every running run a restart cut off (see `cutOff`) except `keep`, the runs the worker reattaches to or is still ending. */
+  /** Ends every running run a restart cut off (lifecycle rows L15 to L17) except `keep`, the runs the worker reattaches to or is still ending. */
   recoverInterruptedRuns(keep: readonly string[] = []): void {
     // Only the server calls this under the exclusive data-directory lock.
     this.transaction(() => {
@@ -322,40 +317,15 @@ export class Board {
         WHERE cards.status='failed' AND runs.status='failed'`).all() as { id: string; conflictRepairRunId: string }[];
       for (const card of stranded) this.settleConflictRepair(card.id, card.conflictRepairRunId, true);
       const runs = this.db.prepare("SELECT * FROM runs WHERE status='running' AND id NOT IN (SELECT value FROM json_each(?))").all(JSON.stringify(keep)) as Run[];
-      for (const run of runs) this.cutOff(run, runProcessAlive(run.pid, run.worktree));
+      for (const run of runs) this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: runProcessAlive(run.pid, run.worktree) });
     });
   }
-  /** Ends one run a restart cut off, scheduling a retry only if the worker confirmed its processes are gone. */
+  /** Ends one run a restart cut off, scheduling a retry only if the worker confirmed its processes are gone (`uncertain` false). */
   interruptRun(id: string, uncertain = false): void {
     const run = this.getRun(id);
     if (run?.status !== "running") return;
     this.pendingOutput.delete(id);
-    this.transaction(() => this.cutOff(run, uncertain));
-  }
-  /**
-   * A run a restart cut off. One whose Pi process is gone (`alive` false) is released to Failed and started again once,
-   * like an agent review cut off by a restart; a second interruption in a row stays in Failed for a person. One whose
-   * process may still be running waits in Interrupted for someone to inspect it. The retry waits for a free run slot
-   * like a refused send-back, so a restart never starts more runs than the board and machine allow.
-   */
-  private cutOff(run: Run, alive: boolean): void {
-    this.db.prepare("UPDATE runs SET status='interrupted', error='Server restarted while this run was active', finishedAt=datetime('now') WHERE id=?").run(run.id);
-    if (this.getCard(run.cardId)?.status !== "running") return;
-    if (alive) {
-      this.settleConflictRepair(run.cardId, run.id, true);
-      this.db.prepare("UPDATE cards SET status='interrupted', updatedAt=? WHERE id=?").run(now(), run.cardId);
-      this.explain(run.cardId, "The server restarted while Pi was running");
-      return;
-    }
-    this.db.prepare("UPDATE cards SET status='failed', updatedAt=? WHERE id=?").run(now(), run.cardId);
-    const previous = this.db.prepare("SELECT status FROM runs WHERE cardId=? AND attempt<? ORDER BY attempt DESC LIMIT 1").get(run.cardId, run.attempt) as { status: string } | undefined;
-    if (previous?.status === "interrupted") {
-      this.settleConflictRepair(run.cardId, run.id, true);
-      this.explain(run.cardId, "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed");
-    } else {
-      this.explain(run.cardId, restartRetryNote);
-      this.queueStart(run.cardId, { why: `after a server restart cut off attempt ${run.attempt}` });
-    }
+    this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: uncertain });
   }
   recoverAutoReviews(): void {
     // Only the server may call this, after obtaining its exclusive data-directory lock.
@@ -377,7 +347,7 @@ export class Board {
     if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
     // `claim` would refuse the start later; a queued one must not wait to replay over the approval.
     if (this.approvalPending(cardId)) throw new Error(approvalInProgress);
-    if (!untilSlot && card.blocked) throw this.blockedError(cardId);
+    if (!untilSlot && card.blocked) throw new Error(waitingOnText(this.listDependencies(cardId).dependsOn.filter(item => item.status !== "done" && item.status !== "archived")));
     this.db.prepare("INSERT OR IGNORE INTO queued_starts(cardId, queuedAt, untilSlot, why) VALUES (?, ?, ?, ?)").run(cardId, now(), untilSlot ? 1 : 0, untilSlot?.why ?? "");
   }
   /** Starts waiting for a free run slot, oldest first, with the reason each was queued for. */
@@ -1666,11 +1636,6 @@ export class Board {
     if (!this.db.prepare("DELETE FROM card_dependencies WHERE cardId=? AND dependsOn=?").run(cardId, dependsOn).changes) throw new Error("This card does not depend on that card");
     return this.getCard(cardId)!;
   }
-  /** Error text for a start refused because some dependencies are not finished, naming each one. */
-  private blockedError(cardId: string): Error {
-    const waiting = this.listDependencies(cardId).dependsOn.filter(item => item.status !== "done" && item.status !== "archived");
-    return new Error(`Waiting on ${waiting.length} unfinished card${waiting.length === 1 ? "" : "s"}: ${waiting.map(item => `${item.title} (${item.id}, ${item.status})`).join("; ")}. Start this card after they are Done.`);
-  }
   /** The card created on this board with the key, in any status including archived. */
   getCardByIdempotencyKey(repo: string, key: string): Card | undefined {
     const row = this.db.prepare("SELECT id FROM cards WHERE repo=? AND idempotencyKey=?").get(repo, key) as { id: string } | undefined;
@@ -2210,64 +2175,25 @@ export class Board {
     return this.getCard(id)!;
   }
   /**
-   * `why` says what asked for the run, for the card's history (e.g. the agent reviewer sending it back).
-   * `freshSession` gives the run its own Pi session instead of resuming the card's.
+   * Starts the card's next attempt for `intent` (lifecycle row L10). Its capacity checks read the board's and the
+   * machine's run counts in the same transaction as the claim. An intent-less claim is a start from the slot queue.
    */
-  /** `byPerson` marks a run the operator asked for, which the machine's agent limit counts but never refuses. */
-  claim(cardId: string, startedBy: "manual" | "auto" = "manual", why = "", freshSession = false, recoveryOf: string | null = null, byPerson = false): Run {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+  claim(cardId: string, intent: StartIntent = { kind: "queued" }): Run {
+    const id = randomUUID();
+    this.transaction(() => {
       const card = this.getCard(cardId);
       if (!card) throw new Error("Card not found");
-      if (card.status === "running") throw new Error("Card already has an active run");
-      if (card.status === "interrupted") throw new Error("Resolve the interrupted process before retrying");
-      if (card.status === "done") throw new Error("Reopen this card before starting a run");
-      if (card.status === "archived") throw new Error("Restore this archived card before starting a run");
-      if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
-      // Every start claims here, so no run (pickup, Start, a retry, a send-back, a CI fix or a repair) skips the
-      // dependency gate (runs/I1), whatever the card's lane or earlier attempts.
-      if (card.blocked) throw this.blockedError(cardId);
-      if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry Approve and merge into local main");
-      if (this.mergeUnsettled(cardId)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
-      if (this.merging.has(cardId)) throw new Error("Topiary is merging this card's pull request; wait for the merge to finish");
-      if (this.db.prepare("SELECT 1 FROM auto_review_jobs WHERE cardId=? AND state='running' LIMIT 1").get(cardId))
-        throw new Error("Agent review is in progress; wait for its result before running Pi again");
-      const repoBoard = this.listBoards().find(item => item.repo === card.repo);
-      if (repoBoard?.autoPickupEnabled && atRunCapacity(repoBoard, this.runningCount(card.repo)))
-        throw new RunLimitError(`Repository is at its ${repoBoard.pickupConcurrency}-run concurrency limit`);
-      if (!byPerson && this.atMachineCapacity())
-        throw new RunLimitError(`Topiary is at its limit of ${machineAgentLimit(this.getSettings().maxActiveAgents)} agents at once across all boards`);
-      if (startedBy === "auto" && (card.status !== "ready" || !repoBoard?.autoPickupEnabled ||
-        this.autoStartRefusal(repoBoard) || repoBoard.integrationError || this.autoPickupBlocker(repoBoard) ||
-        (card.autoRetryAt !== null && card.autoRetryAt > now())))
-        throw new Error("Automatic pickup is not eligible for this card");
-      const attempt = Number((this.db.prepare("SELECT COUNT(*) AS n FROM runs WHERE cardId=?").get(cardId) as { n: number }).n) + 1;
-      // Later runs resume the session the card's latest run used, which is a fresh one after a recovery or a narration-free retry.
-      const latest = this.db.prepare("SELECT sessionId FROM runs WHERE cardId=? ORDER BY attempt DESC LIMIT 1").get(cardId) as { sessionId: string } | undefined;
-      const id = randomUUID(), sessionId = freshSession || recoveryOf ? `topiary-${cardId}-${attempt}` : latest?.sessionId ?? `topiary-${cardId}`;
-      this.db.prepare("INSERT INTO runs(id, cardId, attempt, status, sessionId, startedAt, startedBy, recoveryOf, turnsIncomplete, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, 0, 0, 0, 0, 0, 0)").run(id, cardId, attempt, sessionId, now(), startedBy, recoveryOf);
-      if (this.getCiFeedback(cardId)?.source === "conflict") {
-        if (this.getMergeFailure(cardId)) {
-          this.startCiFix(cardId, id, "conflict");
-          this.db.prepare("UPDATE cards SET conflictRepairRunId=? WHERE id=?").run(id, cardId);
-        } else this.clearCiFeedback(cardId); // Old dismissal left feedback without diagnostics.
-      }
-      // Any start, manual or automatic, uses up a waiting retry; the retry count stays until a run succeeds.
-      this.db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
-      // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
-      if (card.prState === "CLOSED" && !card.prOverrideUrl)
-        this.db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?").run(cardId);
-      // Any run, however started, is the attempt a queued start asked for; it must not start another later.
-      this.db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId);
-      // A waiting automatic conflict repair is this run when Topiary started it, and void when a person did.
-      if (byPerson) this.db.prepare("DELETE FROM repair_merges WHERE cardId=? AND runId IS NULL").run(cardId);
-      else this.db.prepare("UPDATE repair_merges SET runId=? WHERE cardId=? AND runId IS NULL").run(id, cardId);
-      this.explain(cardId, `Attempt ${attempt} started${why ? ` ${why}` : startedBy === "auto" ? " by auto-pickup" : ""}`);
-      this.db.exec("COMMIT");
-      const started = this.getRun(id)!;
-      this.notifyRun("started", started);
-      return started;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+      const repoBoard = this.boardForRepo(card.repo);
+      this.lifecycle.apply(cardId, { type: "claim", ...intent, runId: id, limits: {
+        board: repoBoard?.autoPickupEnabled && atRunCapacity(repoBoard, this.runningCount(card.repo)) ? `Repository is at its ${repoBoard.pickupConcurrency}-run concurrency limit` : null,
+        machine: this.atMachineCapacity() ? `Topiary is at its limit of ${machineAgentLimit(this.getSettings().maxActiveAgents)} agents at once across all boards` : null,
+        // Read only for pickup: it counts the work waiting for an agent slot on every board.
+        pickupBlocked: intent.kind === "pickup" && (!repoBoard?.autoPickupEnabled || !!this.autoStartRefusal(repoBoard) || !!repoBoard.integrationError || !!this.autoPickupBlocker(repoBoard)),
+      } });
+    });
+    const started = this.getRun(id)!;
+    this.notifyRun("started", started);
+    return started;
   }
   /** Attaches a reason to the status change the card_status_events trigger just recorded for this card. */
   private explain(cardId: string, text: string): void {
@@ -2356,38 +2282,16 @@ export class Board {
     // The held tail's length, never the tail itself, which may be the start of a secret.
     this.db.prepare("UPDATE runs SET output=?, heldOutput=? WHERE id=?").run((run.output + safe).slice(-60000), pending.length, id);
   }
-  /** `retryable` is false for a run Topiary or the operator ended (stop, timeout, protocol failure), whatever provider error came before. */
+  /** Ends a running run (lifecycle rows L11 to L13). `retryable` is false for a run Topiary or the operator ended (stop, timeout, protocol failure), whatever provider error came before. */
   finish(id: string, status: "review" | "failed", error: string | null = null, failureKind: ProviderFailureKind | null = null, retryable = true, transferRepair = false) {
     const run = this.getRun(id);
     if (!run || run.status !== "running") return;
     const pending = this.pendingOutput.get(id);
     this.pendingOutput.delete(id);
-    error = error && redact(error);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       if (pending) this.db.prepare("UPDATE runs SET output=?, heldOutput=0 WHERE id=?").run((run.output + settlePending(pending)).slice(-60000), id);
-      const kind = status === "failed" && isProviderFailureKind(failureKind) ? failureKind : null;
-      const card = this.getCard(run.cardId);
-      // A temporary provider failure of an automatic run goes back to Ready and waits out a backoff instead of pausing
-      // pickup. Past the last delay, or for any other failure, the card fails and waits in Failed.
-      const retry = retryable && card && run.startedBy === "auto" && (kind === "transient" || kind === "rate-limit") && card.autoRetries < autoRetryDelaysMinutes.length;
-      this.db.prepare("UPDATE runs SET status=?, error=?, failureKind=?, retryScheduled=?, finishedAt=? WHERE id=? AND status='running'").run(status, error, kind, retry ? 1 : 0, now(), id);
-      if (retry) {
-        const retries = card.autoRetries + 1, at = new Date(Date.now() + autoRetryDelaysMinutes[card.autoRetries] * 60_000).toISOString();
-        this.db.prepare("UPDATE cards SET status='ready', autoRetries=?, autoRetryAt=?, updatedAt=? WHERE id=?").run(retries, at, now(), run.cardId);
-        this.explain(run.cardId, `Attempt ${run.attempt} failed with a ${kind === "rate-limit" ? "rate limit" : "temporary provider or network error"}; automatic retry ${retries} of ${autoRetryDelaysMinutes.length} at ${at}: ${error ?? "unknown error"}`);
-      } else {
-        this.db.prepare(`UPDATE cards SET status=?, ${status === "review" ? "autoRetries=0, autoRetryAt=NULL, " : ""}updatedAt=? WHERE id=?`).run(status, now(), run.cardId);
-        const capped = card && run.startedBy === "auto" && (kind === "transient" || kind === "rate-limit") && card.autoRetries >= autoRetryDelaysMinutes.length;
-        this.explain(run.cardId, status === "review" ? `Attempt ${run.attempt} finished; waiting for review`
-          : `Attempt ${run.attempt} failed${capped ? ` after ${card.autoRetries} automatic retries` : ""}: ${error ?? "unknown error"}`);
-      }
-      if (status === "review") this.clearMergeFailure(run.cardId);
-      // A conflict repair whose run failed (a fetch error, a stop, the time or cost limit) did not resolve its conflict.
-      // One that reached Review is judged once its result is on the pull request (`recordPullRequestPush`).
-      if (status === "failed" && !transferRepair && !retry) this.settleConflictRepair(run.cardId, id, true);
-      this.db.exec("COMMIT");
-    } catch (err) { this.db.exec("ROLLBACK"); throw err; }
+      this.lifecycle.apply(run.cardId, { type: "finish", run, status, error: error && redact(error), failureKind, retryable, transferRepair });
+    });
     this.notifyRun("finished", this.getRun(id)!);
   }
   /** Listeners run after a run starts and after it finishes (review or failed). Their errors never reach the run. */

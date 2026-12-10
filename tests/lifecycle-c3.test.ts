@@ -36,8 +36,8 @@ function fixture(t: TestContext, { autoReview = false } = {}) {
   const fresh = (id: string) => board.getCard(id)!;
   const latest = (id: string) => board.listRuns(id)[0];
   /** Starts a run on the card in `worktree` and ends it in Review with `change` in README.md (none when null). */
-  const runToReview = (id: string, worktree: string, change: string | null, why = "") => {
-    const run = board.claim(id, "manual", why);
+  const runToReview = (id: string, worktree: string, change: string | null) => {
+    const run = board.claim(id);
     board.attach(run.id, process.pid, worktree);
     if (change !== null) writeFileSync(join(worktree, "README.md"), change);
     board.finish(run.id, "review");
@@ -350,7 +350,7 @@ test("L37: the check after main moved defers while an approval or agent review h
 function repairsStartedBy(f: Fixture, starts: string[]) {
   f.integration.startConflictRepair = (card: Card, why: string) => {
     starts.push(why);
-    const run = f.board.claim(card.id, "manual", why);
+    const run = f.board.claim(card.id, { kind: "conflict-repair", why });
     f.board.startCiFix(card.id, run.id, "conflict");
     return run;
   };

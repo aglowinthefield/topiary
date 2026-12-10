@@ -388,7 +388,7 @@ test("main fast-forward: clean main fast-forwards; dirty, diverged, or not-check
     f.board.setStatus(waiting.id, "ready");
     assert.ok(f.board.getBoard(repoBoard.id)!.integrationError);
     assert.deepEqual(f.board.listAutoPickupCandidates().map(item => item.card.id), []);
-    assert.throws(() => f.board.claim(waiting.id, "auto"), /not eligible/);
+    assert.throws(() => f.board.claim(waiting.id, { kind: "pickup" }), /not eligible/);
     git(f.repo, "checkout", "--", "README.md");
 
     // Diverged: a local commit on main.

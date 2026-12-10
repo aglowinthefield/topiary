@@ -233,7 +233,7 @@ test("after both send-backs, a third request hands off, an attempt a person star
     const review = async (name: string, verdict: object) => {
       const bin = reviewer(f, name, verdict);
       const before = sentBack.length;
-      await new AutoReview(f.board, integration, bin.bin, latest => { sentBack.push(latest.id); return worker.start(latest, "manual", sendBackReason); }).tick();
+      await new AutoReview(f.board, integration, bin.bin, latest => { sentBack.push(latest.id); return worker.start(latest, { kind: "send-back", why: sendBackReason }); }).tick();
       if (sentBack.length > before) await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
       return bin;
     };
@@ -252,7 +252,7 @@ test("after both send-backs, a third request hands off, an attempt a person star
 
     // A person runs it again by hand: no send-back hands the changes over, so the frozen fix list does.
     writeFileSync(promptFile, "");
-    const run = worker.start(f.board.getCard(card.id)!, "manual", "", undefined, true);
+    const run = worker.start(f.board.getCard(card.id)!, { kind: "person" });
     await waitForRun(f.board, run.id);
     assert.equal(f.board.getRun(run.id)?.status, "review", f.board.getRun(run.id)?.error ?? "");
     assert.match(readFileSync(promptFile, "utf8"), /This card has a fix list: the changes the agent reviewer's first review of it asked for\. They are part of the card's scope like its acceptance criteria[^\n]*\n\n1\. Major · Bug: Loads twice on a miss \(`cache\.ts`\)/);

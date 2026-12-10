@@ -64,7 +64,7 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   const card = board.createCard({ repo, title: "c5", body: "" });
   board.setStatus(card.id, "ready");
   // Person starts, so running reviews from earlier rows never hit the machine agent limit (runs/I3).
-  const start = () => board.claim(card.id, "manual", "", false, null, true);
+  const start = () => board.claim(card.id, { kind: "person" });
   if (facts.older) {
     const older = start();
     board.finish(older.id, "review");

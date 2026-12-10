@@ -11,7 +11,7 @@
 // - tests/auto-pickup.test.ts: a slot row dropped when its board is removed, and a reviewer send-back started from a slot row.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { deriveStage, readFacts } from "../server/lifecycle.js";
+import { deriveStage, readFacts, type StartIntent } from "../server/lifecycle.js";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -170,11 +170,11 @@ test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, e
     // The stub claims for real, so each start consumes its slot row as `Worker.start` would. `refuse` makes one card's start throw.
     const started: [string, string, string][] = [], refuse = new Map<string, Error>();
     const worker = {
-      start: (card: { id: string }, startedBy: "manual" | "auto", why: string) => {
-        started.push([card.id, startedBy, why]);
+      start: (card: { id: string }, intent: StartIntent) => {
+        started.push([card.id, intent.kind, intent.why ?? ""]);
         const error = refuse.get(card.id);
         if (error) throw error;
-        return f.board.claim(card.id, startedBy, why);
+        return f.board.claim(card.id, intent);
       },
     } as unknown as Worker;
     const pickup = new AutoPickup(f.board, worker);
@@ -208,7 +208,7 @@ test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, e
 
     pickup.tick();
     assert.deepEqual(started.map(([id]) => id), [runs.card.id, broken.card.id, limited.card.id], "neither the GitHub wait nor the Done card is started");
-    assert.deepEqual(started[0], [runs.card.id, "manual", replayed], "started as manual, with no byPerson");
+    assert.deepEqual(started[0], [runs.card.id, "queued", replayed], "started as a queued start: manual, with no byPerson");
     assert.equal(f.board.getCard(runs.card.id)!.status, "running");
     assert.equal(f.board.isStartQueued(github.card.id), true, "the GitHub wait keeps its row");
     assert.equal(f.board.isStartQueued(closed.card.id), false, "a wrong status drops the row");
@@ -230,7 +230,7 @@ test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, e
 
     f.board.finish(f.board.listRuns(runs.card.id)[0].id, "review");
     pickup.tick();
-    assert.deepEqual(started, [[limited.card.id, "manual", requested]], "it starts once the slot frees");
+    assert.deepEqual(started, [[limited.card.id, "queued", requested]], "it starts once the slot frees");
     assert.equal(f.board.isStartQueued(limited.card.id), false);
   } finally { f.close(); }
 });

@@ -19,7 +19,7 @@ test("every status change is recorded with a reason, including a Done card reope
   withBoard((board, dir) => {
     const card = board.createCard({ title: "T", body: "", repo: dir });
     board.setStatus(card.id, "ready");
-    const run = board.claim(card.id, "manual", "to apply the agent reviewer's requested changes");
+    const run = board.claim(card.id, { kind: "send-back", why: "to apply the agent reviewer's requested changes" });
     board.finish(run.id, "review");
     board.closeReview(card.id);
     board.setStatus(card.id, "ready");

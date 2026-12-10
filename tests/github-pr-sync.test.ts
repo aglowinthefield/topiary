@@ -473,7 +473,7 @@ test("github-pr: a CI fix the operator stops after an output block during a sync
   let midSync = async () => {};
   // The sync lists its Review cards first, then asks GitHub for their PRs; the Stop lands in between.
   const github = Object.assign(Object.create(f.github) as GitHub, { cardPullRequests: async (repo: string, lookups: (number | string)[]) => { await midSync(); return f.github.cardPullRequests(repo, lookups); } });
-  const sync = new GitHubSync(f.board, f.data, github, undefined, 60_000, card => { started.push(card.id); return worker.start(card, "manual", "to fix failing CI on the pull request"); });
+  const sync = new GitHubSync(f.board, f.data, github, undefined, 60_000, card => { started.push(card.id); return worker.start(card, { kind: "rework", why: "to fix failing CI on the pull request" }); });
   try {
     const card = await reviewedCard(f);
     await approve(f, card.id);
@@ -484,7 +484,7 @@ test("github-pr: a CI fix the operator stops after an output block during a sync
     midSync = async () => {
       midSync = async () => {};
       f.board.recordCiFailure(card.id, pushed, "FAILED lint: SENTINEL_CI_FAILURE");
-      const fix = worker.start(f.board.getCard(card.id)!, "manual", "to fix failing CI on the pull request");
+      const fix = worker.start(f.board.getCard(card.id)!, { kind: "rework", why: "to fix failing CI on the pull request" });
       await waitFor(() => f.board.getRun(fix.id)!.output.includes("Provider request failed"));
       worker.stop(fix.id);
       await waitForRun(f.board, fix.id);

@@ -281,7 +281,7 @@ test("the agent reviewer's requested changes still reach the run after a failed 
       .run(card.id, first.id, new Date().toISOString(), JSON.stringify([{ path: "README.md", comment: "Compute the limit once" }]));
     db.close();
     // The next attempt dies before Pi starts (a rebase conflict, say).
-    board.finish(board.claim(card.id, "manual").id, "failed", "Rebase conflicted");
+    board.finish(board.claim(card.id).id, "failed", "Rebase conflicted");
     const retry = worker.start(board.getCard(card.id)!);
     await waitFor(() => board.getRun(retry.id)?.status === "review");
     assert.equal(retry.attempt, 3);
@@ -859,7 +859,7 @@ for (const [kind, message, failureKind, startedBy] of [
         "stop after Pi exits": `#!/bin/sh\n${report}\n(trap '' TERM; touch '${ready}'; while [ ! -f '${release}' ]; do sleep 0.05; done) &\nwhile [ ! -f '${ready}' ]; do sleep 0.05; done\n`,
       }[order]);
       if (startedBy === "auto") f.board.setAutoPickup(f.board.addRepo(f.repo).id, true, 1);
-      const run = f.worker.start(f.board.getCard(f.card.id)!, startedBy);
+      const run = f.worker.start(f.board.getCard(f.card.id)!, { kind: startedBy === "auto" ? "pickup" : "queued" });
       // Pi itself has exited; its leftover child keeps the shim from recording the exit.
       const exited = () => {
         try { process.kill(JSON.parse(readFileSync(join(f.dir, "data", "runs", run.id, "shim.json"), "utf8")).piPid, 0); return false; }
@@ -1143,7 +1143,7 @@ ${body}
   board.setLimitsEnabled(repoBoard.id, true);
   const run = async (startedBy: "manual" | "auto" = "manual") => {
     if (startedBy === "auto") board.setAutoPickup(repoBoard.id, true, 1);
-    const started = worker.start(board.getCard(card.id)!, startedBy);
+    const started = worker.start(board.getCard(card.id)!, { kind: startedBy === "auto" ? "pickup" : "queued" });
     await waitFor(() => board.getRun(started.id)?.status !== "running", 10_000);
     return board.getRun(started.id)!;
   };
@@ -1327,7 +1327,7 @@ for (const mode of ["local", "github-pr"] as const) {
       git("commit", "-qm", "main moves on");
       git("push", "-q", "origin", "main");
       const tip = git("rev-parse", "main");
-      const again = worker.start(board.getCard(card.id)!, "manual", "", undefined, true);
+      const again = worker.start(board.getCard(card.id)!, { kind: "person" });
       await waitFor(() => board.getRun(again.id)?.status === "review");
       const prompt = readFileSync(promptFile, "utf8");
       assert.ok(prompt.startsWith(`Task from Topiary card ${card.id}: Stale work\n\nKeep it working\n\n${mode === "github-pr" ? "origin/main" : "The local `main`"} (${tip}) has moved past`), "the catch-up task comes straight after the card");

@@ -70,7 +70,7 @@ test("a reviewer send-back of a branch with uncommitted work starts on current o
         { severity: "minor", category: "maintainability", title: "No trailing newline", why: "The file ends mid-line.", fix: "End with a blank line", path: "feature.txt" },
         { severity: "blocker", category: "testing", title: "No test", why: "Nothing covers the feature.", fix: "Add a test", path: "feature.txt", line: 1 },
       ] }, land),
-      latest => worker.start(latest, "manual", sendBackReason));
+      latest => worker.start(latest, { kind: "send-back", why: sendBackReason }));
     await auto.tick();
     const tip = git(f.upstream, "rev-parse", "HEAD");
     assert.notEqual(tip, before);
@@ -96,7 +96,7 @@ test("a person's Run again on a card whose base main has moved past starts on cu
     writeFileSync(join(worktree, "README.md"), "card edit\n");
     const tip = moveMain(f, "local", "other.txt");
     const pi = recordingPi(f);
-    const run = new Worker(f.board, f.data, pi.bin).start(f.board.getCard(card.id)!, "manual", "", undefined, true);
+    const run = new Worker(f.board, f.data, pi.bin).start(f.board.getCard(card.id)!, { kind: "person" });
     await waitForRun(f.board, run.id);
     assert.equal(f.board.getRun(run.id)?.status, "review", f.board.getRun(run.id)?.error ?? "");
     assert.equal(pi.head(), tip, "the agent started on local main's tip");
@@ -178,7 +178,7 @@ async function committedCard(f: Fixture, extra: Record<string, string> = {}) {
   return { card, worktree, head: git(worktree, "rev-parse", "HEAD") };
 }
 const retry = async (f: Fixture, cardId: string, bin: string) => {
-  const run = new Worker(f.board, f.data, bin).start(f.board.getCard(cardId)!, "manual", "", undefined, true);
+  const run = new Worker(f.board, f.data, bin).start(f.board.getCard(cardId)!, { kind: "person" });
   await waitForRun(f.board, run.id);
   return f.board.getRun(run.id)!;
 };
@@ -354,7 +354,7 @@ test("bringing a card up to date runs Git off the event loop: a slow merge drive
     writeFileSync(join(git(f.repo, "rev-parse", "--git-common-dir").replace(/^(?!\/)/, `${f.repo}/`), "info", "attributes"), "merge.txt merge=gate\n");
     const pi = recordingPi(f), worker = new Worker(f.board, f.data, pi.bin);
     const markers = watch(f.dir, { signal: AbortSignal.timeout(30_000) });
-    const run = worker.start(f.board.getCard(card.id)!, "manual", "", undefined, true);
+    const run = worker.start(f.board.getCard(card.id)!, { kind: "person" });
     try {
       assert.equal(run.status, "running", "start returned while Git works");
       for await (const { filename } of markers) if (filename === "driver-started") break;

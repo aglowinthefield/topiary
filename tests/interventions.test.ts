@@ -99,18 +99,18 @@ test("a provider backoff retry and a restart retry count once each, and link onl
   const repoBoard = first.addRepo("/code/alpha", false);
   first.setAutoPickup(repoBoard.id, true, 4);
   const ready = (title: string) => { const card = first.createCard({ title, body: "", repo: "/code/alpha" }); first.setStatus(card.id, "ready"); return card; };
-  const backoff = (title: string) => { const card = ready(title); const run = first.claim(card.id, "auto"); first.finish(run.id, "failed", "overloaded", "transient"); return { card, run }; };
+  const backoff = (title: string) => { const card = ready(title); const run = first.claim(card.id, { kind: "pickup" }); first.finish(run.id, "failed", "overloaded", "transient"); return { card, run }; };
   // Pickup takes up one card's backoff retry once its time comes.
   const pickedUp = backoff("Picked up");
   first.sqlite.prepare("UPDATE cards SET autoRetryAt=? WHERE id=?").run(ago(0.1), pickedUp.card.id);
-  const retry = first.claim(pickedUp.card.id, "auto");
+  const retry = first.claim(pickedUp.card.id, { kind: "pickup" });
   // A person starts the other card while its retry waits, which uses the retry up.
   const superseded = backoff("Superseded");
-  const manual = first.claim(superseded.card.id, "manual", "", false, null, true);
+  const manual = first.claim(superseded.card.id, { kind: "person" });
   for (const run of [retry, manual]) first.finish(run.id, "review");
   // A third card's run is cut off by a restart while its Pi is gone.
   const cut = ready("Cut off");
-  const cutRun = first.claim(cut.id, "manual", "", false, null, true);
+  const cutRun = first.claim(cut.id, { kind: "person" });
   first.attach(cutRun.id, 4_194_305, join(path, "..", "gone"));
   first.close();
 
@@ -118,7 +118,7 @@ test("a provider backoff retry and a restart retry count once each, and link onl
   second.recoverInterruptedRuns();
   const [queued] = second.listSlotQueuedStarts();
   assert.equal(queued.card.id, cut.id);
-  const restarted = second.claim(cut.id, "manual", queued.why);
+  const restarted = second.claim(cut.id, { kind: "queued", why: queued.why });
   second.close();
 
   const board = new Board(path);

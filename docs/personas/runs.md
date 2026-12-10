@@ -39,7 +39,8 @@ Agent runs cost money; nothing else here does. On the topiary board a card's run
 
 ## Key files
 
-- `server/board.ts`: card and run states, `claim`, `recoverInterruptedRuns`.
+- `server/lifecycle.ts`: the transition table, including a run's claim and its checks (L10), its end (L11 to L13) and a restart cutting it off (L15 to L17), and the start intents that say who decided each start.
+- `server/board.ts`: card and run states; `claim`, `finish` and `recoverInterruptedRuns` read the run counts and apply those rows.
 - `server/worker.ts`: starts and ends Pi runs, timeouts, stop, and `reattach` after a restart.
 - `server/pi-shim.mjs`: owns a run's Pi so it outlives a server restart, and records its events and exit.
 - `server/auto-pickup.ts`: the pickup tick.

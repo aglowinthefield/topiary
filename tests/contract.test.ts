@@ -237,7 +237,7 @@ test("every route answers what the contract says", async () => {
     seeded.setLimitsEnabled(S, true);
     seeded.setAutoPickup(S, true, 1, 1, null);
     const auto = seededCard("Automatic");
-    seeded.finish(seeded.claim(auto, "auto").id, "failed", "Seeded");
+    seeded.finish(seeded.claim(auto, { kind: "pickup" }).id, "failed", "Seeded");
     const W = inReview("Approving");
     seeded.recordApproval(W.id, W.runId, "0".repeat(40));
     const HC = inReview("Checklist");

@@ -67,7 +67,7 @@ test("a card with a first attempt and a CI fix shows both costs, summing to the 
     const first = board.claim(card.id);
     board.recordUsage(first.id, { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0.75 });
     board.finish(first.id, "review");
-    const fix = board.claim(card.id, "manual", "to fix failing CI on the pull request");
+    const fix = board.claim(card.id, { kind: "rework", why: "to fix failing CI on the pull request" });
     board.startCiFix(card.id, fix.id, "ci");
     board.recordUsage(fix.id, { inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, cost: 1.5 });
     board.finish(fix.id, "review");
