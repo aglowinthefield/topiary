@@ -1535,7 +1535,7 @@ export class Board {
    * earlier review already did, and `knownGaps` joins the card's known gaps, each finding once. New gaps mark the card's
    * pull request body as due for its Known gaps section; see `syncKnownGaps`.
    */
-  recordReviewScope(cardId: string, { fixList, knownGaps = [] }: { fixList?: Finding[]; knownGaps?: Finding[] }): void {
+  recordReviewScope(cardId: string, { fixList, knownGaps = [] }: { fixList?: Finding[]; knownGaps?: StoredFinding[] }): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       if (fixList) this.db.prepare("UPDATE cards SET fixList=? WHERE id=? AND fixList=''").run(JSON.stringify(redactValue(fixList)), cardId);

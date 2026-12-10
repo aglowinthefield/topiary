@@ -57,7 +57,8 @@ export type ReviewerVerdict = {
   reason: string;
   changes?: Finding[];
   humanChecks?: string[];
-  knownGaps?: Finding[];
+  /** Contract findings, and any gap the reviewer wrote that is not one, kept as text with no path (see `unparsedGap`). */
+  knownGaps?: StoredFinding[];
   /** What the reviewer checked: each acceptance criterion, fix-list item and persona invariant, and what it found. */
   criteria?: CriterionCheck[];
   /** For each of `changes`, the fix-list item it asks for again, or null; left out when none does. */
@@ -501,7 +502,7 @@ export function reviewerPrompt(
   const focus = criteria
     ? "Judge the work against the card's acceptance criteria, quoted after the card body below: they are the bar for done. Check each one against the work itself, not only the implementer's report, and record each in \"criteria\". Also look for correctness regressions, security issues, and bugs the diff introduces."
     : "Look for correctness regressions, security issues, missing tests, and changes unrelated to the card.";
-  const bar = `${criteria && !fixList ? " When every acceptance criterion is met and none of those apply, the verdict is approve, however much more could be done." : ""} Any other finding (scope beyond the card, polish, tests or checks ${criteria ? "the criteria do not ask for" : "the card does not need"}, a wider audit, a case the card's Non-goals list) goes in "knownGaps", a list of findings in the same shape as changes, at most 10 items, never in "changes". Topiary lists known gaps on the card and under Known gaps in its pull request; nobody fixes them in this card and no card is made from them. "knownGaps" may go with any verdict; leave it out when there is nothing.`;
+  const bar = `${criteria && !fixList ? " When every acceptance criterion is met and none of those apply, the verdict is approve, however much more could be done." : ""} Any other finding (scope beyond the card, polish, tests or checks ${criteria ? "the criteria do not ask for" : "the card does not need"}, a wider audit, a case the card's Non-goals list) goes in "knownGaps", a list of findings in the same shape as changes, at most 10 items, never in "changes". Each known gap needs severity, category, title, why, fix and path, with an optional line; when a gap is not about one file, its path is the file closest to it. Topiary lists known gaps on the card and under Known gaps in its pull request; nobody fixes them in this card and no card is made from them. "knownGaps" may go with any verdict; leave it out when there is nothing.`;
   const onMain = main
     ? ` Topiary brought the work up to date with current ${main.name} (${main.sha}) before this review and checked that it merges cleanly, so the working tree is the card's work on current main: run the build and tests on it as it is.`
     : "";
@@ -748,7 +749,7 @@ export function reviewerVerdict(
   )
     throw invalid("humanChecks must be a list of non-empty strings");
   const humanChecks =
-    (checks as string[] | undefined)?.map((check) => check.trim()) ?? [];
+    (checks as string[] | undefined)?.map((check) => redact(check).trim()) ?? [];
   const checked = fields.criteria ?? [];
   if (!Array.isArray(checked))
     throw invalid("criteria must be a list of contract criteria");
@@ -763,14 +764,8 @@ export function reviewerVerdict(
   const listed = fields.knownGaps ?? [];
   if (!Array.isArray(listed))
     throw invalid("knownGaps must be a list of contract findings");
-  const gaps = listed.map((item, index) => {
-    const finding = parseFinding(item);
-    if (!finding)
-      throw invalid(
-        `known gap ${index + 1} is not a contract finding: severity, category, title, why, fix and path, and an optional line`,
-      );
-    return finding;
-  });
+  // A malformed gap costs only itself: the verdict stands, and it is kept as text, or dropped when it holds none.
+  const gaps = listed.flatMap((item) => parseFinding(item) ?? unparsedGap(item));
   const list = sendsBack ? fields.changes : [];
   if (!Array.isArray(list) || (sendsBack && !list.length))
     throw invalid("request_changes needs a non-empty changes list");
@@ -813,7 +808,7 @@ export function reviewerVerdict(
       const finding = reproduced
         ? {
             ...parsed,
-            why: `${parsed.why}\n\nReproduced: \`${claim.check.trim()}\` fails on the card's tree and passes on main.`,
+            why: `${parsed.why}\n\nReproduced: \`${redact(claim.check).trim()}\` fails on the card's tree and passes on main.`,
           }
         : parsed;
       const rests =
@@ -867,6 +862,30 @@ export function reviewerVerdict(
     reason: fields.reason + note,
     ...extra,
   };
+}
+
+/**
+ * A known gap that is not a contract finding, such as one with no path, as a stored finding with no path whose why is
+ * its text fields, one `key: value` per line; none when it has no text. Redacted before it is trimmed or formatted:
+ * trimming a secret's edge whitespace, or escaping it as JSON, would hide it from the later `redactValue`.
+ */
+function unparsedGap(raw: unknown): StoredFinding[] {
+  const item = redactValue(raw);
+  const fields =
+    typeof item === "string"
+      ? [item]
+      : item && typeof item === "object"
+        ? Object.entries(item).flatMap(([key, value]) =>
+            typeof value === "string" && value.trim()
+              ? [Array.isArray(item) ? value : `${key}: ${value}`]
+              : [],
+          )
+        : [];
+  const why = fields
+    .map((value) => value.trim())
+    .filter(Boolean)
+    .join("\n");
+  return why ? [{ path: "", why }] : [];
 }
 
 export class AutoReview {

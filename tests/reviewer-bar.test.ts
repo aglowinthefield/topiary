@@ -10,6 +10,7 @@ import { Integration } from "../server/integration.js";
 import { AutoReview, acceptanceCriteria, reviewerPrompt, reviewerVerdict } from "../server/auto-review.js";
 import { readFindings } from "../shared/findings.js";
 import { addSecret } from "../server/secrets.js";
+import { pullRequestBody } from "../server/pr-draft.js";
 
 const settle = (verdict: string) => [
   JSON.stringify({ type: "message_end", message: { role: "assistant", provider: "openai-codex", model: "gpt-5.5", stopReason: "stop", content: [{ type: "text", text: verdict }] } }),
@@ -35,9 +36,19 @@ test("a verdict may carry known gaps with any verdict, as contract findings, blo
   assert.equal(verdict({ verdict: "approve", reason: "x", knownGaps: Array.from({ length: 25 }, (_, i) => ({ ...gap, title: `t${i}` })) }).knownGaps?.length, 20, "no more than 20");
 });
 
-test("a verdict with malformed known gaps, or reviewer follow-ups, is rejected", () => {
-  for (const bad of ["\"x\"", "{}", "[\"just text\"]", "[null]", "[{\"title\":\"t\",\"body\":\"b\"}]", "[{\"severity\":\"minor\",\"category\":\"bug\",\"title\":\"t\",\"why\":\"w\",\"fix\":\"f\"}]"])
-    assert.throws(() => reviewerVerdict(settle(`{"verdict":"approve","reason":"x","knownGaps":${bad}}`)), /invalid or ambiguous/, bad);
+test("a malformed known gap keeps the verdict and is recorded as text with no path, or dropped when it has no text; follow-ups are refused", () => {
+  const gap = { severity: "minor", category: "testing", title: "No enum audit", why: "Enums may drift.", fix: "Audit every enum", path: "a.ts" };
+  const { path: _path, ...pathless } = gap;
+  assert.deepEqual(verdict({ verdict: "approve", reason: "AC1 met", knownGaps: [pathless, gap, " Audit the enums ", { title: "t", body: "b", line: 3 }, null, {}, [""]] }), {
+    verdict: "approve", reason: "AC1 met", knownGaps: [
+      gap,
+      { path: "", why: "severity: minor\ncategory: testing\ntitle: No enum audit\nwhy: Enums may drift.\nfix: Audit every enum" },
+      { path: "", why: "Audit the enums" },
+      { path: "", why: "title: t\nbody: b" },
+    ],
+  });
+  for (const bad of ["\"x\"", "{}"])
+    assert.throws(() => reviewerVerdict(settle(`{"verdict":"approve","reason":"x","knownGaps":${bad}}`)), /invalid or ambiguous: knownGaps must be a list/, bad);
   assert.throws(() => reviewerVerdict(settle('{"verdict":"approve","reason":"x","followUps":[{"title":"t","body":"b"}]}')), /may not carry/, "follow-ups are gone");
 });
 
@@ -99,6 +110,7 @@ test("with acceptance criteria the prompt carries them and sets the bar for requ
   assert.match(prompt, /When every acceptance criterion is met and none of those apply, the verdict is approve/);
   // AC3: everything else is a known gap.
   assert.match(prompt, /goes in "knownGaps", a list of findings in the same shape as changes, at most 10 items, never in "changes"/);
+  assert.match(prompt, /Each known gap needs severity, category, title, why, fix and path, with an optional line; when a gap is not about one file, its path is the file closest to it\./);
   assert.match(prompt, /Your requested changes become this card's fix list/);
   assert.doesNotMatch(prompt, /missing tests, and changes unrelated to the card/, "a missing test the criteria do not ask for is not a send-back");
   assert.doesNotMatch(prompt, /This is a re-review/, "a first review is not a re-review");
@@ -299,6 +311,46 @@ test("Review again after an upgrade uses the earlier verdict, not the stopped re
   assert.ok(prompt.includes(`git diff ${earlier.reviewedTree} ${diff.tree}`));
   assert.equal(item.board.getAutoReviewJob(next.id)!.approvedTree, diff.tree);
 }));
+
+test("an approval whose known gap has no path still approves, and the gap reaches the card as text", () => withFixture(async item => {
+  item.answer({ verdict: "approve", reason: "AC1 met; AC2 met", knownGaps: [{ severity: "minor", category: "maintainability", title: "Audit enums", why: "Enums may drift.", fix: "Check every enum" }] });
+  await item.auto.tick();
+  const job = item.board.getAutoReviewJob(item.run.id)!;
+  assert.equal(job.state, "approved");
+  assert.ok(job.approvedTree);
+  assert.deepEqual(readFindings(item.board.getCard(item.card.id)!.knownGaps), [
+    { path: "", why: "severity: minor\ncategory: maintainability\ntitle: Audit enums\nwhy: Enums may drift.\nfix: Check every enum" },
+  ]);
+}));
+
+test("a secret with edge whitespace in a malformed known gap is redacted before the gap is trimmed", () => withFixture(async item => {
+  const material = "MIIEunparsedGapKeyMaterial0123", secret = `-----BEGIN PRIVATE KEY-----\n${material}\n-----END PRIVATE KEY-----\n`;
+  addSecret(secret);
+  item.answer({ verdict: "approve", reason: "AC1 met; AC2 met", knownGaps: [
+    { severity: "minor", category: "security", title: "Key in a fixture", why: "The fixture holds a key.", fix: secret },
+    secret,
+  ] });
+  await item.auto.tick();
+  assert.equal(item.board.getAutoReviewJob(item.run.id)!.state, "approved");
+  const stored = (item.board.sqlite.prepare("SELECT knownGaps FROM cards WHERE id=?").get(item.card.id) as { knownGaps: string }).knownGaps;
+  assert.deepEqual(readFindings(stored).map(gap => gap.why), [
+    "severity: minor\ncategory: security\ntitle: Key in a fixture\nwhy: The fixture holds a key.\nfix: [redacted]",
+    "[redacted]",
+  ]);
+  const body = pullRequestBody("Body", { id: item.card.id, idempotencyKey: null, knownGaps: stored }, { output: "" });
+  assert.match(body, /\[redacted\]/);
+  for (const text of [stored, item.board.getCard(item.card.id)!.knownGaps, body]) assert.ok(!text.includes(material), text);
+}));
+
+test("human checks and a reproduced regression's check are redacted before they are trimmed", () => {
+  const material = "MIIEhumanCheckKeyMaterial0123", secret = `-----BEGIN PRIVATE KEY-----\n${material}\n-----END PRIVATE KEY-----\n`;
+  addSecret(secret);
+  const change = { severity: "major", category: "bug", title: "Regressed", why: "It broke.", fix: "Fix it", path: "a.ts", regression: { check: secret, onCard: "fail", onMain: "pass" } };
+  const result = verdict({ verdict: "request_changes", reason: "x", humanChecks: [secret], changes: [change] });
+  assert.deepEqual(result.humanChecks, ["[redacted]"]);
+  assert.match(result.changes![0].why, /Reproduced: `\[redacted\]` fails/);
+  assert.ok(!JSON.stringify(result).includes(material));
+});
 
 test("without criteria a reviewer may record known gaps too", () => withFixture(async item => {
   item.board.updateCard(item.card.id, { repo: item.card.repo, ...openCard });
