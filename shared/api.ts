@@ -627,6 +627,8 @@ export const runningView = z.strictObject({
       reviewSince: true,
       updatedAt: true,
       failureSummary: true,
+      prState: true,
+      prChecks: true,
     }),
   ),
   /** How many will start without you, by kind. */

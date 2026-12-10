@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Topiary API",
-    "version": "0.2.0",
+    "version": "0.2.3",
     "description": "The HTTP API of a Topiary server. Generated from server/contract.ts by npm run openapi; do not edit. String lengths count Unicode code points, as JSON Schema does, except where a field says it counts UTF-16 code units. A JSON request body is at most 32,000 UTF-16 code units of text. The server decodes each incoming chunk separately: a UTF-8 character split across chunks can become replacement characters and put the body over the limit."
   },
   "servers": [
@@ -1811,7 +1811,8 @@
                                   "agent_approved",
                                   "needs_you",
                                   "changes_requested",
-                                  "review_stopped"
+                                  "review_stopped",
+                                  "resolve_threads"
                                 ]
                               },
                               {
@@ -1833,6 +1834,27 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "prState": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "OPEN",
+                                  "CLOSED",
+                                  "MERGED"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "prChecks": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           }
                         },
                         "required": [
@@ -1844,7 +1866,9 @@
                           "reviewAction",
                           "reviewSince",
                           "updatedAt",
-                          "failureSummary"
+                          "failureSummary",
+                          "prState",
+                          "prChecks"
                         ],
                         "additionalProperties": false
                       }
@@ -8752,7 +8776,8 @@
                   "agent_approved",
                   "needs_you",
                   "changes_requested",
-                  "review_stopped"
+                  "review_stopped",
+                  "resolve_threads"
                 ]
               },
               {
@@ -8927,6 +8952,9 @@
           "prCiPending": {
             "type": "number"
           },
+          "prUnresolvedThreads": {
+            "type": "number"
+          },
           "conflictRepairs": {
             "type": "number"
           },
@@ -9027,6 +9055,7 @@
           "autoMergeRefusal",
           "prPushedRunId",
           "prCiPending",
+          "prUnresolvedThreads",
           "conflictRepairs",
           "conflictRepairFailures",
           "conflictRepairRunId",
@@ -10321,6 +10350,70 @@
               ],
               "additionalProperties": false
             }
+          },
+          "interventions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "stuck_steer",
+                    "wrap_up",
+                    "send_back",
+                    "hook_send_back",
+                    "ci_fix",
+                    "conflict_repair",
+                    "retry",
+                    "kept_handoff",
+                    "known_gaps"
+                  ]
+                },
+                "count": {
+                  "type": "number"
+                },
+                "runsStarted": {
+                  "type": "number"
+                },
+                "cost": {
+                  "type": "number"
+                },
+                "merged": {
+                  "type": "number"
+                },
+                "closed": {
+                  "type": "number"
+                },
+                "open": {
+                  "type": "number"
+                },
+                "reachedReview": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "timedOut": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "count",
+                "runsStarted",
+                "cost",
+                "merged",
+                "closed",
+                "open",
+                "reachedReview",
+                "timedOut"
+              ],
+              "additionalProperties": false
+            }
           }
         },
         "required": [
@@ -10333,7 +10426,8 @@
           "byRepo",
           "cardStatus",
           "closeReasons",
-          "churn"
+          "churn",
+          "interventions"
         ],
         "additionalProperties": false
       },

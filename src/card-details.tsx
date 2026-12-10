@@ -1854,6 +1854,22 @@ function PullRequestLink({
         {!!card.ciReworks &&
           ` \u00b7 sent back for CI ${card.ciReworks} time${card.ciReworks === 1 ? "" : "s"}`}
       </div>
+      {card.prState === "OPEN" &&
+        card.prUrl &&
+        card.prUnresolvedThreads > 0 && (
+          <div role="status" data-testid="pr-threads" className="mt-1">
+            Merging waits on you: {card.prUnresolvedThreads} unresolved review{" "}
+            thread{card.prUnresolvedThreads === 1 ? "" : "s"}.{" "}
+            <a
+              href={card.prUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline-offset-2 hover:underline"
+            >
+              Resolve them on GitHub
+            </a>
+          </div>
+        )}
       {card.prError && (
         <div role="status" className="mt-1 text-destructive">
           <ErrorMessage error={card.prError} />

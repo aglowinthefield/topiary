@@ -212,20 +212,20 @@ test("an attempt started and committed while GitHub is queried is not deleted by
   } finally { f.cleanup(); }
 });
 
-test("approval linking a new PR for the same attempt during the batch read wins over the old merge", { skip: posix }, async () => {
+test("Approve during the batch read opens no second PR for an attempt whose PR merged, and the merge settles the card", { skip: posix }, async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f);
     await approve(f, card.id);
     const [old] = f.prs(), tip = branchTip(f, card.id)!;
     f.setPrs([{ ...old, headRefOid: tip, ...merged(f.squashMerge(`topiary/${card.id}`)) }]);
-    await whileHeld(f, "gh", "p0=100", () => f.sync.syncBoard(f.repoBoard.id), () => approve(f, card.id));
+    await whileHeld(f, "gh", "p0=100", () => f.sync.syncBoard(f.repoBoard.id), () => assert.rejects(approve(f, card.id), /#100 has merged/));
+    // The refusal linked the merge to the card, so the pass that read it before then settles nothing; the next one does.
+    await f.sync.syncBoard(f.repoBoard.id);
     const fresh = f.board.getCard(card.id)!;
-    assert.equal(fresh.prNumber, 101);
-    assert.equal(fresh.prState, "OPEN");
-    assert.equal(fresh.status, "review");
-    assert.equal(branchTip(f, card.id), tip);
-    assert.ok(existsSync(join(f.data, "worktrees", card.id)));
+    assert.equal(fresh.prNumber, 100);
+    assert.equal(fresh.status, "done");
+    assert.equal(f.prs().length, 1, "no second pull request for the merged attempt");
   } finally { f.cleanup(); }
 });
 
@@ -284,7 +284,7 @@ async function reopenDuringRemoval(f: Fixture, tool: string, args: string) {
   f.setPrs([{ ...pr, headRefOid: git(f.origin, "rev-parse", `topiary/${card.id}`), ...merged(f.squashMerge(`topiary/${card.id}`)) }]);
   await whileHeld(f, tool, args, () => f.sync.syncBoard(f.repoBoard.id), () => {
     assert.equal(f.board.getCard(card.id)?.status, "done");
-    assert.throws(() => f.board.setStatus(card.id, "ready"), /removing this merged card's worktree and branch/);
+    assert.throws(() => f.board.setStatus(card.id, "ready"), /removing this finished card's worktree/);
     assert.throws(() => new Worker(f.board, f.data, f.fakePi).start(f.board.getCard(card.id)!), /Reopen this card before starting a run/);
   });
   assert.equal(existsSync(join(f.data, "worktrees", card.id)), false, "the worktree is removed");

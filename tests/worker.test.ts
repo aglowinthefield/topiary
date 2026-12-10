@@ -186,6 +186,9 @@ test("a transient provider error followed by successful Pi settlement is Review,
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+/** The board's automatic retries in Statistics, as [run retried, run started]. */
+const retries = (board: Board) => board.statsInput({ churn: true }).interventions!.filter(item => item.kind === "retry").map(item => [item.runId, item.startedRunId]);
+
 test("a run Anthropic blocks as output duplication is retried once, without narration, in a fresh session", async () => {
   const dir = mkdtempSync(join(tmpdir(), "topiary-worker-"));
   const repo = join(dir, "repo"), fakePi = join(dir, "pi-fake"), calls = join(dir, "calls");
@@ -217,6 +220,7 @@ test("a run Anthropic blocks as output duplication is retried once, without narr
     assert.match(board.getRun(first.id)!.output, /Topiary will retry once in a fresh session without the narration instruction/);
     assert.match(retry.output, /Retry of attempt 1/);
     assert.ok(board.listCardEvents(card.id).some(event => /Attempt 2 started without the narration instruction/.test(event.reason)));
+    assert.deepEqual(retries(board), [[first.id, retry.id]], "Statistics count it as an automatic retry of attempt 1");
     assert.equal(board.getCard(card.id)!.status, "failed");
     board.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -793,6 +797,7 @@ test("a rejected message history fails as a provider failure, then recovers once
     assert.equal(readFileSync(join(f.worktree, "README.md"), "utf8"), "fixture\nedit from call 1\nedit from call 2\n");
     assert.match(recovery.output, /Fresh-session recovery of attempt 1/);
     assert.ok(f.board.listCardEvents(f.card.id).some(event => /Attempt 2 started in a fresh session to recover from attempt 1's rejected session history \(automatic\)/.test(event.reason)));
+    assert.deepEqual(retries(f.board), [[first.id, recovery.id]], "Statistics count it as an automatic retry of attempt 1");
     // The rejected run's log stays as evidence.
     assert.match(f.board.getRun(first.id)!.error!, /messages\.105/);
     // Later runs resume the recovery session, not the rejected one.
@@ -819,6 +824,7 @@ test("a recovery that is rejected again stops; ordinary retry refuses the poison
     await new Promise(resolve => setTimeout(resolve, 300));
     assert.equal(f.board.listRuns(f.card.id).length, 3, "a rejected manual recovery is not followed by another automatic one");
     assert.equal(f.board.getRun(manual.id)!.failureKind, "invalid-history");
+    assert.deepEqual(retries(f.board).map(([, started]) => started), [f.board.listRuns(f.card.id).find(run => run.attempt === 2)!.id], "only the automatic recovery is an automatic retry");
     // Evidence is kept: every attempt's error and every edit is still there.
     assert.equal(readFileSync(join(f.worktree, "README.md"), "utf8"), "fixture\nedit from call 1\nedit from call 2\nedit from call 3\n");
     // A fourth call finally succeeds, by hand again.
@@ -1077,6 +1083,9 @@ setInterval(() => {
   return { dir, board, worker, card, delivered, cleanup: () => { board.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+/** The board's recorded interventions as [kind, card, run], oldest first. */
+const interventions = (board: Board) => (board.sqlite.prepare("SELECT kind, cardId, runId FROM interventions ORDER BY id").all() as { kind: string; cardId: string; runId: string }[]).map(row => [row.kind, row.cardId, row.runId]);
+
 test("a run still going near its timeout is steered once to write its report, and the report is kept when it settles", async () => {
   const f = wrapUpFixture("obey");
   try {
@@ -1089,6 +1098,7 @@ test("a run still going near its timeout is steered once to write its report, an
     assert.deepEqual(f.delivered(), [{ text: wrapUpMessage(0), options: { deliverAs: "steer" } }], "the message arrives once, as a steer");
     assert.match(wrapUpMessage(0), /Stop starting new work and commit nothing/);
     assert.equal(finished.output.match(/Topiary asked Pi to stop starting new work and write its report/g)?.length, 1, "Topiary sends it once");
+    assert.deepEqual(interventions(f.board), [["wrap_up", f.card.id, run.id]], "and records it once for Statistics");
     assert.deepEqual(readdirSync(join(f.dir, "data", "wrap-up")), [], "the mailbox is removed when the run ends");
   } finally { f.cleanup(); }
 });
@@ -1425,6 +1435,7 @@ test("a run repeating one command is shown as maybe stuck and steered once to st
     assert.match(finished.stuck ?? "", /repeated the same bash call/);
     assert.equal(f.board.getCard(f.card.id)?.stuck, null, "only a running card shows the flag");
     assert.deepEqual(f.delivered(), [{ text: STUCK_MESSAGE, options: { deliverAs: "steer" } }], "steered once");
+    assert.deepEqual(interventions(f.board), [["stuck_steer", f.card.id, run.id]], "and recorded once for Statistics");
     assert.equal(finished.output.match(/This run may be stuck: it repeated the same bash call 5 times/g)?.length, 1);
     assert.match(finished.output, /asked Pi to step back/);
   } finally { f.cleanup(); }

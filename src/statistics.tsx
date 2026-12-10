@@ -16,7 +16,13 @@ import { formatCost } from "./usage.js";
 import { formatRoute } from "./route.js";
 import { runKindLabels, runKindOrder } from "./run-kinds.js";
 import type { Board } from "./model.js";
-import type { ChurnRow, GroupRow, Stats } from "../shared/wire.js";
+import type {
+  ChurnRow,
+  GroupRow,
+  InterventionKind,
+  InterventionRow,
+  Stats,
+} from "../shared/wire.js";
 import { closeReasonLabels } from "./close-card.js";
 import { Card } from "./components/ui/card";
 import { Select } from "./components/ui/input";
@@ -406,6 +412,68 @@ function CloseReasons({ rows }: { rows: Stats["closeReasons"] }) {
   );
 }
 
+const interventionLabels: Record<InterventionKind, string> = {
+  stuck_steer: "Stuck steer",
+  wrap_up: "Wrap-up message",
+  send_back: "Reviewer send-back",
+  hook_send_back: "Hook send-back",
+  ci_fix: "CI fix",
+  conflict_repair: "Conflict repair",
+  retry: "Automatic retry",
+  kept_handoff: "Kept hand-off",
+  known_gaps: "Moved to known gaps",
+};
+
+/** Each way Topiary steps into a run, and how the cards and runs it touched ended. */
+function Interventions({ rows }: { rows: InterventionRow[] }) {
+  const head = "py-1 pl-3 text-right font-normal";
+  const cell = "py-1.5 pl-3 text-right";
+  const count = (value: number | null) => (value === null ? "—" : value);
+  return (
+    <Panel
+      title="Interventions"
+      description="Times each happened in the selected range. Spend is the runs it started. Merged, closed and open count its cards by how they ended. Reached Review and timed out count the runs the stuck steer and wrap-up message steered."
+    >
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs" data-testid="interventions">
+          <thead className="small-print text-left text-ink-muted">
+            <tr>
+              <th className="py-1 font-normal">Intervention</th>
+              <th className={head}>Times</th>
+              <th className={head}>Runs started</th>
+              <th className={head}>Spend</th>
+              <th className={head}>Merged</th>
+              <th className={head}>Closed</th>
+              <th className={head}>Open</th>
+              <th className={head}>Reached Review</th>
+              <th className={head}>Timed out</th>
+            </tr>
+          </thead>
+          <tbody className="font-mono tabular-nums">
+            {rows.map((row) => (
+              <tr key={row.kind} className="border-t border-hairline">
+                <td className="py-1.5 pr-2 font-sans">
+                  {interventionLabels[row.kind]}
+                </td>
+                <td className={cell}>{row.count}</td>
+                <td className={cell}>{row.runsStarted}</td>
+                <td className={cell}>
+                  {row.runsStarted ? formatCost(row.cost) : "—"}
+                </td>
+                <td className={cell}>{row.merged}</td>
+                <td className={cell}>{row.closed}</td>
+                <td className={cell}>{row.open}</td>
+                <td className={cell}>{count(row.reachedReview)}</td>
+                <td className={cell}>{count(row.timedOut)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
 export function Statistics({ boards }: { boards: Board[] }) {
   const [range, setRange] = useState("30");
   const [repo, setRepo] = useState("");
@@ -743,6 +811,7 @@ export function Statistics({ boards }: { boards: Board[] }) {
               <CloseReasons rows={stats.closeReasons} />
             </div>
             <Churn rows={stats.churn} boards={boards} />
+            <Interventions rows={stats.interventions} />
           </>
         )}
       </div>

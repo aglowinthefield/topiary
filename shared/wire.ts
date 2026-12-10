@@ -66,7 +66,8 @@ export type ReviewWait = z.infer<typeof reviewWait>;
  * `agent_approved`: the agent reviewer approved the latest attempt and only your Approve is left. The agent reviewer
  * handed the attempt to you with `changes_requested` (it asked for changes the card can no longer be sent back for),
  * `review_stopped` (it stopped before a verdict, so Review again may be all it needs) or `needs_you` (anything else: a
- * check only a person can make, or work Topiary would not review).
+ * check only a person can make, or work Topiary would not review). `resolve_threads`: the pushed PR's checks pass and only
+ * its unresolved review threads (`prUnresolvedThreads`) stop it merging, so it waits on you to resolve them on GitHub.
  */
 const reviewAction = z.enum([
   "pr_ready",
@@ -75,6 +76,7 @@ const reviewAction = z.enum([
   "needs_you",
   "changes_requested",
   "review_stopped",
+  "resolve_threads",
 ]);
 export type ReviewAction = z.infer<typeof reviewAction>;
 /**
@@ -82,6 +84,7 @@ export type ReviewAction = z.infer<typeof reviewAction>;
  * `prPushedRunId` is the run whose work Approve last pushed to the PR; a newer run needs Approve again.
  * `prCiPending` is set while Topiary holds a CI failure to send back to Pi (waiting for the other checks to settle).
  * `prClosedNumber` is the closed PR the card ran again past; sync ignores it, so Approve opens a new one.
+ * `prUnresolvedThreads` counts the open PR's unresolved review threads when they are all that stops it merging, else 0.
  */
 const cardPullRequest = {
   prOverrideUrl: z.string().nullable(),
@@ -96,6 +99,7 @@ const cardPullRequest = {
   autoMergeRefusal: z.string().nullable(),
   prPushedRunId: z.string().nullable(),
   prCiPending: z.number(),
+  prUnresolvedThreads: z.number(),
   conflictRepairs: z.number(),
   conflictRepairFailures: z.number(),
   conflictRepairRunId: z.string().nullable(),
@@ -300,6 +304,37 @@ const churnRow = z.strictObject({
   topCards: z.array(churnCard),
 });
 export type ChurnRow = z.infer<typeof churnRow>;
+/** Ways Topiary steps into a run or card on its own, in the order Statistics lists them. */
+export const interventionKinds = [
+  "stuck_steer",
+  "wrap_up",
+  "send_back",
+  "hook_send_back",
+  "ci_fix",
+  "conflict_repair",
+  "retry",
+  "kept_handoff",
+  "known_gaps",
+] as const;
+const interventionKind = z.enum(interventionKinds);
+export type InterventionKind = z.infer<typeof interventionKind>;
+/**
+ * One kind of intervention in range. `cost` is the spend of the runs it started. `merged`, `closed` and `open` count
+ * its distinct cards by how they ended. `reachedReview` and `timedOut` count the runs it steered, for the stuck steer
+ * and the wrap-up message only, and are null for the other kinds.
+ */
+const interventionRow = z.strictObject({
+  kind: interventionKind,
+  count: z.number(),
+  runsStarted: z.number(),
+  cost: z.number(),
+  merged: z.number(),
+  closed: z.number(),
+  open: z.number(),
+  reachedReview: z.number().nullable(),
+  timedOut: z.number().nullable(),
+});
+export type InterventionRow = z.infer<typeof interventionRow>;
 export const stats = z
   .strictObject({
     days: z.number().nullable(),
@@ -343,6 +378,8 @@ export const stats = z
     ),
     /** Newest week first; within a week, the busiest board first. */
     churn: z.array(churnRow),
+    /** Every intervention kind, in `interventionKinds` order, zeros included. */
+    interventions: z.array(interventionRow),
   })
   .meta({ id: "Stats" });
 export type Stats = z.infer<typeof stats>;

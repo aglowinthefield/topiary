@@ -1,3 +1,4 @@
+import { restorableWorktree } from "./finished-worktrees.js";
 import { execFile } from "node:child_process";
 import { command, worktrunkVersion } from "./platform.js";
 import { existsSync } from "node:fs";
@@ -5,8 +6,9 @@ import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import type { AutoReviewJob, Board, Card, RepoBoard, Run } from "./board.js";
 import { githubRepo, parsePullRequestUrl } from "./github-url.js";
-import { githubMarkdown } from "./github-markdown.js";
+import { asRole, githubMarkdown, type Role } from "./github-markdown.js";
 import { withKnownGaps } from "./pr-draft.js";
+import { reviewRecord, settleReviewRecord, type ChangedPaths } from "./review-record.js";
 import { adviseOnFirstLine } from "./failure-summary.js";
 import { conflictRepairRefusal, loopGuards } from "./repo-limits.js";
 import { redact } from "./secrets.js";
@@ -20,6 +22,12 @@ export type PullRequest = {
   number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; mergedAt: string | null;
   mergeCommit: { oid: string } | null; headRefName: string; headRefOid?: string; isDraft?: boolean;
   statusCheckRollup?: Check[]; mergeable?: RepoPullRequest["mergeable"]; comments?: PrComment[];
+  /**
+   * The unresolved review threads when they are all that stops the merge: GitHub reports it BLOCKED with no review
+   * decision against it, no conflict and no draft. 0 otherwise, or when the sync did not ask. `threadsUnread`: GitHub
+   * reports it blocked that way, but Topiary could not read every thread and found none unresolved, so it can't tell.
+   */
+  threadsBlock?: number; threadsUnread?: boolean;
   /** Why GitHub could not return the checks or the comments this time, when it could not; the field is then unset. */
   checksError?: string; commentsError?: string;
 };
@@ -74,6 +82,13 @@ function run(bin: string, args: string[], cwd?: string, timeout = 60_000): Promi
   });
 }
 const git = async (repo: string, ...args: string[]) => (await run("git", ["-C", repo, ...args])).stdout.trim();
+/**
+ * The review record's `ChangedPaths` in `repo`. Raw and NUL-separated: Git quotes a path with unusual characters
+ * (café.txt) in its plain output, and trimming would change one that starts or ends with a space, so neither would
+ * match the finding's path.
+ */
+export const changedPaths = (repo: string): ChangedPaths => async (tree, commit, paths) =>
+  (await run("git", ["-C", repo, "--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", tree, commit, "--", ...paths])).stdout.split("\0").filter(Boolean);
 async function isAncestor(repo: string, ancestor: string, descendant: string): Promise<boolean> {
   try { await run("git", ["-C", repo, "merge-base", "--is-ancestor", ancestor, descendant]); return true; }
   catch (error) { if ((error as { exitCode?: unknown }).exitCode === 1) return false; throw error; }
@@ -218,6 +233,7 @@ const checkPageFields = "pageInfo { hasNextPage endCursor } nodes { ...CardCheck
  * left out, comments. Leaving them out is the lighter query a PR falls back to when the full one fails.
  */
 const cardPrFragment = (comments: boolean) => `fragment CardPr on PullRequest { number url state mergedAt mergeCommit { oid } headRefName headRefOid isDraft mergeable
+  mergeStateStatus reviewDecision reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved } }
   commits(last: 1) { nodes { commit { id statusCheckRollup { contexts(first: 100) { ${checkPageFields} } } } } }${comments ? `
   comments(last: 100) { nodes { id createdAt authorAssociation author { login } body } }
   reviews(last: 50) { nodes { id submittedAt authorAssociation author { login } body comments(first: 100) { nodes { id createdAt authorAssociation author { login } body path line originalLine } } } }` : ""}
@@ -239,7 +255,8 @@ type ContextNode = { __typename: string; name?: string; status?: string; conclus
 // GraphQL nulls a field it failed to resolve, so every connection and list item may be missing.
 type List<T> = { nodes?: (T | null)[] | null } | null | undefined;
 type Contexts = { pageInfo?: { hasNextPage: boolean; endCursor: string | null } | null } & List<ContextNode>;
-type PrNode = Omit<PullRequest, "statusCheckRollup" | "comments" | "checksError" | "commentsError"> & {
+type PrNode = Omit<PullRequest, "statusCheckRollup" | "comments" | "checksError" | "commentsError" | "threadsBlock" | "threadsUnread"> & {
+  mergeStateStatus?: string; reviewDecision?: string | null; reviewThreads?: List<{ isResolved: boolean }> & { pageInfo?: { hasNextPage?: boolean } | null };
   commits?: List<{ commit: { id: string; statusCheckRollup: { contexts: Contexts } | null } }>;
   comments?: List<CommentNode>; reviews?: List<CommentNode & { comments?: List<CommentNode> }>;
 };
@@ -275,11 +292,15 @@ function readComments(comments: PrNode["comments"], reviews: PrNode["reviews"]):
  * still settles; an error in any other field fails the PR. `leftOut` says why the query asked for no comments. `more` is
  * where its checks continue past the first page.
  */
-function pullRequestFromNode(node: PrNode, errors: { field: unknown; message: string }[], leftOut?: string): { pr: PullRequest; more?: { commit: string; after: string } } | Error {
+function pullRequestFromNode(node: PrNode, errors: { field: unknown; message: string }[], leftOut?: string): { pr: PullRequest; more?: { commit: string; after: string }; moreThreads?: boolean } | Error {
   const failed = (...fields: string[]) => errors.filter(error => fields.includes(String(error.field))).map(error => error.message).join("; ");
   const other = errors.filter(error => !["commits", "comments", "reviews"].includes(String(error.field)));
   if (other.length) return new Error(messages(other));
-  const { commits, comments, reviews, ...pr } = node;
+  const { commits, comments, reviews, mergeStateStatus, reviewDecision, reviewThreads, ...pr } = node;
+  // A required review or one asking for changes blocks the merge too, and resolving threads would not lift it. Past
+  // the first 100 threads the count is only a start: `moreThreads` has `cardPullRequests` read the rest.
+  const blocked = mergeStateStatus === "BLOCKED" && !pr.isDraft && pr.mergeable !== "CONFLICTING" && reviewDecision !== "CHANGES_REQUESTED" && reviewDecision !== "REVIEW_REQUIRED";
+  const threadsBlock = blocked ? reviewThreads?.nodes?.filter(thread => thread && !thread.isResolved).length ?? 0 : 0;
   let checksError = failed("commits"), page: { checks: Check[]; next?: string } | undefined, commit: { id: string } | undefined;
   if (!checksError) {
     try {
@@ -293,8 +314,9 @@ function pullRequestFromNode(node: PrNode, errors: { field: unknown; message: st
   const read = leftOut || failed("comments", "reviews") ? undefined : readComments(comments, reviews);
   const commentsError = leftOut || failed("comments", "reviews") || (read ? "" : "GitHub returned an incomplete list of comments or reviews");
   return {
-    pr: { ...pr, ...page ? { statusCheckRollup: page.checks } : { checksError }, ...read ? { comments: read } : { commentsError } },
+    pr: { ...pr, threadsBlock, ...page ? { statusCheckRollup: page.checks } : { checksError }, ...read ? { comments: read } : { commentsError } },
     more: page?.next && commit ? { commit: commit.id, after: page.next } : undefined,
+    moreThreads: blocked && !!reviewThreads?.pageInfo?.hasNextPage,
   };
 }
 
@@ -318,6 +340,17 @@ function methodFromConfig(found: ConfigFields | null | undefined): MergeMethod {
   return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && Object.hasOwn(parsed, "merge") ? "trunk" : "direct";
 }
 const mainChecksQuery = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ref(qualifiedName: "refs/heads/main") { target { oid ... on Commit { statusCheckRollup { state } } } } } }`;
+const reviewThreadsQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+  reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved root: comments(first: 1) { nodes { databaseId body } } latest: comments(last: 1) { nodes { body } } } }
+} } }`;
+/** gh sends this preview for `mergeStateStatus` too; GitHub's schema still lists the field under it. */
+const mergeInfoPreview = "Accept: application/vnd.github.merge-info-preview+json";
+/** Pages of 100 review threads `reviewThreads` reads at most. */
+const maxThreadPages = 10;
+/** One review thread on a PR: its GraphQL id, its first comment's REST id and body, and its latest comment's body. */
+type ReviewThread = { id: string; isResolved: boolean; commentId: number; first: string; last: string };
+/** A PR's review threads as read; `complete` is false when more followed than `maxThreadPages` pages hold. */
+export type ReviewThreads = { threads: ReviewThread[]; complete: boolean };
 const mergeStateQuery = `query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) {
   state isDraft baseRefName headRefName headRepository { nameWithOwner } headRefOid mergeable isMergeQueueEnabled isInMergeQueue autoMergeRequest { enabledAt }
   mergedBy { login } mergeCommit { oid parents { totalCount } }
@@ -423,7 +456,7 @@ ${lookups.map((lookup, i) => typeof lookup === "number" ? `  p${i}: pullRequest(
 }
 ${cardPrFragment(!leftOut)}`;
     type Found = Record<string, PrNode | { nodes?: (PrNode | null)[] | null } | null>;
-    const out = await this.graphql<{ repository: Found | null; config?: ConfigFields | null }>(["-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`,
+    const out = await this.graphql<{ repository: Found | null; config?: ConfigFields | null }>(["-H", mergeInfoPreview, "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`,
       ...lookups.flatMap((lookup, i) => [typeof lookup === "number" ? "-F" : "-f", `p${i}=${lookup}`])]);
     if (config) {
       let method: MergeMethod | null = null;
@@ -449,7 +482,27 @@ ${cardPrFragment(!leftOut)}`;
     });
     await this.moreChecks(results.filter((result): result is { pr: PullRequest; more: { commit: string; after: string } } =>
       !!result && !(result instanceof Error) && !!result.more && result.pr.state === "OPEN"));
+    for (const result of results) if (result && !(result instanceof Error) && result.moreThreads && result.pr.state === "OPEN") await this.moreThreads(repo, result.pr);
     return results.map(result => result instanceof Error || !result ? result : result.pr);
+  }
+  /**
+   * Counts the unresolved threads of a blocked PR with more than 100, which `reviewThreads` reads in bounded pages. A
+   * partial read is logged, never taken as the whole: unresolved threads it found still block, and finding none leaves
+   * the PR `threadsUnread`.
+   */
+  private async moreThreads(repo: string, pr: PullRequest): Promise<void> {
+    let why: string;
+    try {
+      const read = await this.reviewThreads(repo, pr.number);
+      pr.threadsBlock = read.threads.filter(thread => !thread.isResolved).length;
+      if (read.complete) return;
+      why = `GitHub returned the first ${read.threads.length} and more follow`;
+    } catch (error) {
+      if (error instanceof GhSignedOutError) throw error;
+      why = reason(error);
+    }
+    console.error(`[sync ${repo}] could not read every review thread of #${pr.number}: ${why}`);
+    if (!pr.threadsBlock) pr.threadsUnread = true;
   }
   /**
    * Reads open PRs' checks past their first 100: each round is one query holding the next page of every PR still paging,
@@ -566,9 +619,54 @@ ${checkFragment}`;
   async ready(repo: string, number: number): Promise<void> {
     await this.gh(["pr", "ready", String(number), "--repo", repo]);
   }
+  /** Turns an open PR back into a draft, so nobody queues work no one approved. */
+  async markDraft(repo: string, number: number): Promise<void> {
+    await this.gh(["pr", "ready", String(number), "--repo", repo, "--undo"]);
+  }
   /** Posts a comment on a PR. The body may quote an agent's report, so it is redacted. */
   async comment(repo: string, number: number, body: string): Promise<void> {
     await this.gh(["pr", "comment", String(number), "--repo", repo, "--body", commentBody(body)]);
+  }
+  /**
+   * Posts an inline review comment on `commit` of a PR: on `line` of `path` in the new file, or on the whole file when
+   * there is no line. GitHub refuses a line outside the PR's diff. The body is redacted.
+   */
+  async reviewComment(repo: string, number: number, commit: string, path: string, line: number | undefined, body: string): Promise<number> {
+    return Number(await this.gh(["api", "-X", "POST", `repos/${repo}/pulls/${number}/comments`, "-f", `body=${commentBody(body)}`, "-f", `commit_id=${commit}`, "-f", `path=${path}`,
+      ...(line ? ["-F", `line=${line}`, "-f", "side=RIGHT"] : ["-f", "subject_type=file"]), "--jq", ".id"]));
+  }
+  /** Replies in the thread of inline review comment `commentId` (its first comment's REST id). The body is redacted. */
+  async replyToReviewComment(repo: string, number: number, commentId: number, body: string): Promise<void> {
+    await this.gh(["api", "-X", "POST", `repos/${repo}/pulls/${number}/comments/${commentId}/replies`, "-f", `body=${commentBody(body)}`, "--jq", ".id"]);
+  }
+  /**
+   * A PR's review threads, oldest first. Reads at most `maxThreadPages` pages: a PR with more threads, or a page that
+   * says more follow without a cursor, comes back in part and says so.
+   */
+  async reviewThreads(repo: string, number: number): Promise<ReviewThreads> {
+    const [owner, name] = repo.split("/"), found: ReviewThread[] = [];
+    type Node = { id: string; isResolved?: boolean; root?: { nodes?: { databaseId?: number; body?: string }[] }; latest?: { nodes?: { body?: string }[] } } | null;
+    type Pr = { reviewThreads?: { pageInfo?: { hasNextPage?: boolean; endCursor?: string | null }; nodes?: Node[] } };
+    let after: string | undefined;
+    for (let page = 0; page < maxThreadPages; page++) {
+      const out = await this.graphql<{ repository?: { pullRequest?: Pr | null } | null }>(["-f", `query=${reviewThreadsQuery}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, ...(after ? ["-f", `after=${after}`] : [])]);
+      const pr = out.data.repository?.pullRequest;
+      if (out.errors?.length || !pr) throw new Error(messages(out.errors) || `GitHub did not return pull request #${number}`);
+      for (const node of pr.reviewThreads?.nodes ?? []) {
+        const root = node?.root?.nodes?.[0];
+        if (node && root?.databaseId) found.push({ id: node.id, isResolved: !!node.isResolved, commentId: root.databaseId, first: root.body ?? "", last: node.latest?.nodes?.[0]?.body ?? "" });
+      }
+      const next = pr.reviewThreads?.pageInfo;
+      if (!next?.hasNextPage) return { threads: found, complete: true };
+      if (!next.endCursor) break;
+      after = next.endCursor;
+    }
+    return { threads: found, complete: false };
+  }
+  /** Resolves a review thread by its GraphQL id. */
+  async resolveReviewThread(threadId: string): Promise<void> {
+    const out = await this.graphql<unknown>(["-f", "query=mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }", "-f", `id=${threadId}`]);
+    if (out.errors?.length) throw new Error(messages(out.errors));
   }
   /** Reacts to a comment or review found by `cardPullRequests`, by its GraphQL node id. */
   async reactToNode(nodeId: string): Promise<void> {
@@ -603,9 +701,9 @@ ${checkFragment}`;
   async editPullRequestBody(repo: string, number: number, body: string): Promise<void> {
     await this.gh(["pr", "edit", String(number), "--repo", repo, "--body", redact(body)]);
   }
-  /** Opens a PR ready for review and returns its URL. The title and body are redacted. `gh` errors (title rules, permissions) are thrown verbatim. */
-  async create(repo: string, branch: string, title: string, body: string): Promise<string> {
-    const output = await this.gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main", "--title", redact(title), "--body", redact(body)]);
+  /** Opens a PR, ready for review or as a draft, and returns its URL. The title and body are redacted. `gh` errors (title rules, permissions) are thrown verbatim. */
+  async create(repo: string, branch: string, title: string, body: string, draft = false): Promise<string> {
+    const output = await this.gh(["pr", "create", "--repo", repo, "--head", branch, "--base", "main", "--title", redact(title), "--body", redact(body), ...(draft ? ["--draft"] : [])]);
     const url = output.trim().split("\n").reverse().find(line => parsePullRequestUrl(line.trim()));
     if (!url) throw new Error(`gh pr create did not print a pull request URL: ${output.trim().slice(0, 500)}`);
     return url.trim();
@@ -617,9 +715,9 @@ ${checkFragment}`;
  * that changed nothing), since a new comment notifies and an edit does not. Routine progress goes on the status comment
  * (`updatePullRequestStatus`). A comment that fails to post never blocks the work; it is logged.
  */
-async function commentOnPullRequest(github: GitHub, repo: string, number: number | null | undefined, body: string): Promise<void> {
+async function commentOnPullRequest(github: GitHub, repo: string, number: number | null | undefined, role: Role | null, body: string): Promise<void> {
   if (!number) return;
-  try { await postPullRequestComment(github, repo, number, body); }
+  try { await postPullRequestComment(github, repo, number, role, body); }
   catch (error) { console.error(`Could not comment on ${repo}#${number}: ${error instanceof Error ? error.message : String(error)}`); }
 }
 
@@ -632,7 +730,7 @@ const between = (body: string, start: string, end: string) => {
   return from < 0 || to < 0 ? undefined : body.slice(from + start.length, to);
 };
 function statusBody(cardId: string, lines: string[], summary: string | undefined): string {
-  return [statusStart(cardId), "Topiary's progress on this pull request. Routine steps are added here; anything that needs a person gets its own comment.", "",
+  return [statusStart(cardId), asRole("creator", "Topiary's progress on this pull request. Routine steps are added here; anything that needs a person gets its own comment."), "",
     ...lines.slice(-maxStatusLines), statusEnd,
     ...(summary ? [`${summaryStart}\n<details><summary>Latest run summary</summary>\n\n${summary}\n\n</details>\n${summaryEnd}`] : []),
     "", "Posted by Topiary"].join("\n");
@@ -714,9 +812,9 @@ export function syncKnownGaps(github: GitHub, board: Board, cardId: string, repo
   return next;
 }
 /** Like `commentOnPullRequest`, but a failure to post is thrown, for comments that must not be lost. */
-export function postPullRequestComment(github: GitHub, repo: string, number: number, body: string): Promise<void> {
+export function postPullRequestComment(github: GitHub, repo: string, number: number, role: Role | null, body: string): Promise<void> {
   // Text only: GitHub's image proxy can't reach a Topiary server, so it can't show the packaged icons.
-  return github.comment(repo, number, `${githubMarkdown(body)}\n\nPosted by Topiary`);
+  return github.comment(repo, number, `${githubMarkdown(asRole(role, body))}\n\nPosted by Topiary`);
 }
 
 /** Runs a reaction; one that fails is logged, never blocking the work it acknowledges. */
@@ -1026,10 +1124,13 @@ export class GitHubSync {
       // main's checks drive the pause banner every pass, whether or not a card is ready to merge.
       if (repoBoard.autoMergeEnabled) await this.mergingPaused(repoBoard, repo);
       for (const pending of this.board.listPendingHandoffs(repoBoard.repo)) {
-        try { await postPullRequestComment(this.github, repo, pending.prNumber, pending.handoff); this.board.setHandoffPending(pending.runId, false); }
+        try { await postPullRequestComment(this.github, repo, pending.prNumber, "reviewer", pending.handoff); this.board.setHandoffPending(pending.runId, false); }
         catch (error) { console.error(`Could not post the reviewer's findings on ${repo}#${pending.prNumber}: ${error instanceof Error ? error.message : String(error)} (retrying)`); }
       }
       for (const due of this.board.listKnownGapsPending(repoBoard.repo)) await syncKnownGaps(this.github, this.board, due.cardId, repo, due.prNumber);
+      for (const due of this.board.listReviewThreadsPending(repoBoard.repo)) {
+        if (await this.settleReviewThreads(repoBoard.repo, repo, due.cardId, due.prNumber)) this.board.clearReviewThreadsPending(due.cardId, due.pending);
+      }
       await this.settleCards(repoBoard, repo);
       // After the fast-forward, not from `onMerged`: a card checked against main must see the main the merge produced.
       if (await fastForwardMain(repoBoard.repo)) {
@@ -1043,6 +1144,22 @@ export class GitHubSync {
       const message = error instanceof Error ? error.message : String(error);
       if (this.board.getBoard(boardId)?.integrationError !== message) console.error(`GitHub sync for ${repoBoard.repo}: ${message}`);
       this.board.setIntegrationError(boardId, message);
+    }
+  }
+  /**
+   * Answers and resolves the open threads of findings the card's reviews settled since its PR opened, against the PR
+   * head this pass fetched (server/review-record.ts). True once nothing is left to try again.
+   */
+  private async settleReviewThreads(repoPath: string, repo: string, cardId: string, number: number): Promise<boolean> {
+    const latest = this.board.listRuns(cardId)[0];
+    const record = latest && reviewRecord(this.board.listReviewRounds(cardId, latest.id), this.board.fixList(cardId) ?? []);
+    if (!record?.findings.some(item => item.state !== "open")) return true;
+    try {
+      const head = await git(repoPath, "rev-parse", "--verify", `refs/remotes/origin/topiary/${cardId}^{commit}`);
+      return await settleReviewRecord(this.github, repo, number, head, await git(repoPath, "rev-parse", `${head}^{tree}`), record);
+    } catch (error) {
+      console.error(`Could not settle the review threads on ${repo}#${number}: ${reason(error)} (retrying)`);
+      return false;
     }
   }
   private async settleCards(repoBoard: RepoBoard, repo: string): Promise<void> {
@@ -1075,11 +1192,13 @@ export class GitHubSync {
     // Checks GitHub could not return this time keep the card's last known state, and send nothing back or drop nothing.
     const checks = pr.checksError ? card.prChecks : checksState(pr);
     if (pr.state !== "MERGED" && card.prState === "MERGED" && card.prNumber === pr.number) return;
+    // A card reopened after this PR's merge was settled waits for the PR its next Approve opens.
+    if (pr.state === "MERGED" && this.board.settledPullRequest(card.id) === pr.number) return;
     if (pr.state === "OPEN") {
       const refusal = this.refusal(card, pr.headRefOid);
-      if (refusal) { this.board.recordPullRequest(card.id, { ...pr, checks, error: refusal }); return; }
+      if (refusal) { this.board.recordPullRequest(card.id, { ...pr, checks, error: refusal, threads: pr.threadsBlock }); return; }
       // A Failed card's open PR is a person's to finish: record it, but start no fix or conflict-repair runs.
-      if (card.status === "failed") { this.board.recordPullRequest(card.id, { ...pr, checks }); return; }
+      if (card.status === "failed") { this.board.recordPullRequest(card.id, { ...pr, checks, threads: pr.threadsBlock }); return; }
       if (await this.pushCiFix(card, pr, repo)) return;
       const fresh = this.board.getCard(card.id) ?? card;
       const comments = await this.sendBackComments(fresh, pr, repo);
@@ -1090,7 +1209,7 @@ export class GitHubSync {
       if (this.board.held(card.id) || this.board.getCard(card.id)?.prState === "MERGED") return;
       console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} open checks=${checks}${ci.pending ? " ci-pending" : ""}${ci.rework ? " sending-back" : ""}${ci.error ? ` note=${ci.error.slice(0, 160)}` : ""}`);
       // A refusal of this head stays on the card whatever later polls find, since that head is never tried again.
-      this.board.recordPullRequest(card.id, { ...pr, checks, error: ci.error ?? this.refusal(this.board.getCard(card.id) ?? fresh, pr.headRefOid), ciPending: ci.pending || !!ci.rework });
+      this.board.recordPullRequest(card.id, { ...pr, checks, error: ci.error ?? this.refusal(this.board.getCard(card.id) ?? fresh, pr.headRefOid), ciPending: ci.pending || !!ci.rework, threads: pr.threadsBlock });
       if (ci.rework) {
         try { await ci.rework(); }
         catch (error) { this.board.recordPullRequestError(card.id, `Topiary could not start a fix run yet: ${error instanceof Error ? error.message : String(error)}. It retries on the next sync, and the failures go to whichever run starts next.`); }
@@ -1152,6 +1271,8 @@ export class GitHubSync {
    * exact tree at the PR head on the latest attempt, every check it left for a person is ticked, the head is the commit
    * Topiary pushed for that attempt, the card has no local work beyond it, and GitHub reports, live, that the PR still
    * targets main at that head with no conflict, no merge queue and passing combined checks, while main is not paused.
+ * Unresolved review threads that GitHub says block the merge wait for the operator to resolve them, and refuse nothing;
+ * so does a blocked PR whose threads Topiary could not all read.
    * The card's own conditions are read again after the last await and the merge starts in the same step, holding the card
    * so no run starts while gh works (runs/I1). A refusal is kept on the card and that head is never tried again.
    */
@@ -1160,6 +1281,8 @@ export class GitHubSync {
     // The PR list's rollup is only a cheap first filter; GitHub's live combined state for the head decides below.
     // A queued PR waits for its queue; Topiary takes it out before it pushes a new attempt.
     if (!head || checks !== "passing" || this.refusal(card, head) || this.board.queuesOf(repo, pr.number).length) return {};
+    // GitHub would refuse it, and that refusal would keep Topiary off this head; the card waits on the operator instead.
+    if (pr.threadsBlock || pr.threadsUnread) return {};
     // The method and the count of ended pushes are fixed before any lookup: a change to either during them is seen below.
     const method = this.board.getBoard(repoBoard.id)?.mergeMethod, pushes = this.github.pushesEnded(repo, pr.headRefName);
     if (!method) return { error: "Topiary does not merge this pull request automatically yet: it could not read how this repository merges pull requests from main's config on GitHub, and retries on the next sync." };
@@ -1227,7 +1350,7 @@ export class GitHubSync {
     if (after.state !== "MERGED") return refuse(`gh pr merge exited without error, but the pull request is still ${after.state.toLowerCase()}${after.isInMergeQueue ? " and in the merge queue" : after.autoMerge ? " with automatic merging turned on" : ""}`);
     console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} merged automatically at ${short} (attempt ${run.attempt})`);
     this.board.noteCard(card.id, `Topiary squash-merged pull request #${pr.number} automatically: ${why}`);
-    await commentOnPullRequest(this.github, repo, pr.number, `Topiary squash-merged this pull request because **Merge automatically** is on for this board and every condition held: ${why}. No person merged it.`);
+    await commentOnPullRequest(this.github, repo, pr.number, null, `Topiary squash-merged this pull request because **Merge automatically** is on for this board and every condition held: ${why}. No person merged it.`);
     return {};
   }
   /**
@@ -1392,7 +1515,7 @@ export class GitHubSync {
     } catch (error) { blocked = `the card's worktree could not be read (${error instanceof Error ? error.message : String(error)})`; }
     if (blocked) {
       console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: a request is waiting: ${blocked}`);
-      if (this.board.firstTime([`wait:${card.id}:${latest}`]).length) await commentOnPullRequest(this.github, repo, pr.number, `Topiary read the request above but can't hand it to the card's coding agent yet: ${blocked}. It will be sent on a later sync once the card is clean at the pull request head.`);
+      if (this.board.firstTime([`wait:${card.id}:${latest}`]).length) await commentOnPullRequest(this.github, repo, pr.number, "creator", `Topiary read the request above but can't hand it to the card's coding agent yet: ${blocked}. It will be sent on a later sync once the card is clean at the pull request head.`);
       return { blockMerge: true };
     }
     console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} has ${requests.length} requested change(s) from ${[...new Set(requests.map(item => item.author))].join(", ")}`);
@@ -1414,12 +1537,16 @@ export class GitHubSync {
     const head = pr.headRefOid;
     if (!this.rework || card.prOverrideUrl || !head || this.board.getCiFeedback(card.id)?.source === "ci") return undefined;
     const worktree = join(this.dataDir, "worktrees", card.id);
-    if (!existsSync(worktree)) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree, so no conflict repair from here`); return undefined; }
+    // A card whose worktree was removed when it finished, then reopened, is judged by its kept branch; the repair run checks
+    // the branch out again (`Worker.start`).
+    const kept = !existsSync(worktree);
+    if (kept && !restorableWorktree(card.repo, this.dataDir, card.id)) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: no card worktree to repair in or restore, so no conflict repair from here`); return undefined; }
     let mainTip: string;
     try {
-      if (await git(worktree, "rev-parse", "HEAD") !== head || await git(worktree, "status", "--porcelain")) return undefined;
-      mainTip = await git(worktree, "rev-parse", "origin/main");
-      if (await isAncestor(worktree, mainTip, head)) return undefined;
+      if (kept) { if (await git(card.repo, "rev-parse", "--verify", "--quiet", `refs/heads/topiary/${card.id}`) !== head) return undefined; }
+      else if (await git(worktree, "rev-parse", "HEAD") !== head || await git(worktree, "status", "--porcelain")) return undefined;
+      mainTip = await git(kept ? card.repo : worktree, "rev-parse", "origin/main");
+      if (await isAncestor(kept ? card.repo : worktree, mainTip, head)) return undefined;
     } catch { return undefined; }
     if (pr.mergeable !== "CONFLICTING") return undefined;
     const key = head, short = head.slice(0, 12);
@@ -1438,7 +1565,7 @@ export class GitHubSync {
     // GitHub can still report the previous conflict after main moves. Only queue work if these tips conflict.
     const files: string[] = [];
     let details = "";
-    try { await git(worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", head, mainTip); return undefined; }
+    try { await git(kept ? card.repo : worktree, "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", head, mainTip); return undefined; }
     catch (error) {
       if ((error as { exitCode?: unknown }).exitCode !== 1) return undefined;
       // Raw stdout, NUL-delimited: the merged tree's id, then each conflicted path with its real spelling.
@@ -1449,7 +1576,7 @@ export class GitHubSync {
     if (refusal) {
       this.board.markConflictHandled(card.id, `${key}!`);
       this.board.recordConflictEvents(card.id, files);
-      await commentOnPullRequest(this.github, repo, pr.number, `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary stopped repairing it automatically because ${refusal}. A person needs to resolve it.`);
+      await commentOnPullRequest(this.github, repo, pr.number, "creator", `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary stopped repairing it automatically because ${refusal}. A person needs to resolve it.`);
       return said(`The pull request conflicts with main${files.length ? ` in ${files.join(", ")}` : ""}; ${refusal}, so a person needs to resolve it.`);
     }
     if (this.board.hasReviewHandoff(card.id)) return {};
@@ -1494,7 +1621,7 @@ export class GitHubSync {
     } catch { return {}; }
     if (card.ciReworks >= maxCiReworks) {
       this.board.markCiHandled(card.id, head);
-      await commentOnPullRequest(this.github, repo, pr.number, `CI is still failing at ${head.slice(0, 12)} (${failures.map(checkName).join(", ")}) after ${maxCiReworks} automatic fix runs. Topiary has stopped sending it back; a person needs to take it from here.`);
+      await commentOnPullRequest(this.github, repo, pr.number, "creator", `CI is still failing at ${head.slice(0, 12)} (${failures.map(checkName).join(", ")}) after ${maxCiReworks} automatic fix runs. Topiary has stopped sending it back; a person needs to take it from here.`);
       return { error: limit };
     }
     const sections: string[] = [];
@@ -1540,7 +1667,7 @@ export class GitHubSync {
       if (failed === false) return false; // Clean against the pinned tip; no human resolution needed.
       const report = (run.report ?? "").trim();
       const what = run.ciFix === 2 ? "conflict with main" : "CI failure";
-      await commentOnPullRequest(this.github, repo, pr.number, `The automatic fix run for the ${what} at ${(pr.headRefOid ?? "").slice(0, 12)} made no change, so nothing was pushed. A person needs to ${run.ciFix === 2 ? "resolve the conflict" : "decide whether to rerun the failed checks or fix it by hand"}.${report ? `\n\nThe agent's report:\n\n${report.slice(0, 3000).split("\n").map(line => `> ${line}`).join("\n")}` : ""}`);
+      await commentOnPullRequest(this.github, repo, pr.number, "creator", `The automatic fix run for the ${what} at ${(pr.headRefOid ?? "").slice(0, 12)} made no change, so nothing was pushed. A person needs to ${run.ciFix === 2 ? "resolve the conflict" : "decide whether to rerun the failed checks or fix it by hand"}.${report ? `\n\nThe agent's report:\n\n${report.slice(0, 3000).split("\n").map(line => `> ${line}`).join("\n")}` : ""}`);
       return false;
     }
     if (!this.autoApprove) return false;

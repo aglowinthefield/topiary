@@ -10,7 +10,7 @@
 //   secret may be starting in is held back until the next text shows whether it is one.
 // - stderr.log: the redacted tail of Pi's stderr.
 // - stop-reason: why the run is stopping, written by the server or by this shim, first one wins.
-// - wrap-up-sent: claimed by whichever of the server and this shim sends the wrap-up message first.
+// - wrap-up-sent: claimed by whichever of the server and this shim sends the wrap-up message first, holding when it was sent.
 // - pi-exit.json: how Pi exited, written the moment it does; from then on the deadline and wrap-up no longer apply.
 // - exit.json: how Pi exited, written once nothing of Pi's process group, or of the run's systemd scope, is left.
 //
@@ -142,7 +142,7 @@ process.on("SIGTERM", stop);
 const watchdog = setInterval(() => { writeInfo(); if (!existsSync(dir) || existsSync(file("stop-reason"))) { clearInterval(watchdog); stop(); } }, 200);
 const at = (time, action) => setTimeout(action, Math.max(0, time - Date.now()));
 const wrapUp = at(wrapUpAt, () => {
-  try { writeFileSync(file("wrap-up-sent"), "", { flag: "wx" }); } catch { return; }
+  try { writeFileSync(file("wrap-up-sent"), new Date().toISOString(), { flag: "wx" }); } catch { return; }
   try { writeFileSync(`${mailbox}.shim.tmp`, wrapUpMessage); renameSync(`${mailbox}.shim.tmp`, mailbox); } catch { /* The server's notice still shows it was due. */ }
 });
 const timeout = at(deadline, () => { noteStop(timeoutLabel); stop(); });

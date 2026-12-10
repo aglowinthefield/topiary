@@ -1,5 +1,0 @@
-- Approve on a local board no longer freezes the server. Git's commit, merge and push, with the repository's hooks, filters and fsmonitor, run while the board, the API and other runs carry on.
-- Approves on one board still run one at a time, in the order they arrive. While Approve works on a card, starting a run on it, commenting, requesting changes, closing it, Withdraw and agent review are refused, the board's integration settings can't change, and a restart waits for it.
-- Topiary checks that the repository root still has `main` checked out after Git prepares its conditional update of `refs/heads/main`. Before, Git could fast-forward or rebase whichever branch was checked out, and Approve still marked the card Done.
-- This covers every update of local `main`: Approve's merge, bringing `main` level with `origin/main`, resetting it to `origin/main`, and a pull-request board's fast-forward after a sync.
-- An automatic conflict repair that the agent reviewer approved waits in Review for you if its settings stop allowing it while the merge runs, such as unattended review being turned off.

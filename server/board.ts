@@ -14,12 +14,13 @@ import type { MergeMethod, QueueMethod } from "../shared/merge-method.js";
 import { isProviderFailureKind, type ProviderFailureKind } from "./provider-failure.js";
 import { clipMiddle, isManualStop, isRunTimeout, summarizeFailure } from "./failure-summary.js";
 import { addWebhookSecret, redact, redactValue, settlePending, splitPending } from "./secrets.js";
-import { bySeverity, findingsMarkdown, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
+import { bySeverity, findingsMarkdown, readCriteria, readFindings, type CriterionCheck, type Finding, type StoredFinding } from "../shared/findings.js";
+import type { ReviewRound } from "./review-record.js";
 import { parsePlan } from "../src/plan.js";
 import { validateStaleReviewDays } from "../src/stale-review.js";
 import { classifyRuns, type RunKind } from "../src/run-kinds.js";
 import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/repo-appearance.js";
-import { parseTime, type StatsInput } from "./stats.js";
+import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
 import { awaitsAutoReview, deriveStage, handoffText, Lifecycle, logAfterCommit, reviewable, transaction, type ReviewFacts } from "./lifecycle.js";
@@ -124,7 +125,7 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
@@ -184,6 +185,15 @@ const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoRe
 /** Where a card was created: the board's own UI, or anywhere else (CLI, chat, agents, GitHub, plans). */
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
+/** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry. */
+const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
+/** How the card event `keepAutoReview` writes begins: a kept hand-off, which Statistics counts from it. */
+const keptHandoffNote = "Kept the agent reviewer's hand-off";
+/**
+ * The start lines of the automatic retries that start at once (server/worker.ts): the narration-free retry and the
+ * automatic fresh-session recovery. The group that matched holds the attempt retried.
+ */
+const automaticRetryStart = /^Attempt \d+ started (?:without the narration instruction, in a fresh session, because Anthropic blocked attempt (\d+) as reverse engineering|in a fresh session to recover from attempt (\d+)'s rejected session history \(automatic\))$/;
 
 /**
  * Whether a run's Pi process may still be running. On Linux a PID counts only while its working directory is the run's
@@ -339,7 +349,7 @@ export class Board {
       this.settleConflictRepair(run.cardId, run.id, true);
       this.explain(run.cardId, "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed");
     } else {
-      this.explain(run.cardId, "The server restarted while Pi was running; its process is gone, so the card was released and will start again");
+      this.explain(run.cardId, restartRetryNote);
       this.queueStart(run.cardId, { why: `after a server restart cut off attempt ${run.attempt}` });
     }
   }
@@ -507,19 +517,20 @@ export class Board {
     const card = this.getCard(cardId);
     if (!card) throw new Error("Card not found");
     if (card.status === "done" || card.status === "archived") throw new Error("This card is already Done");
-    if (this.merging.has(cardId) || (card.prState === "MERGED" && !this.wasIntegrated(cardId))) throw new Error("Wait for the pull request merge to finish");
+    if (this.merging.has(cardId) || this.mergeUnsettled(cardId)) throw new Error("Wait for the pull request merge to finish");
     const { value, pr } = pullRequestLink(url);
     const board = this.boardForRepo(card.repo), repo = board && githubRepo(board.remoteUrl);
     if (pr && repo && pr.repo.toLowerCase() !== repo.toLowerCase()) throw new Error(`Pull request is in ${pr.repo}, but this board's remote is ${repo}`);
-    this.db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, updatedAt=? WHERE id=?")
+    this.db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, updatedAt=? WHERE id=?")
       .run(value || null, pr?.number ?? null, value || null, now(), cardId);
     return this.getCard(cardId)!;
   }
-  recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean }): void {
+  /** `threads` is the count of unresolved review threads when they alone block the merge (`prUnresolvedThreads`). */
+  recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number }): void {
     // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
-    this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=? WHERE id=?
-      AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id))`)
-      .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, cardId, pr.state, pr.number);
+    this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
+      AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
+      .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
   }
   /**
    * Topiary pushed `runId`'s work to the card's PR. `sha` is the commit it pushed, or null when the PR head is not a
@@ -708,14 +719,17 @@ export class Board {
   /**
    * The PR merged and its merge commit is on origin/main: the card is Done. With `cleanup`, the caller is about to
    * remove the worktree and branch, and the card cannot be reopened (or so run again) until it calls `endCleanup`.
+   * A card reopened after an earlier PR merged settles its new PR in place of that one.
    */
   recordPullRequestMerge(cardId: string, candidate: string, mergeCommit: string, cleanup: boolean): Card {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if ((card?.status !== "review" && card?.status !== "failed") || !run || this.wasIntegrated(cardId) || this.approvalPending(cardId)) throw new Error("Card changed during pull request reconciliation");
-      this.db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)")
-        .run(cardId, run.id, candidate, mergeCommit, now());
+      if ((card?.status !== "review" && card?.status !== "failed") || !run || (card.prNumber !== null && this.settledPullRequest(cardId) === card.prNumber) || card.locallyMerged || this.approvalPending(cardId))
+        throw new Error("Card changed during pull request reconciliation");
+      this.db.prepare(`INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt, prNumber) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
+        .run(cardId, run.id, candidate, mergeCommit, now(), card.prNumber);
       this.db.prepare("UPDATE cards SET status='done', prState='MERGED', prError=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
       this.explain(cardId, `Pull request #${card.prNumber ?? "?"} merged; ${mergeCommit.slice(0, 7)} is on origin/main`);
       this.clearMergeFailure(cardId);
@@ -726,13 +740,23 @@ export class Board {
   }
   /** The merged card's worktree and branch are removed, or removal gave up: it can be reopened again. */
   endCleanup(cardId: string): void { this.cleaningUp.delete(cardId); }
+  /**
+   * Holds a Done or archived card while `FinishedWorktrees` removes its worktree, so it can't be reopened and run
+   * meanwhile; `endCleanup` releases it. False when the card is not finished or is already held.
+   */
+  beginFinishedCleanup(cardId: string): boolean {
+    const status = this.getCard(cardId)?.status;
+    if (this.cleaningUp.has(cardId) || this.holds.has(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
+    this.cleaningUp.add(cardId);
+    return true;
+  }
   /** Done cards on this board that Topiary merged into local main (`approvals.merged=1`), with the approved candidate. */
-  listLocalMerges(repo: string): { card: Card; candidate: string }[] {
-    const rows = this.db.prepare(`SELECT approvals.cardId, approvals.candidate FROM approvals JOIN cards ON cards.id=approvals.cardId
+  listLocalMerges(repo: string): { card: Card; candidate: string; runId: string }[] {
+    const rows = this.db.prepare(`SELECT approvals.cardId, approvals.candidate, approvals.runId FROM approvals JOIN cards ON cards.id=approvals.cardId
       WHERE cards.repo=? AND cards.status='done' AND approvals.merged=1
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE external_integrations.cardId=cards.id)
-      ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string }[];
-    return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate }));
+      ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string; runId: string }[];
+    return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate, runId: row.runId }));
   }
   /**
    * A locally merged card was published as a pull request: drop the local integration record and move it back to
@@ -744,8 +768,9 @@ export class Board {
       const card = this.getCard(cardId);
       const approval = this.db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
       if (card?.status !== "done" || approval?.candidate !== candidate) throw new Error("Card changed while publishing; reload it and retry");
+      if (this.cleaningUp.has(cardId)) throw new Error("Topiary is removing this finished card's worktree; publish it once that finishes");
       this.db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
-      this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prPushedRunId=?, updatedAt=? WHERE id=?")
+      this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
         .run(pr.number, pr.url, approval.runId, now(), cardId);
       this.explain(cardId, `Local merge published as pull request #${pr.number}; Done again once it merges`);
       this.clearMergeFailure(cardId);
@@ -1047,9 +1072,11 @@ export class Board {
    * `setAutoPullRequest`. With auto-review on, the agent reviewer goes first: its approval opens the PR itself, and a
    * card it sends back reruns, so only a run whose review ended in a hand-off to a person (or that no review covers,
    * because it finished before auto-review was turned on) is a candidate here.
-   * Only a card's first PR is opened this way: updating a pushed PR still takes Approve (CI fixes excepted, which
-   * GitHub sync pushes), and so does replacing a PR that closed unmerged. Each run is tried once, and a card at most `loopGuards.autoPullRequestPushes` times, so a pre-push
-   * hook that keeps refusing the agent's fixes cannot loop forever.
+   * Every attempt Topiary has not pushed is a candidate, so a card's open pull request always holds its latest work, as
+   * a draft until it is approved (see `Integration.openPullRequest`). Replacing a PR that closed unmerged still takes
+   * Approve. A CI fix or conflict repair is GitHub sync's to push, unless the reviewer handed it to a person, which
+   * sync refuses. Each run is tried once, and at most `loopGuards.autoPullRequestPushes` runs since the card's last push,
+   * so a pre-push hook that keeps refusing the agent's fixes cannot loop forever.
    */
   listAutoPullRequestCandidates(): { card: Card; run: Run }[] {
     return this.listBoards().flatMap(repoBoard => [...this.awaitingAutoPullRequest(repoBoard)])
@@ -1062,16 +1089,17 @@ export class Board {
    */
   private *awaitingAutoPullRequest(repoBoard: RepoBoard): Generator<{ cardId: string; run: Run }> {
     if (repoBoard.integration !== "github-pr" || !repoBoard.autoPullRequestEnabled) return;
-    const cards = this.db.prepare(`SELECT id, prOverrideUrl, prPushedRunId, prClosedNumber FROM cards WHERE repo=? AND status='review'`).all(repoBoard.repo) as Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber">[];
+    const cards = this.db.prepare(`SELECT id, prOverrideUrl, prPushedRunId, prClosedNumber, prState FROM cards WHERE repo=? AND status='review'`).all(repoBoard.repo) as Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber" | "prState">[];
     for (const card of cards) {
       const run = this.listRuns(card.id)[0];
       if (run && this.awaitsAutoPullRequest(repoBoard, card, run)) yield { cardId: card.id, run };
     }
   }
-  private awaitsAutoPullRequest(repoBoard: RepoBoard, card: Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber">, run: Run): boolean {
-    const attempts = this.db.prepare("SELECT COUNT(*) AS n, SUM(runId=?) AS tried FROM auto_pull_requests WHERE cardId=?").get(run.id, card.id) as { n: number; tried: number | null };
+  private awaitsAutoPullRequest(repoBoard: RepoBoard, card: Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber" | "prState">, run: Run): boolean {
+    const attempts = this.db.prepare(`SELECT COUNT(*) AS n, SUM(claims.runId=?) AS tried FROM auto_pull_requests claims JOIN runs ON runs.id=claims.runId
+      WHERE claims.cardId=? AND runs.attempt > COALESCE((SELECT attempt FROM runs WHERE id=?), 0)`).get(run.id, card.id, card.prPushedRunId ?? "") as { n: number; tried: number | null };
     return run.status === "review" && !!run.finishedAt && !!repoBoard.autoPullRequestEnabledAt && run.finishedAt > repoBoard.autoPullRequestEnabledAt &&
-      !run.ciFix && !card.prOverrideUrl && !card.prPushedRunId && !card.prClosedNumber && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
+      (!run.ciFix || this.autoReviewHandoff(run.id) !== null) && !card.prOverrideUrl && card.prPushedRunId !== run.id && !card.prClosedNumber && card.prState !== "MERGED" && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
       !this.hasRequestedChanges(card.id, run.id) && !this.hasDraftReviewComments(card.id, run.id) && !this.agentReviewPending(repoBoard, card.id, run);
   }
   /** Whether the agent reviewer still has a say on this run before a pull request may open: it is queued, running, or sent the card back. */
@@ -1223,7 +1251,7 @@ export class Board {
     };
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
-      const { failedError, failedKind, knownGapsPending: _pending, ...fields } = row;
+      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
       const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
@@ -1237,12 +1265,12 @@ export class Board {
   }
   /**
    * Every run, agent review (not hand-offs reused without one) and card, for the Statistics page and /metrics to aggregate; see server/stats.ts.
-   * `churn` adds what only the Statistics churn panel reads: each run's kind and whether Topiary timed it out or a person stopped it, and each send-back's text.
-   * It reads card history and review comments, so /metrics leaves it off.
+   * `churn` adds what only the Statistics page reads: each run's kind and whether Topiary timed it out or a person stopped it, each send-back's text,
+   * and every orchestration intervention. It reads card history and review comments, so /metrics leaves it off.
    */
   statsInput({ churn = false } = {}): StatsInput {
-    const rows = this.db.prepare(`SELECT cards.repo AS repo, runs.id, runs.cardId, runs.attempt, runs.status, runs.startedBy, runs.agent, runs.ciFix, runs.startedAt, runs.finishedAt, runs.cost, runs.inputTokens, runs.outputTokens, runs.cacheReadTokens, runs.cacheWriteTokens, runs.cacheTasks, runs.cacheHits, runs.cacheSavedMs${churn ? ", runs.recoveryOf, runs.error" : ""} FROM runs JOIN cards ON cards.id=runs.cardId WHERE runs.startedAt IS NOT NULL`).all() as (Omit<StatsInput["runs"][number], "kind" | "timedOut" | "stopped"> & { recoveryOf?: string | null; error?: string | null })[];
-    const reviews = this.db.prepare(`SELECT cards.repo AS repo, job.cardId, job.state, job.agent, job.startedAt, job.finishedAt, job.cost${churn ? ", job.details, job.changes" : ""} FROM auto_review_jobs job JOIN cards ON cards.id=job.cardId WHERE job.reusedFrom=''`).all() as (StatsInput["reviews"][number] & { details?: string; changes?: string })[];
+    const rows = this.db.prepare(`SELECT cards.repo AS repo, runs.id, runs.cardId, runs.attempt, runs.status, runs.startedBy, runs.agent, runs.ciFix, runs.startedAt, runs.finishedAt, runs.cost, runs.inputTokens, runs.outputTokens, runs.cacheReadTokens, runs.cacheWriteTokens, runs.cacheTasks, runs.cacheHits, runs.cacheSavedMs${churn ? ", runs.recoveryOf, runs.error, runs.retryScheduled" : ""} FROM runs JOIN cards ON cards.id=runs.cardId WHERE runs.startedAt IS NOT NULL`).all() as (Omit<StatsInput["runs"][number], "kind" | "timedOut" | "stopped"> & { recoveryOf?: string | null; error?: string | null; retryScheduled?: number })[];
+    const reviews = this.db.prepare(`SELECT cards.repo AS repo, job.cardId, job.state, job.agent, job.startedAt, job.finishedAt, job.cost${churn ? ", job.runId, job.details, job.changes" : ""} FROM auto_review_jobs job JOIN cards ON cards.id=job.cardId WHERE job.reusedFrom=''`).all() as (StatsInput["reviews"][number] & { runId?: string; details?: string; changes?: string })[];
     const input = {
       cards: this.db.prepare(`SELECT repo, id, title, status, createdAt, updatedAt, reviewRounds, ciReworks, attempts FROM (SELECT cards.*, (SELECT COUNT(*) FROM runs WHERE runs.cardId=cards.id) AS attempts, (SELECT COUNT(DISTINCT rc.runId) FROM review_comments rc WHERE rc.cardId=cards.id AND rc.state='requested') AS reviewRounds FROM cards)`).all() as StatsInput["cards"],
       closes: this.db.prepare(`SELECT cards.repo AS repo, e.at, e.closeReason AS reason FROM card_events e JOIN cards ON cards.id=e.cardId WHERE e.closeReason IS NOT NULL`).all() as StatsInput["closes"],
@@ -1257,18 +1285,80 @@ export class Board {
     for (const row of rows) byCard.set(row.cardId, [...(byCard.get(row.cardId) ?? []), row]);
     const kinds = new Map<string, RunKind>();
     for (const [cardId, runs] of byCard) for (const [id, kind] of classifyRuns(runs, events.get(cardId) ?? [], requested)) kinds.set(id, kind);
+    // Only a send-back saves the reviewer's requested changes, as reviewerSendBacks counts them. Its reason follows one of
+    // two prefixes: the send-back's own, or the one handOffSendBack writes when the rerun could not start.
+    const judged = reviews.map(({ runId = "", details = "", changes = "", ...review }) => {
+      const comments = redactValue(readFindings(changes)).map(finding => [finding.title, finding.why, finding.fix].filter(Boolean).join("\n"));
+      const reason = details.replace(/^(?:Sent back to the implementer|Agent requested changes, but the rerun could not start): /, "");
+      return { runId, review: { ...review, sendBack: comments.length ? `${reason}\n${comments.join("\n")}`.trim() : null } };
+    });
     return {
       ...input,
       // Timeouts and stops come from the line Topiary writes when it stops a run, as the worker reads it to continue a timed-out session.
-      runs: rows.map(({ recoveryOf: _recoveryOf, error = null, ...row }) => ({ ...row, kind: kinds.get(row.id) ?? "first", timedOut: isRunTimeout(error), stopped: isManualStop(error) })),
-      // Only a send-back saves the reviewer's requested changes, as reviewerSendBacks counts them. Its reason follows one of
-      // two prefixes: the send-back's own, or the one handOffSendBack writes when the rerun could not start.
-      reviews: reviews.map(({ details = "", changes = "", ...review }) => {
-        const comments = redactValue(readFindings(changes)).map(finding => [finding.title, finding.why, finding.fix].filter(Boolean).join("\n"));
-        const reason = details.replace(/^(?:Sent back to the implementer|Agent requested changes, but the rerun could not start): /, "");
-        return { ...review, sendBack: comments.length ? `${reason}\n${comments.join("\n")}`.trim() : null };
-      }),
+      runs: rows.map(({ recoveryOf: _recoveryOf, error = null, retryScheduled: _retry, ...row }) => ({ ...row, kind: kinds.get(row.id) ?? "first", timedOut: isRunTimeout(error), stopped: isManualStop(error) })),
+      reviews: judged.map(item => item.review),
+      interventions: this.interventions(rows, kinds, events, judged),
     };
+  }
+  /**
+   * Every orchestration intervention, for Statistics. Those Topiary already stores are derived here, and each links the
+   * run it started only when that run's start line says it is that intervention's:
+   * - CI fixes and conflict repairs from `runs.ciFix`, and hook send-backs from the other runs of kind ci_fix.
+   * - Reviewer send-backs from `auto_review_jobs`, with the next attempt when it is a send-back.
+   * - Automatic retries from all four ways Topiary starts one: a provider backoff (`runs.retryScheduled`, taken up by
+   *   auto-pickup), a server restart (`restartRetryNote`, then `queueStart`), and the narration-free retry and the
+   *   automatic fresh-session recovery, which start at once and say so in their start lines (server/worker.ts).
+   * - Kept hand-offs from the card event `keepAutoReview` writes (`keptHandoffNote`), on the run current then.
+   * The rest come from the `interventions` table (`recordIntervention`). A card ends merged when it was integrated
+   * (`wasIntegrated`), closed when it is Done without that, and open otherwise.
+   */
+  private interventions(runs: { id: string; cardId: string; attempt: number; ciFix: number; startedBy: string; startedAt: string; finishedAt: string | null; retryScheduled?: number }[], kinds: Map<string, RunKind>,
+    events: Map<string, { reason: string }[]>, reviews: { runId: string; review: { cardId: string; startedAt: string; finishedAt: string | null; sendBack?: string | null } }[]): StatsIntervention[] {
+    const cards = new Map((this.db.prepare(`SELECT id, repo, CASE WHEN status NOT IN ${finishedStatuses} THEN 'open'
+        WHEN EXISTS (SELECT 1 FROM approvals WHERE approvals.cardId=cards.id AND approvals.merged=1) OR EXISTS (SELECT 1 FROM external_integrations x WHERE x.cardId=cards.id) THEN 'merged'
+        ELSE 'closed' END AS ending FROM cards`).all() as { id: string; repo: string; ending: StatsIntervention["ending"] }[]).map(card => [card.id, card]));
+    const key = (cardId: string, attempt: number) => `${cardId}\t${attempt}`;
+    const byId = new Map(runs.map(run => [run.id, run])), byAttempt = new Map(runs.map(run => [key(run.cardId, run.attempt), run]));
+    const startLines = new Map<string, string>();
+    for (const [cardId, list] of events) for (const { reason } of list) { const attempt = /^Attempt (\d+) started/.exec(reason)?.[1]; if (attempt) startLines.set(key(cardId, Number(attempt)), reason); }
+    /** The attempt after `run` when its start line matches `line`, given that attempt's number. */
+    const successor = (run: { cardId: string; attempt: number } | undefined, line: (attempt: number) => RegExp) => {
+      const next = run && byAttempt.get(key(run.cardId, run.attempt + 1));
+      return next && line(next.attempt).test(startLines.get(key(next.cardId, next.attempt)) ?? "") ? next : undefined;
+    };
+    /** The card's run current at `at`: its latest started by then. */
+    const current = (cardId: string, at: string) => {
+      const time = parseTime(at) ?? Infinity;
+      return runs.filter(run => run.cardId === cardId && (parseTime(run.startedAt) ?? Infinity) <= time).sort((a, b) => b.attempt - a.attempt)[0];
+    };
+    const found = this.db.prepare("SELECT cardId, runId, kind, at, NULL AS startedRunId FROM interventions").all() as Omit<StatsIntervention, "repo" | "ending">[];
+    const notes = this.db.prepare("SELECT cardId, at, reason FROM card_events WHERE reason=? OR substr(reason, 1, ?)=?").all(restartRetryNote, keptHandoffNote.length, keptHandoffNote) as { cardId: string; at: string; reason: string }[];
+    for (const note of notes) {
+      const run = current(note.cardId, note.at);
+      if (!run) continue;
+      if (note.reason !== restartRetryNote) { found.push({ cardId: note.cardId, runId: run.id, kind: "kept_handoff", at: note.at, startedRunId: null }); continue; }
+      const retry = successor(run, () => new RegExp(`^Attempt \\d+ started after a server restart cut off attempt ${run.attempt}$`));
+      found.push({ cardId: note.cardId, runId: run.id, kind: "retry", at: note.at, startedRunId: retry?.id ?? null });
+    }
+    for (const run of runs) {
+      const kind = run.ciFix === 2 ? "conflict_repair" : run.ciFix === 1 ? "ci_fix" : kinds.get(run.id) === "ci_fix" ? "hook_send_back" : null;
+      if (kind) found.push({ cardId: run.cardId, runId: run.id, kind, at: run.startedAt, startedRunId: run.id });
+      // A person's Start uses up a scheduled retry, so only auto-pickup's start is the retry.
+      if (run.retryScheduled) found.push({ cardId: run.cardId, runId: run.id, kind: "retry", at: run.finishedAt ?? run.startedAt, startedRunId: successor(run, attempt => new RegExp(`^Attempt ${attempt} started by auto-pickup$`))?.id ?? null });
+      const retried = automaticRetryStart.exec(startLines.get(key(run.cardId, run.attempt)) ?? "")?.slice(1).find(Boolean);
+      const of = retried && byAttempt.get(key(run.cardId, Number(retried)));
+      if (of) found.push({ cardId: run.cardId, runId: of.id, kind: "retry", at: run.startedAt, startedRunId: run.id });
+    }
+    for (const { runId, review } of reviews) {
+      if (!review.sendBack) continue;
+      const rerun = byId.get(runId) && byAttempt.get(key(review.cardId, byId.get(runId)!.attempt + 1));
+      found.push({ cardId: review.cardId, runId, kind: "send_back", at: review.finishedAt ?? review.startedAt, startedRunId: rerun && kinds.get(rerun.id) === "send_back" ? rerun.id : null });
+    }
+    return found.flatMap(item => { const card = cards.get(item.cardId); return card ? [{ ...item, repo: card.repo, ending: card.ending }] : []; });
+  }
+  /** Records an intervention that leaves no other mark; see `interventions`. A plain write: it never changes a card's stage. */
+  recordIntervention(cardId: string, runId: string, kind: "stuck_steer" | "wrap_up" | "known_gaps", at = now()): void {
+    this.db.prepare("INSERT INTO interventions(cardId, runId, kind, at) VALUES (?, ?, ?, ?)").run(cardId, runId, kind, at);
   }
   /** A card's agent reviews for the UI, newest first, with their findings redacted as `getReviewerChanges` reads them. */
   listAutoReviewJobs(cardId: string): AutoReviewJob[] {
@@ -1313,9 +1403,10 @@ export class Board {
           SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
           FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
           .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
-      this.db.exec("COMMIT");
+      // In the same transaction: this event is how Statistics counts the keep.
       const source = this.getRun(this.getAutoReviewJob(runId)?.reusedFrom || runId);
-      if (kept) this.noteCard(cardId, `Kept the agent reviewer's hand-off${source && source.id !== runId ? ` on attempt ${source.attempt}` : ""} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
+      if (kept) this.noteCard(cardId, `${keptHandoffNote}${source && source.id !== runId ? ` on attempt ${source.attempt}` : ""} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
+      this.db.exec("COMMIT");
       return kept;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
@@ -1373,6 +1464,42 @@ export class Board {
   /** How many times the agent reviewer has sent this card back to its implementer. */
   reviewerSendBacks(cardId: string): number {
     return (this.db.prepare(`SELECT ${reviewerSendBackCount} AS n FROM cards WHERE id=?`).get(cardId) as { n: number } | undefined)?.n ?? 0;
+  }
+  /** Records an agent review that reached a verdict as one of its card's review rounds, redacted field by field. */
+  /** On a card with an open pull request, the round may settle findings its threads hold, so the sync looks again. */
+  recordReviewRound(cardId: string, round: ReviewRound): void {
+    this.transaction(() => {
+      this.db.prepare("INSERT INTO review_rounds(cardId, runId, at, verdict, reason, reviewedTree, findings, fixItems, criteria) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(cardId, round.runId, now(), round.verdict, redact(round.reason).slice(0, 4000), round.reviewedTree, JSON.stringify(redactValue(round.findings)), JSON.stringify(round.fixItems), JSON.stringify(redactValue(round.criteria)));
+      this.queueReviewThreads(cardId);
+    });
+  }
+  /**
+   * Marks the card's open pull request as due for its review threads to be settled (`reviewThreadsPending`): after a
+   * review round, a push, or a posting that left a settled thread open. A no-op without an open pull request.
+   */
+  queueReviewThreads(cardId: string): void {
+    this.db.prepare("UPDATE cards SET reviewThreadsPending=reviewThreadsPending+1 WHERE id=? AND prNumber IS NOT NULL AND prState='OPEN'").run(cardId);
+  }
+  /** Cards on this repository whose open pull request, from their own branch, is due for its review threads to be settled. */
+  listReviewThreadsPending(repo: string): { cardId: string; prNumber: number; pending: number }[] {
+    return this.db.prepare("SELECT id AS cardId, prNumber, reviewThreadsPending AS pending FROM cards WHERE repo=? AND reviewThreadsPending>0 AND prNumber IS NOT NULL AND prState='OPEN' AND prOverrideUrl IS NULL")
+      .all(repo) as { cardId: string; prNumber: number; pending: number }[];
+  }
+  /** The threads are settled as of `pending`; a round or push since keeps the card due. */
+  clearReviewThreadsPending(cardId: string, pending: number): void {
+    this.db.prepare("UPDATE cards SET reviewThreadsPending=0 WHERE id=? AND reviewThreadsPending=?").run(cardId, pending);
+  }
+  /** The card's review rounds up to and including those of attempt `runId`, oldest first, redacted as they are decoded. */
+  listReviewRounds(cardId: string, runId: string): ReviewRound[] {
+    const rows = this.db.prepare(`SELECT r.runId, r.verdict, r.reason, r.reviewedTree, r.findings, r.fixItems, r.criteria FROM review_rounds r JOIN runs ON runs.id=r.runId
+      WHERE r.cardId=? AND runs.attempt <= (SELECT attempt FROM runs WHERE id=?) ORDER BY r.id`).all(cardId, runId) as Record<keyof ReviewRound, string>[];
+    return rows.map(row => {
+      const findings = readFindings(row.findings), items = (() => { try { return JSON.parse(row.fixItems) as unknown; } catch { return []; } })();
+      // A change's fix-list item stays with it only while the list reads in order; findings that no longer read drop it.
+      const fixItems = Array.isArray(items) && items.length === findings.length ? items.map(item => Number.isInteger(item) ? item as number : null) : findings.map(() => null);
+      return redactValue({ ...row, findings, fixItems, criteria: readCriteria(row.criteria) });
+    });
   }
   /**
    * Changes the agent reviewer requested on this run, if any, blockers first. Redacted as they are decoded: a row stored
@@ -1991,6 +2118,19 @@ export class Board {
   getApproval(cardId: string): Approval | undefined {
     return this.db.prepare("SELECT * FROM approvals WHERE cardId=? AND merged=0").get(cardId) as Approval | undefined;
   }
+  /** The pull request whose merge GitHub sync settled for this card most recently, or null. */
+  settledPullRequest(cardId: string): number | null {
+    return (this.db.prepare("SELECT prNumber FROM external_integrations WHERE cardId=?").get(cardId) as { prNumber: number | null } | undefined)?.prNumber ?? null;
+  }
+  /**
+   * The card's linked PR merged and GitHub sync has not settled that very merge yet, so nothing may run, push or relink
+   * until it does. An earlier PR's settlement doesn't count; a merge into local main does.
+   */
+  mergeUnsettled(cardId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM cards WHERE id=? AND prState='MERGED'
+      AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=cards.id AND merged=1)
+      AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber)`).get(cardId);
+  }
   wasIntegrated(cardId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM approvals WHERE cardId=? AND merged=1 UNION SELECT 1 FROM external_integrations WHERE cardId=?").get(cardId, cardId);
   }
@@ -2074,7 +2214,7 @@ export class Board {
       // dependency gate (runs/I1), whatever the card's lane or earlier attempts.
       if (card.blocked) throw this.blockedError(cardId);
       if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry Approve and merge into local main");
-      if (card.prState === "MERGED" && !this.wasIntegrated(cardId)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
+      if (this.mergeUnsettled(cardId)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
       if (this.merging.has(cardId)) throw new Error("Topiary is merging this card's pull request; wait for the merge to finish");
       if (this.db.prepare("SELECT 1 FROM auto_review_jobs WHERE cardId=? AND state='running' LIMIT 1").get(cardId))
         throw new Error("Agent review is in progress; wait for its result before running Pi again");
@@ -2102,7 +2242,7 @@ export class Board {
       this.db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
       // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
       if (card.prState === "CLOSED" && !card.prOverrideUrl)
-        this.db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0 WHERE id=?").run(cardId);
+        this.db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?").run(cardId);
       // Any run, however started, is the attempt a queued start asked for; it must not start another later.
       this.db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId);
       // A waiting automatic conflict repair is this run when Topiary started it, and void when a person did.

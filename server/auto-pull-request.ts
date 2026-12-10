@@ -2,11 +2,12 @@ import type { Board, Card } from "./board.js";
 import { adviseOnFirstLine } from "./failure-summary.js";
 
 /**
- * Opens the pull request for Review cards on github-pr boards that turned on automatic pull requests (see
- * `Board.listAutoPullRequestCandidates`), without waiting for Approve. `draft` writes the title and body, which can take
+ * Pushes each attempt of a Review card on a github-pr board that turned on automatic pull requests (see
+ * `Board.listAutoPullRequestCandidates`), without waiting for Approve, opening its pull request or updating the open
+ * one. What it pushes nobody approved, so the pull request stays a draft until an approval marks it ready. `draft` writes the title and body, which can take
  * minutes; afterwards the card and board are reloaded and the push only happens if the card is still eligible. `push`
  * pushes like Approve does and returns the card. With auto-review on, the agent reviewer goes first; a run it handed to a
- * person gets a pull request, and `push` receives the reviewer's findings to post on it. A failure stays on the card's pull request error and History for a person.
+ * person gets a draft pull request, and `push` receives the reviewer's findings to post on it. A failure stays on the card's pull request error and History for a person.
  */
 export type PullRequestDraft = { title: string; body: string };
 export class AutoPullRequest {
@@ -56,14 +57,17 @@ export class AutoPullRequest {
   private async process(card: Card, runId: string): Promise<void> {
     try {
       const fingerprint = this.fingerprint(card), optedInAt = this.board.boardForRepo(card.repo)?.autoPullRequestEnabledAt;
-      const drafted = await this.draft(card, fingerprint);
+      // An open pull request keeps its title and body, so only a new one is drafted.
+      const update = card.prState === "OPEN" && !!card.prNumber;
+      const drafted = update ? { title: card.title, body: card.body } : await this.draft(card, fingerprint);
       const fresh = this.refreshed(card, runId, optedInAt);
-      // A run the agent reviewer handed to a person opens for human review, with the findings first.
+      // A run the agent reviewer handed to a person carries its findings: first in a new PR, as a comment on an open one.
       const handoff = this.board.boardForRepo(card.repo)?.autoReviewEnabled ? this.board.autoReviewHandoff(runId) ?? undefined : undefined;
       const opened = await this.push(fresh, fingerprint, drafted, handoff);
       if (opened.prUrl && opened.prState === "OPEN") {
-        this.board.noteCard(card.id, handoff ? `Opened ${opened.prUrl} for human review with the agent reviewer's findings` : `Opened ${opened.prUrl} automatically when the run reached Review`);
-        console.log(`Opened ${opened.prUrl} automatically for card ${card.id} in ${card.repo}`);
+        const what = update ? `Pushed attempt ${this.board.getRun(runId)?.attempt ?? ""} to ${opened.prUrl}` : `Opened ${opened.prUrl}`;
+        this.board.noteCard(card.id, `${what} as a draft${handoff ? ", with the agent reviewer's findings for a person" : ""}; an approval marks it ready`);
+        console.log(`${what} automatically for card ${card.id} in ${card.repo}`);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

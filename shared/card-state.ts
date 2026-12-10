@@ -67,6 +67,7 @@ export const reviewActionLabels: Record<ReviewAction, string> = {
   needs_you: "Needs you",
   changes_requested: "Changes requested",
   review_stopped: "Review stopped",
+  resolve_threads: "Resolve threads",
 };
 
 /**
@@ -264,6 +265,9 @@ const waitingCard = (card: Card) => ({
   reviewSince: card.reviewSince,
   updatedAt: card.updatedAt,
   failureSummary: card.failureSummary,
+  // A Review card has no next step while its pull request's checks fail or it was closed; these let a pane say which.
+  prState: card.prState,
+  prChecks: card.prChecks,
 });
 
 /**
