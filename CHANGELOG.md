@@ -2,6 +2,11 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.4 - 2026-12-10
+
+- Topiary no longer opens a second pull request for a card whose pull request was just squash-merged on GitHub. When Approve, an agent approval, a CI fix, an automatic PR or Publish as PR finds the branch's pull request already merged and not yet recorded, it pushes nothing, links the card to that merge, and GitHub sync marks it Done. A card reopened after its pull request merged now goes Done again when its next pull request merges, instead of staying in Review.
+- Each board now sets how many times the agent reviewer may send a card back to its implementer before a request for changes comes to you, under **Reviewer send-backs** in its limits settings. It was fixed at 2; every board now starts at 10.
+
 ## 0.2.3 - 2026-12-09
 
 - Topiary removes the worktree folders of Done and archived cards once they hold no uncommitted work, keeping their branches, so finished cards no longer fill the disk. Running or reopening such a card checks its branch out again, and conflict repair works on a card whose worktree is gone.
