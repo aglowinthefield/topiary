@@ -28,6 +28,7 @@ Deleting a card removes its runs from the totals, which Prometheus reads as a co
 The blocking-call and event-loop metrics come from the server process instead, and start empty on every restart. They show whether synchronous Git calls stall the server:
 
 - `topiary_blocking_call_duration_seconds` times every synchronous child process the server runs, mostly Git, while it holds the event loop. `site` names one call in the source as `<file>.<function>.<step>`, for example `integration.snapshot.add` or `worker.worktreeFingerprint.hash-object`. Each call has its own label, so two Git commands in one function are two series.
+- `topiary_async_call_duration_seconds` times the call sites moved off the event loop, under the same `site` labels. A site that moves leaves `topiary_blocking_call_duration_seconds` and shows up here, so the two side by side show what the move saved.
 - `topiary_event_loop_delay_seconds` is how late a 10 ms timer fired, over the time since the previous scrape. A stall that ends as a scrape arrives counts in that scrape. Two scrapers split the window between them. An idle server reads under 1 ms.
 - A single synchronous call that blocks for more than 250 ms also logs a warning, such as `Blocking call at integration.snapshot.add took 412 ms`, in the Logs view and the journal.
 
@@ -56,6 +57,7 @@ Labels: `repo` is the board's repository path. `agent` is the run's models as To
 | `topiary_active_run_started_seconds` | gauge | `repo`, `card`, `title`, `kind` | Start time in Unix seconds, one series per run, agent review or pull request draft going now. `card` is the card id, `title` its first 80 characters, `kind` is `run`, `agent_review` or `pr_draft`. A `pr_draft` series lasts while Pi writes the title and body, for any card, and not while a draft waits for a slot or is pushed |
 | `topiary_event_loop_delay_seconds` | gauge | `quantile` | Event-loop delay since the last scrape. `quantile` is `0.5`, `0.99`, or `1` for the maximum |
 | `topiary_blocking_call_duration_seconds` | histogram | `site` | Time one synchronous child process blocked the server. Buckets from 5 ms to 2 minutes |
+| `topiary_async_call_duration_seconds` | histogram | `site` | Wall time of one asynchronous child process, which does not block the server. Same buckets |
 
 ## Example queries
 

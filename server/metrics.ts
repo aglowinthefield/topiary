@@ -101,6 +101,7 @@ export function renderMetrics(input: StatsInput, live: Live, version: string, bl
       samples: live.work.map(item => ({ labels: { repo: item.repo, card: item.cardId, title: Array.from(item.title).slice(0, 80).join(""), kind: item.kind }, value: item.startedAt / 1000 })) },
     { name: "topiary_event_loop_delay_seconds", help: "Event-loop delay since the last scrape: quantile 0.5, 0.99, and 1 for the maximum.", type: "gauge", samples: [{ labels: { quantile: "0.5" }, value: blocking.eventLoop.p50 }, { labels: { quantile: "0.99" }, value: blocking.eventLoop.p99 }, { labels: { quantile: "1" }, value: blocking.eventLoop.max }] },
     { name: "topiary_blocking_call_duration_seconds", help: "Time the server was blocked by one synchronous child process (mostly Git), by call site.", type: "histogram", samples: histogram("topiary_blocking_call_duration_seconds", blockingBuckets, blocking.calls.map(row => ({ ...row, labels: { site: row.site } }))) },
+    { name: "topiary_async_call_duration_seconds", help: "Wall time of one asynchronous child process (mostly Git), by call site. It does not block the server.", type: "histogram", samples: histogram("topiary_async_call_duration_seconds", blockingBuckets, blocking.asyncCalls.map(row => ({ ...row, labels: { site: row.site } }))) },
   ];
   return families.map(family => [`# HELP ${family.name} ${family.help}`, `# TYPE ${family.name} ${family.type}`, ...family.samples.map(sample => `${sample.name ?? family.name}${labelText(sample.labels)} ${number(sample.value)}`)].join("\n")).join("\n") + "\n";
 }
