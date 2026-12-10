@@ -519,7 +519,7 @@ export class Board {
     const card = this.getCard(cardId);
     if (!card) throw new Error("Card not found");
     if (card.status === "done" || card.status === "archived") throw new Error("This card is already Done");
-    if (this.merging.has(cardId) || (card.prState === "MERGED" && !this.wasIntegrated(cardId))) throw new Error("Wait for the pull request merge to finish");
+    if (this.merging.has(cardId) || this.mergeUnsettled(cardId)) throw new Error("Wait for the pull request merge to finish");
     const { value, pr } = pullRequestLink(url);
     const board = this.boardForRepo(card.repo), repo = board && githubRepo(board.remoteUrl);
     if (pr && repo && pr.repo.toLowerCase() !== repo.toLowerCase()) throw new Error(`Pull request is in ${pr.repo}, but this board's remote is ${repo}`);
@@ -531,7 +531,7 @@ export class Board {
   recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number }): void {
     // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
     this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
-      AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id))`)
+      AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
       .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
   }
   /**
@@ -721,14 +721,17 @@ export class Board {
   /**
    * The PR merged and its merge commit is on origin/main: the card is Done. With `cleanup`, the caller is about to
    * remove the worktree and branch, and the card cannot be reopened (or so run again) until it calls `endCleanup`.
+   * A card reopened after an earlier PR merged settles its new PR in place of that one.
    */
   recordPullRequestMerge(cardId: string, candidate: string, mergeCommit: string, cleanup: boolean): Card {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if ((card?.status !== "review" && card?.status !== "failed") || !run || this.wasIntegrated(cardId) || this.approvalPending(cardId)) throw new Error("Card changed during pull request reconciliation");
-      this.db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)")
-        .run(cardId, run.id, candidate, mergeCommit, now());
+      if ((card?.status !== "review" && card?.status !== "failed") || !run || (card.prNumber !== null && this.settledPullRequest(cardId) === card.prNumber) || card.locallyMerged || this.approvalPending(cardId))
+        throw new Error("Card changed during pull request reconciliation");
+      this.db.prepare(`INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt, prNumber) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
+        .run(cardId, run.id, candidate, mergeCommit, now(), card.prNumber);
       this.db.prepare("UPDATE cards SET status='done', prState='MERGED', prError=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
       this.explain(cardId, `Pull request #${card.prNumber ?? "?"} merged; ${mergeCommit.slice(0, 7)} is on origin/main`);
       this.clearMergeFailure(cardId);
@@ -2155,6 +2158,19 @@ export class Board {
   getApproval(cardId: string): Approval | undefined {
     return this.db.prepare("SELECT * FROM approvals WHERE cardId=? AND merged=0").get(cardId) as Approval | undefined;
   }
+  /** The pull request whose merge GitHub sync settled for this card most recently, or null. */
+  settledPullRequest(cardId: string): number | null {
+    return (this.db.prepare("SELECT prNumber FROM external_integrations WHERE cardId=?").get(cardId) as { prNumber: number | null } | undefined)?.prNumber ?? null;
+  }
+  /**
+   * The card's linked PR merged and GitHub sync has not settled that very merge yet, so nothing may run, push or relink
+   * until it does. An earlier PR's settlement doesn't count; a merge into local main does.
+   */
+  mergeUnsettled(cardId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM cards WHERE id=? AND prState='MERGED'
+      AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=cards.id AND merged=1)
+      AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber)`).get(cardId);
+  }
   wasIntegrated(cardId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM approvals WHERE cardId=? AND merged=1 UNION SELECT 1 FROM external_integrations WHERE cardId=?").get(cardId, cardId);
   }
@@ -2241,7 +2257,7 @@ export class Board {
       // dependency gate (runs/I1), whatever the card's lane or earlier attempts.
       if (card.blocked) throw this.blockedError(cardId);
       if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry Approve and merge into local main");
-      if (card.prState === "MERGED" && !this.wasIntegrated(cardId)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
+      if (this.mergeUnsettled(cardId)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
       if (this.merging.has(cardId)) throw new Error("Topiary is merging this card's pull request; wait for the merge to finish");
       if (this.db.prepare("SELECT 1 FROM auto_review_jobs WHERE cardId=? AND state='running' LIMIT 1").get(cardId))
         throw new Error("Agent review is in progress; wait for its result before running Pi again");
