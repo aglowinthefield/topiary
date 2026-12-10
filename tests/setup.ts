@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { chromium, webkit } from "playwright";
+import { chromium, webkit, type Page } from "playwright";
 import { posixShell } from "../server/platform.js";
 
 // Tests that start `server/index.ts` reach it on http://127.0.0.1:<port>. When the suite runs inside a Topiary agent, the
@@ -16,6 +16,45 @@ delete process.env.TURBO_RUN_SUMMARY;
 // Inside a Topiary systemd service, a test server would start card runs in real systemd scopes; tests that want
 // that set the worker's scope themselves.
 delete process.env.INVOCATION_ID;
+
+/**
+ * A navigation ends once the app has started, so a test's first locator waits only for what the test asked about.
+ * Other sessions on the machine start and stop Docker containers, and each new network interface makes Chromium abort
+ * requests in flight with net::ERR_NETWORK_CHANGED. When that hits the app's modules, `load` still fires but the app
+ * never starts. "Started" means src/entry.tsx ran: `createRoot` marks `#root` as it runs, and `load` waits for module
+ * scripts, so the mark is there when the navigation returns. It does not wait for anything the app renders, so a test
+ * can still hold /api/settings and check the page before it. A load whose app did not start is tried again, up to three
+ * times, then the navigation fails naming the files that failed. Pages without the app's `#root` are left as they are.
+ */
+/** The app's own files. A failed API call is the test's business, and an aborted request belongs to the page being left. */
+const appFiles = new Set(["document", "script", "stylesheet", "font"]);
+function startAppOnNavigation(page: Page): void {
+  for (const name of ["goto", "reload", "goBack", "goForward"] as const) {
+    const navigate = (page[name] as (...args: unknown[]) => ReturnType<Page["reload"]>).bind(page);
+    (page as unknown as Record<string, unknown>)[name] = async (...args: unknown[]) => {
+      for (let attempt = 1; ; attempt++) {
+        const failed: string[] = [];
+        const record = (request: { url(): string; failure(): { errorText: string } | null; resourceType(): string }) => {
+          const error = request.failure()?.errorText ?? "";
+          if (appFiles.has(request.resourceType()) && error !== "net::ERR_ABORTED") failed.push(`${request.url()} (${error})`);
+        };
+        page.on("requestfailed", record);
+        let response;
+        try { response = await navigate(...args); }
+        catch (error) {
+          if (attempt < 3 && String(error).includes("net::ERR_NETWORK_CHANGED")) continue;
+          throw error;
+        } finally { page.off("requestfailed", record); }
+        const started = await page.evaluate(() => {
+          const root = document.getElementById("root");
+          return !root || Object.keys(root).some(key => key.startsWith("__reactContainer$"));
+        });
+        if (started) return response;
+        if (attempt === 3) throw new Error(`The app did not start after ${attempt} loads${failed.length ? `: ${failed.join(", ")}` : ""}`);
+      }
+    };
+  }
+}
 
 // Loaded by `npm test` before every test file. Tests wait for conditions, not for fixed deadlines: under load (a
 // reviewer's full suite beside other agent runs) an element can take far longer than usual. Playwright's own limit sits
@@ -41,6 +80,11 @@ chromium.launch = async (...args) => {
     const context = await newContext({ serviceWorkers: "block", ...options });
     context.setDefaultTimeout(100_000);
     context.setDefaultNavigationTimeout(100_000);
+    // Pages a test opens itself, and those the app opens (window.open), both start through this.
+    const newPage = context.newPage.bind(context), started = new WeakSet<Page>();
+    const start = (page: Page) => { if (!started.has(page)) { started.add(page); startAppOnNavigation(page); } return page; };
+    context.on("page", start);
+    context.newPage = async () => start(await newPage());
     return context;
   };
   return browser;

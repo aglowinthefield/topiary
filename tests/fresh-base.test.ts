@@ -219,7 +219,7 @@ test("a pull-request review measures the work from the fetched origin/main, not 
   } finally { f.cleanup(); }
 });
 
-test("closing a card while its review fetches origin leaves the worktree alone and starts no reviewer", async () => {
+test("a card that leaves Review while its review fetches origin keeps its worktree and gets no reviewer", async () => {
   const f = boardFor("github-pr");
   try {
     const { card, worktree } = await reviewCandidate(f);
@@ -233,13 +233,15 @@ test("closing a card while its review fetches origin leaves the worktree alone a
     const ran = join(f.dir, "reviewer-ran");
     const ticking = new AutoReview(f.board, new Integration(f.board, f.data), reviewer(f, { verdict: "approve", reason: "ok" }, `touch '${ran}'`)).tick();
     await waitFor(() => existsSync(started));
-    f.board.closeReview(card.id);
+    // A person's Close waits for the review (P1), but GitHub can still close the pull request meanwhile.
+    assert.throws(() => f.board.closeReview(card.id), /Agent review is in progress/);
+    f.board.closePullRequestUnmerged(card.id, "Pull request #1 was closed without merging.");
     writeFileSync(gate, "");
     await ticking;
-    assert.equal(existsSync(ran), false, "no reviewer started on a closed card");
+    assert.equal(existsSync(ran), false, "no reviewer started on a card that left Review");
     assert.equal(git(worktree, "rev-parse", "HEAD"), head, "the branch did not move");
     assert.equal(existsSync(join(worktree, "moved.txt")), false, "main's change was not brought in");
-    assert.equal(f.board.getCard(card.id)?.status, "done");
+    assert.equal(f.board.getCard(card.id)?.status, "failed");
   } finally { f.cleanup(); }
 });
 

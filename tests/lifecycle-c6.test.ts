@@ -9,8 +9,9 @@
 // - tests/drain-start.test.ts: the start route writes a drain row while draining, and it survives the restart.
 // - tests/queued-start-replay.test.ts: the replay starts a drain row, notes a refusal, and re-queues a run-limit refusal as a slot row.
 // - tests/auto-pickup.test.ts: a slot row dropped when its board is removed, and a reviewer send-back started from a slot row.
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { deriveStage, readFacts } from "../server/lifecycle.js";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -334,12 +335,31 @@ test("after Done: reopen goes back to Review only for never-merged work in revie
     }
     assert.equal(f.board.getCard(local.card.id)!.locallyMerged, true, "a reopened local merge keeps its merged approval");
     assert.equal(f.board.wasIntegrated(external.card.id), true);
+    // L4 re-derives the Done stage: closing a reopened merged card keeps its merge record, so it is not done.closed.
+    const stage = (id: string) => deriveStage(readFacts(f.board.sqlite, id)!).stage;
+    for (const [id, merged] of [[local.card.id, "done.merged_local"], [external.card.id, "done.merged_external"], [unrun.id, "done.closed"]]) {
+      f.board.closeReview(id);
+      assert.equal(stage(id), merged);
+      f.board.setStatus(id, "ready");
+    }
 
     // L73 and L74: only Done cards archive, only archived cards restore, a batch moves all or nothing, and restore keeps the merge record.
     const merged = f.ran("Archived after merging", "review");
     f.board.recordExternalIntegration(merged.card.id, merged.run.id, "candidate", "merge");
-    assert.throws(() => f.board.setArchived(f.repo, [merged.card.id, failed.card.id], true), /Only Done cards can be archived/);
+    // The Done card comes first, so the batch archives it before the Ready card refuses: its log and history roll back with it.
+    const history = f.board.listCardEvents(merged.card.id), logged = mock.method(console, "log", () => {});
+    try {
+      assert.throws(() => f.board.setArchived(f.repo, [merged.card.id, failed.card.id], true), /Only Done cards can be archived/);
+    } finally { logged.mock.restore(); }
     assert.equal(f.board.getCard(merged.card.id)!.status, "done", "the refused batch archived nothing");
+    assert.deepEqual(f.board.listCardEvents(merged.card.id), history);
+    assert.deepEqual(logged.mock.calls.map(call => call.arguments), [], "nothing is logged for the rolled-back archive");
+    // A batch that commits logs each move once, after the commit.
+    const shipped = f.ran("Shipped", "review").card;
+    f.board.closeReview(shipped.id);
+    const committed = mock.method(console, "log", () => {});
+    try { f.board.setArchived(f.repo, [shipped.id], true); } finally { committed.mock.restore(); }
+    assert.deepEqual(committed.mock.calls.map(call => call.arguments), [[`[card ${shipped.id.slice(0, 8)}] done -> archived: Archived`]]);
     assert.throws(() => f.board.setArchived(f.repo, [merged.card.id], false), /Only archived cards can be restored/);
     assert.equal(f.board.setArchived(f.repo, [merged.card.id], true)[0].status, "archived");
     assert.throws(() => f.board.setStatus(merged.card.id, "ready"), /Restore this archived card to Done first/);

@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, readFacts, reviewable, type ReviewFacts } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, Lifecycle, logAfterCommit, reviewable, transaction, type ReviewFacts } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -110,14 +110,6 @@ export const checkIndex = (index: number) => Number.isSafeInteger(index) && inde
 export const reviewCommentInput = (path: string, line: number, body: string) =>
   !!body.trim() && body.length <= 1000 && path.length <= 1000 && Number.isSafeInteger(line) && line >= (path ? 1 : 0) && (!!path || line === 0);
 const serverOnlySources = new Set(["manual", "plan", "sentinel", "pr-comment", "conflict-hotspot"]);
-/**
- * Sources whose cards start in Triage: a follow-up is an agent's suggestion nobody has decided on, `api` is a caller that
- * did not say who it is, PR comments and sentinels came from outside, and a conflict hotspot card is Topiary's own
- * question about the repo. Cards from the board (`ui`), the CLI, an
- * accepted plan or a named agent such as Hermes were already decided, so they start in Ready; auto pickup's limits still
- * decide when they run.
- */
-const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", "conflict-hotspot"]);
 const sourceRule = { error: "Source must be a lower-case name of up to 40 letters, digits, dots, dashes or underscores, such as hermes" };
 /** A source from an API caller: a lower-case name of up to 40 letters, digits, dots, dashes or underscores. Absent or null means none. */
 export const cardSource = z.string(sourceRule).regex(/^[a-z0-9][a-z0-9._-]{0,39}$/, sourceRule)
@@ -301,8 +293,14 @@ export class Board {
   /** Cards whose pull request GitHub sync is merging right now. No run starts on one meanwhile (runs/I1). */
   private merging = new Set<string>();
   private readonly approvingPullRequests = new Set<string>();
+  /** The lifecycle owner (server/lifecycle.ts), reading the holds Board still keeps in memory. */
+  private readonly lifecycle: Lifecycle;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
+    this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({
+      hold: this.holds.has(cardId) ? "approve" : this.cleaningUp.has(cardId) ? "cleanup" : null,
+      approvingPullRequest: this.approvingPullRequests.has(cardId),
+    }));
     this.db.exec("PRAGMA journal_mode = WAL");
     migrate(this.db);
     // Preserve old cards and runs. A stored repository path is never reinterpreted against today's cwd.
@@ -1267,8 +1265,8 @@ export class Board {
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
       const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
-      const facts = card.status === "review" ? readFacts(this.db, card.id) : undefined;
-      const { wait: reviewWait, action: reviewAction } = facts ? deriveStage({ ...facts, hold: this.holds.has(card.id) ? "approve" : null, approvingPullRequest: this.approvingPullRequests.has(card.id) }) : { wait: null, action: null };
+      const facts = card.status === "review" ? this.lifecycle.facts(card.id) : undefined;
+      const { wait: reviewWait, action: reviewAction } = facts ? deriveStage(facts) : { wait: null, action: null };
       return { ...card, reviewWait, reviewQueue: reviewQueue(card, reviewWait), reviewAction, startQueued: queued.has(card.id), startQueuedForSlot: queued.get(card.id) ?? false };
     });
   }
@@ -1689,25 +1687,21 @@ export class Board {
     if (existing) return existing;
     if (key !== null && this.db.prepare("SELECT 1 FROM closed_idempotency_keys WHERE repo=? AND key=?").get(input.repo, key))
       throw new CardChangedError("This create was replaced by an edited draft, so its key makes no card");
-    const id = randomUUID(), time = now(), source = input.source ?? sourceFromKey(key) ?? (input.origin === "ui" ? "ui" : "api");
-    const ready = !input.triage && !undecidedSources.has(source);
+    const id = randomUUID(), source = input.source ?? sourceFromKey(key) ?? (input.origin === "ui" ? "ui" : "api");
     this.addRepo(input.repo);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("INSERT INTO cards(id, title, body, repo, status, source, idempotencyKey, createdAt, updatedAt, priority, unseen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
-        .run(id, redact(input.title), redact(input.body), input.repo, ready ? "ready" : "triage", source, key, time, time, parsePriority(input.priority ?? 0), input.origin === "ui" ? 0 : 1);
+    return this.transaction(() => {
+      const status = this.lifecycle.create({ id, title: redact(input.title), body: redact(input.body), repo: input.repo, source, idempotencyKey: key, createdAt: now(),
+        priority: parsePriority(input.priority ?? 0), unseen: input.origin !== "ui", triage: input.triage });
       for (const parent of new Set(input.dependsOn ?? [])) {
         this.checkDependency(this.getCard(id)!, parent);
         this.db.prepare("INSERT INTO card_dependencies(cardId, dependsOn) VALUES (?, ?)").run(id, parent);
       }
       // Created in its lane, so there is no status change to record; a note says why it skipped Triage.
-      if (ready) this.noteCard(id, `Created in Ready: cards from ${source} skip Triage`);
+      if (status === "ready") this.noteCard(id, `Created in Ready: cards from ${source} skip Triage`);
       input.inTransaction?.(this.getCard(id)!);
       // Read before COMMIT: a read that fails after it would report a failure for a card that exists.
-      const made = this.getCard(id)!;
-      this.db.exec("COMMIT");
-      return made;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+      return this.getCard(id)!;
+    });
   }
   /**
    * Settles a create whose reply never arrived: returns the card `key` made, or, when it made none, closes the key so a
@@ -1769,68 +1763,34 @@ export class Board {
         JOIN reach ON d.cardId=reach.id JOIN cards parent ON parent.id=d.dependsOn WHERE parent.status='triage')
       SELECT cards.id FROM reach JOIN cards ON cards.id=reach.id WHERE cards.id<>? ORDER BY cards.createdAt, cards.rowid`)
       .all(id, id) as { id: string }[]).map(row => row.id);
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const moved = [this.setStatus(id, "ready"), ...dependencies.map(dep => this.setStatus(dep, "ready", `Moved to Ready because "${card.title}" waits on it`))];
-      this.db.exec("COMMIT");
-      return moved;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    return this.transaction(() => [this.setStatus(id, "ready"), ...dependencies.map(dep => this.setStatus(dep, "ready", `Moved to Ready because "${card.title}" waits on it`))]);
   }
+  /** A person's move (lifecycle rows L1 to L5, L70 and L71); Ready from Done is a reopen. */
   setStatus(id: string, status: "triage" | "ready" | "done", reason?: string, expected: Expected = {}): Card {
     const card = this.getCard(id);
     if (!card) throw new Error("Card not found");
     expectCard(card, expected);
-    if (card.status === "running" || card.status === "interrupted") throw new Error("Resolve the active or interrupted run first");
-    if (card.status === "archived") throw new Error("Restore this archived card to Done first");
-    if (this.cleaningUp.has(id)) throw new Error("Topiary is removing this finished card's worktree; reopen it once that finishes");
-    if (this.approvalPending(id)) throw new Error("Approval is in progress; retry Approve and merge into local main");
-    // New hotspots join only a hotspot card still in Triage, so one that left would take files back and change its fixed list.
-    if (status === "triage" && this.isHotspotCard(id)) throw new Error("A conflict hotspot card can't go back to Triage: its file list is fixed once it leaves, and new hotspots go on the next card");
-    if (status === "triage" && (card.status !== "ready" || this.listRuns(id).length)) throw new Error("Only unstarted Ready cards can move to Triage");
-    if (status === "done" && this.listRuns(id).length) throw new Error("This card has run work, so Done needs Approve (to merge it) or Close without merging (`topiary close CARD_ID`), which keeps the work and can be reopened");
-    // Recover cards closed by the old status-only action without launching another Pi run.
-    if (status === "ready" && card.status === "done" && this.listRuns(id)[0]?.status === "review" && !this.wasIntegrated(id)) {
-      this.db.prepare("UPDATE cards SET status='review', updatedAt=? WHERE id=?").run(now(), id);
-      this.explain(id, "Reopened; its work was never merged, so it is back for review");
-      return this.getCard(id)!;
-    }
-    this.db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(status, now(), id);
-    this.explain(id, reason ?? (card.status === "done" ? "Reopened" : card.status === "failed" ? "Moved back to Ready after a failed run" : status === "done" ? "Marked done without a run" : status === "ready" ? "Moved to Ready" : "Moved back to Triage"));
+    const type = status === "ready" ? card.status === "done" ? "reopen" : "move-to-ready" : status === "triage" ? "move-to-triage" : "mark-done";
+    this.lifecycle.apply(id, { type, reason });
     return this.getCard(id)!;
   }
-  // Drops a Triage, Ready, Failed or Review card to Done without merging. Runs, worktree and branch stay, so Reopen can bring it back.
+  /** Drops a Triage, Ready, Failed or Review card to Done without merging (lifecycle row L4). */
   closeReview(id: string, why: { reason?: CloseReason; note?: string } & Expected = {}): Card {
     const card = this.getCard(id);
     if (!card) throw new Error("Card not found");
     expectCard(card, why);
-    if (!["triage", "ready", "failed", "review"].includes(card.status)) throw new Error("Only Triage, Ready, Failed and Review cards can be closed without merging");
-    if (this.approvalPending(id)) throw new Error("Approval is in progress; retry Approve and merge into local main");
-    // The status change, its reason text and the picked reason land together or not at all.
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), id);
-      this.explain(id, card.status === "review" ? "Closed without merging; the worktree and branch stay, and Reopen brings it back to Review" : `Closed from ${card.status} without merging`);
-      this.db.prepare("UPDATE card_events SET closeReason=?, closeNote=? WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus='done')")
-        .run(why.reason ?? "", why.reason ? redact(why.note ?? "").trim().slice(0, 500) : "", id);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(id, { type: "close", closeReason: why.reason, note: why.note });
     return this.getCard(id)!;
   }
-  // Archiving only hides Done cards in a separate lane. It never touches runs, worktrees, or Git.
+  /** Archives Done cards or restores archived ones (lifecycle rows L73, L74), all or none. */
   setArchived(repo: string, ids: string[], archived: boolean): Card[] {
     const unique = selectedCards(ids);
-    const from = archived ? "done" : "archived", to = archived ? "archived" : "done";
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
+    this.transaction(() => {
       for (const id of unique) {
-        const card = this.getCard(id);
-        if (!card || card.repo !== repo) throw new Error("Card not found on this board");
-        if (card.status !== from) throw new Error(archived ? "Only Done cards can be archived" : "Only archived cards can be restored");
+        if (this.getCard(id)?.repo !== repo) throw new Error("Card not found on this board");
+        this.lifecycle.apply(id, { type: archived ? "archive" : "restore" });
       }
-      const time = now(), update = this.db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?");
-      for (const id of unique) { update.run(to, time, id); this.explain(id, archived ? "Archived" : "Restored from the archive"); }
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    });
     return unique.map(id => this.getCard(id)!);
   }
   /**
@@ -2243,13 +2203,10 @@ export class Board {
       return this.getCard(cardId)!;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
+  /** Releases an Interrupted card to Failed once its run's process is gone (lifecycle row L6). */
   resolveInterrupted(id: string): Card {
-    const card = this.getCard(id);
-    if (!card || card.status !== "interrupted") throw new Error("Card is not interrupted");
     const run = this.listRuns(id)[0];
-    if (runProcessAlive(run?.pid, run?.worktree)) throw new Error(`Process ${run!.pid} may still be running; stop and inspect it first`);
-    this.db.prepare("UPDATE cards SET status='failed', updatedAt=? WHERE id=?").run(now(), id);
-    this.explain(id, "Released after the interrupted run's process was confirmed gone");
+    this.lifecycle.apply(id, { type: "resolve", livePid: run?.pid && runProcessAlive(run.pid, run.worktree) ? run.pid : null });
     return this.getCard(id)!;
   }
   /**
@@ -2316,13 +2273,13 @@ export class Board {
   private explain(cardId: string, text: string): void {
     const reason = redact(text);
     const event = this.db.prepare("SELECT fromStatus, toStatus FROM card_events WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus IS NOT NULL)").get(cardId) as { fromStatus: string | null; toStatus: string } | undefined;
-    console.log(`[card ${cardId.slice(0, 8)}] ${event ? `${event.fromStatus ?? "new"} -> ${event.toStatus}: ` : ""}${reason}`);
+    logAfterCommit(this.db, `[card ${cardId.slice(0, 8)}] ${event ? `${event.fromStatus ?? "new"} -> ${event.toStatus}: ` : ""}${reason}`);
     this.db.prepare("UPDATE card_events SET reason=? WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus IS NOT NULL) AND reason=''").run(reason.slice(0, 2000), cardId);
   }
   /** Records something worth knowing about a card that did not change its status, such as a failed restart. */
   noteCard(cardId: string, text: string): void {
     const reason = redact(text);
-    console.log(`[card ${cardId.slice(0, 8)}] note: ${reason}`);
+    logAfterCommit(this.db, `[card ${cardId.slice(0, 8)}] note: ${reason}`);
     this.db.prepare("INSERT INTO card_events(cardId, at, reason) VALUES (?, ?, ?)").run(cardId, now(), reason.slice(0, 2000));
   }
   listCardEvents(cardId: string): CardEvent[] {
@@ -2355,11 +2312,8 @@ export class Board {
     if (pending) this.pendingOutput.set(id, pending); else this.pendingOutput.delete(id);
   }
   /** Runs `fn` in one transaction, so what it writes lands together or not at all. `fn` must not open one itself. */
-  transaction<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
-    try { const result = fn(); this.db.exec("COMMIT"); return result; }
-    catch (error) { this.db.exec("ROLLBACK"); throw error; }
-  }
+  /** Runs `fn` in one transaction (a savepoint inside another); the card logs it writes print only once it commits. */
+  transaction<T>(fn: () => T): T { return transaction(this.db, fn); }
   /** The run's agent reported something. Lets the board tell a working run from a quiet one. */
   touch(id: string) { this.db.prepare("UPDATE runs SET lastActivityAt=? WHERE id=? AND status='running'").run(now(), id); }
   recordAgent(id: string, label: string) {
