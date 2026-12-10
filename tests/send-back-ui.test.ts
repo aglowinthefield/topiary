@@ -10,7 +10,7 @@ test("cards show how often the agent reviewer sent them back, and say when the n
   try {
     const page = await browser.newPage();
     const card = (id: string, status: string, reviewerSendBacks: number | null) => ({ id, title: `${id} card`, body: "", repo: "/tmp/repo", source: "manual", status,
-      createdAt: "2026-01-01", updatedAt: "2026-01-01", turns: 0, turnsIncomplete: 0, attempts: (reviewerSendBacks ?? 0) + 1, reviewRounds: 0, runAgent: "", reviewAgent: "", reviewerSendBacks });
+      createdAt: "2026-01-01", updatedAt: "2026-01-01", turns: 0, turnsIncomplete: 0, attempts: (reviewerSendBacks ?? 0) + 1, reviewRounds: 0, runAgent: "", reviewAgent: "", reviewerSendBacks, reviewerSendBackLimit: 2 });
     const job = (attempt: number, details: string, changes: string) => ({ cardId: "limit", runId: `run-${attempt}`, state: "needs_human", details, fingerprint: "", startedAt: `2026-01-0${attempt}`,
       finishedAt: `2026-01-0${attempt}`, agent: "", interruptions: 0, requeued: 0, changes });
     const run = (attempt: number) => ({ id: `run-${attempt}`, attempt, status: "interrupted", output: "", error: null, worktree: null, startedAt: "2026-01-01", finishedAt: "2026-01-01", startedBy: "manual", agent: "" });
@@ -70,7 +70,7 @@ test("on a 360px screen the details row wraps so the send-back badge, review chi
   try {
     const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
     const card = { id: "approved", title: "approved card", body: "", repo: "/tmp/a-repository-with-a-long-name", source: "manual", status: "review", createdAt: "2026-01-01", updatedAt: "2026-01-01",
-      turns: 0, turnsIncomplete: 0, attempts: 3, reviewRounds: 0, runAgent: "", reviewAgent: "", reviewerSendBacks: 2, reviewWait: null, reviewAction: "agent_approved" };
+      turns: 0, turnsIncomplete: 0, attempts: 3, reviewRounds: 0, runAgent: "", reviewAgent: "", reviewerSendBacks: 2, reviewerSendBackLimit: 2, reviewWait: null, reviewAction: "agent_approved" };
     const data: Record<string, unknown> = {
       "/api/boards": [{ id: "board", repo: card.repo, autoReviewEnabled: true }],
       "/api/settings": { confirmRunStart: false, cardDetailsLayout: "dialog", theme: "default" },

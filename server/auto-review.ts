@@ -20,7 +20,6 @@ import { Integration } from "./integration.js";
 import { attachmentPath } from "./attachments.js";
 import {
   atReviewCapacity,
-  loopGuards,
   needsPatchSize,
   reviewDiffRefusal,
 } from "./repo-limits.js";
@@ -71,8 +70,6 @@ const maxHumanChecks = 8;
 const maxHumanCheckLength = 200;
 /** The prompt asks for at most 10 known gaps; more still count, up to this many. */
 const maxKnownGaps = 20;
-/** A card goes back to its implementer at most this many times; after that a person decides. */
-const maxReviewerSendBacks = loopGuards.reviewerSendBacks;
 /** The card's text, hashed, for telling whether a later review would judge the same card. */
 const cardText = (card: Pick<Card, "title" | "body">) =>
   createHash("sha256")
@@ -996,7 +993,7 @@ export class AutoReview {
     if (
       previous?.state !== "needs_human" ||
       !previous.reviewedWork ||
-      this.board.reviewerSendBacks(card.id) < maxReviewerSendBacks
+      !this.board.outOfReviewerSendBacks(card.id)
     )
       return false;
     // A run of this card's own is a candidate again only through `requeueAutoReview`.
@@ -1225,7 +1222,7 @@ export class AutoReview {
         verdict.verdict === "request_changes" &&
         this.sendBack &&
         !repair &&
-        this.board.reviewerSendBacks(card.id) < maxReviewerSendBacks
+        !this.board.outOfReviewerSendBacks(card.id)
       ) {
         this.board.finishAutoReview(
           run.id,

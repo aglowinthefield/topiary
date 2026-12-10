@@ -99,6 +99,7 @@ function fixture({ verdict = needsHuman, autoReview = true, pullRequests = false
     /** Two earlier reviewer send-backs, so the card has none left. */
     outOfSendBacks(cardId: string) {
       for (const id of ["old-1", "old-2"]) board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,changes) VALUES (?,?,'needs_human','2000-01-01T00:00:00.000Z','[{}]')").run(cardId, id);
+      board.sqlite.prepare("UPDATE boards SET reviewerSendBackLimit=2").run();
     },
     close: () => { board.close(); rmSync(dir, { recursive: true, force: true }); },
   };

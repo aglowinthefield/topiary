@@ -217,6 +217,7 @@ function reviewer(f: Fixture, name: string, verdict: object) {
 test("after both send-backs, a third request hands off, an attempt a person starts gets the frozen fix list, and its re-review checks it", async () => {
   const f = fixture(undefined, "github-pr");
   try {
+    f.board.setReviewerSendBackLimit(f.repoBoard.id, 2);
     const enabledAt = f.board.setAutoReview(f.repoBoard.id, true).autoReviewEnabledAt!;
     while (new Date().toISOString() <= enabledAt) { /* The run must finish after auto-review was turned on. */ }
     const card = f.board.createCard({ title: "Cache lookups", body, repo: f.repo });

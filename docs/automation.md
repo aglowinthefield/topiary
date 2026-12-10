@@ -24,7 +24,7 @@ A separate Pi agent reviews finished cards without you. On a local board an appr
 ```mermaid
 flowchart LR
   A[Run reaches Review] --> C[Separate Pi reviewer<br/>runs the repo's checks itself]
-  C -- request_changes --> S[Sent back to the implementer<br/>at most twice]
+  C -- request_changes --> S[Sent back to the implementer<br/>up to the board's limit]
   C -- approve, local board --> H[Waits for your Approve]
   C -- approve, pull-request board --> P[Pushes and opens the PR]
   P -. Merge automatically, checks pass .-> M[Merges the PR]
@@ -33,6 +33,7 @@ flowchart LR
 
 - It's set per repository and is on for a board you add, with `topiary board-add` or in the UI. To turn it off, open the repository's edit (pencil) dialog and click **Turn off unattended review**; the same button turns it back on. Re-adding an archived board keeps the setting it had.
 - Topiary only considers runs that reach Review after review was turned on: for a new board, after you added it.
+- The reviewer sends a card back to its implementer at most **Reviewer send-backs** times (10 unless you change it, 0 to 99, in the board's limits settings). After that, it still reviews each new attempt and can approve it, but its next request for changes comes to you. The limit applies whether or not the board's **Limits** switch is on.
 - On cards with acceptance criteria, the review reason says which criteria the agent checked and whether each is met.
 - The first agent review that reaches a verdict fixes the card's scope: the changes it requests become the card's **fix list**, part of its scope like the acceptance criteria. Every later attempt gets the fix list in its prompt, including one you start by hand after the send-backs run out.
 - A re-review judges three things: the acceptance criteria (or the card's stated goal), the fix list, and regressions the reviewer reproduced on the card's tree and not on main. It sends the card back only for an unmet criterion, an unresolved fix-list item, a reproduced regression, or a blocker: data loss, or a security or privacy exposure. Topiary enforces this on the verdict, not only in the prompt: a change that names no criterion or fix-list item, claims no reproduced regression and is below blocker severity becomes a known gap, and a request for changes left with none becomes an approval that keeps its checks for you. A criterion counts when the change gives its id or quotes it, a whole short criterion included. A regression counts only when the change names the check it ran and reports that it failed on the card's tree and passed on main. An id counts only when a criterion line defines it, and an example in fenced code is never a criterion.

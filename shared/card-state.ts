@@ -93,14 +93,20 @@ export const reviewWaitLabels: Record<ReviewWait, string> = {
   rerun_queued: "Rerun queued",
 };
 
-/** Times the agent reviewer sends a card back to its implementer; the next request for changes goes to a person. */
-export const maxReviewerSendBacks = 2;
+/**
+ * Times the agent reviewer may send a card back to its implementer before its next request for changes goes to a
+ * person. Each board sets its own (`reviewerSendBackLimit`); 0 sends every request for changes to a person.
+ */
+export const reviewerSendBackLimit = { default: 10, min: 0, max: 99 } as const;
+
+type SendBackCard = Pick<
+  Card,
+  "status" | "reviewerSendBacks" | "reviewerSendBackLimit"
+>;
 
 /** A card still in progress at the send-back limit: the agent reviews it again, but a request for changes goes to you. */
-export const atSendBackLimit = (
-  card: Pick<Card, "status" | "reviewerSendBacks">,
-): boolean =>
-  (card.reviewerSendBacks ?? 0) >= maxReviewerSendBacks &&
+export const atSendBackLimit = (card: SendBackCard): boolean =>
+  (card.reviewerSendBacks ?? 0) >= card.reviewerSendBackLimit &&
   card.status !== "done" &&
   card.status !== "archived";
 
@@ -108,12 +114,10 @@ export const atSendBackLimit = (
  * How close a card is to the agent reviewer handing it to you: "Sent back 1/2", and at the limit what happens next.
  * Empty when the card was never sent back or its board has auto-review off (`reviewerSendBacks` is null).
  */
-export const sendBackText = (
-  card: Pick<Card, "status" | "reviewerSendBacks">,
-): string => {
+export const sendBackText = (card: SendBackCard): string => {
   const count = card.reviewerSendBacks;
   if (!count) return "";
-  const text = `Sent back ${count}/${maxReviewerSendBacks}`;
+  const text = `Sent back ${count}/${card.reviewerSendBackLimit}`;
   return atSendBackLimit(card)
     ? `${text} · next request for changes goes to you`
     : text;

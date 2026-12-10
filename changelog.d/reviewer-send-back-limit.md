@@ -1,0 +1,1 @@
+- Each board now sets how many times the agent reviewer may send a card back to its implementer before a request for changes comes to you, under **Reviewer send-backs** in its limits settings. It was fixed at 2; every board now starts at 10.

@@ -25,7 +25,6 @@ export {
   approveInOrder,
   atSendBackLimit,
   cardActivity,
-  maxReviewerSendBacks,
   handoffAction,
   mergesLocally,
   sendBackText,
