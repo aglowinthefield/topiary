@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.12 - 2026-12-11
+
+- GitHub sync now marks a card Done only when a recorded push or the card's clean worktree ties the merged pull request to a run. Any other merge waits for you, with nothing deleted and no automatic review or rerun. Cleanup never force-deletes a branch, and keeps anything that changed after its check.
+
 ## 0.2.11 - 2026-12-11
 
 - GitHub sync no longer writes a pull request result over a card whose link, run or push changed while it waited for GitHub, so an older head's checks or a relinked PR's state can't replace newer ones.
