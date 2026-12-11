@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.9 - 2026-12-11
+
+- Serialize pull request pushes and publishing per card. A new run waits for an interrupted readiness check to stop, and automatic push and readiness hook refusals share one send-back limit.
+
 ## 0.2.8 - 2026-12-11
 
 - Draft comments, requests for changes, and Accept findings now wait for the running agent review to finish, even when the card shows a GitHub wait.

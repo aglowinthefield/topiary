@@ -1,1 +1,0 @@
-- Serialize pull request pushes and publishing per card. A new run waits for an interrupted readiness check to stop, and automatic push and readiness hook refusals share one send-back limit.
