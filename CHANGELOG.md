@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.10 - 2026-12-11
+
+- Recover interrupted pull request pushes and publication of local merges without repeating a push or opening a duplicate pull request.
+
 ## 0.2.9 - 2026-12-11
 
 - Serialize pull request pushes and publishing per card. A new run waits for an interrupted readiness check to stop, and automatic push and readiness hook refusals share one send-back limit.
