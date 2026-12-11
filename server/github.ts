@@ -13,7 +13,7 @@ import { adviseOnFirstLine } from "./failure-summary.js";
 import { conflictRepairRefusal, loopGuards } from "./repo-limits.js";
 import { redact } from "./secrets.js";
 import { moveRootMain, pendingRootMove } from "./root-main.js";
-import { integratedRun, LifecycleRefusal, type LinkRead, type MergeProof, type Operation, type PushIntent } from "./lifecycle.js";
+import { integratedRun, LifecycleRefusal, type FeedbackRef, type LinkRead, type MergeProof, type Observed, type Operation, type PushIntent } from "./lifecycle.js";
 import { isDeepStrictEqual } from "node:util";
 
 // GitHub pull request integration. On a `github-pr` board a card is Done once its PR has merged on GitHub
@@ -1077,7 +1077,7 @@ export class GitHubSync {
   onMainMoved: (repo: string) => Promise<unknown> = async () => {};
   /** `rework` starts a fix run on a card whose PR failed CI; without it failures are only shown. */
   constructor(private readonly board: Board, private readonly dataDir: string, private readonly github: GitHub, private readonly wtBin?: string, private readonly intervalMs = 60_000,
-    private readonly rework?: (card: Card) => unknown, private readonly autoApprove?: (card: Card) => Promise<unknown>) {}
+    private readonly rework?: (card: Card, feedback?: FeedbackRef) => unknown, private readonly autoApprove?: (card: Card) => Promise<unknown>) {}
   start(): void {
     if (this.timer) return;
     this.stopped = false;
@@ -1285,10 +1285,13 @@ export class GitHubSync {
       // A Failed card's open PR is a person's to finish: record it, but start no fix or conflict-repair runs.
       if (card.status === "failed") { observe({ threads: pr.threadsBlock }); return; }
       if (await this.pushCiFix(card, pr, repo) || this.board.worktreeHeld(card.id)) return;
+      const observed = { read, pr };
+      // P11: feedback stored for another head, run or PR goes before any admission gate reads its cursors.
+      this.dropStaleFeedback(card.id, pr.headRefOid, observed);
       const fresh = this.board.getCard(card.id) ?? card;
-      const comments = await this.sendBackComments(fresh, pr, repo);
+      const comments = await this.sendBackComments(fresh, pr, repo, observed);
       const sentBack = comments && !comments.blockMerge ? comments : this.board.hasReviewHandoff(card.id) ? {} :
-        await this.sendBackConflict(fresh, pr, repo) ?? (pr.checksError ? { error: `GitHub could not return the pull request's checks, so Topiary checks them again on the next sync: ${pr.checksError}` } : await this.sendBackFailingCi(fresh, pr, repo));
+        await this.sendBackConflict(fresh, pr, repo, observed) ?? (pr.checksError ? { error: `GitHub could not return the pull request's checks, so Topiary checks them again on the next sync: ${pr.checksError}` } : await this.sendBackFailingCi(fresh, pr, repo, observed));
       const ci: { rework?: () => unknown; error?: string; pending?: boolean } = sentBack.rework || sentBack.error || sentBack.pending || comments?.blockMerge || this.board.hasReviewHandoff(card.id)
         ? sentBack : await this.autoMerge(repoBoard, fresh, pr, repo, checks, read);
       if (this.board.worktreeHeld(card.id) || this.board.getCard(card.id)?.prState === "MERGED") return;
@@ -1582,40 +1585,35 @@ export class GitHubSync {
    * request waits (unmoved cursor) until that is so. Unlike a CI fix, the result waits for Approve. Returns undefined
    * when there is nothing to do, so conflict and CI handling carry on.
    */
-  private async sendBackComments(card: Card, pr: PullRequest, repo: string): Promise<{ blockMerge?: boolean; error?: string; rework?: () => unknown; pending?: boolean } | undefined> {
+  private async sendBackComments(card: Card, pr: PullRequest, repo: string, observed: Observed): Promise<{ blockMerge?: boolean; error?: string; rework?: () => unknown; pending?: boolean } | undefined> {
     const head = pr.headRefOid;
     if (card.prOverrideUrl || !head) return undefined;
-    const waiting = this.board.getCiFeedback(card.id);
-    // Sent back, but the run could not start (the board was at its run limit, say): try again.
-    if (waiting?.source === "comment") return this.rework ? this.startRework(card) : { blockMerge: true };
+    const waiting = this.board.lifecycle.facts(card.id)?.feedbackRef;
+    // Sent back, but the run could not start (the board was at its run limit, say): try again if it still holds.
+    if (waiting?.source === "comment") return this.rework ? this.retry(card, head, waiting, null, observed) : { blockMerge: true };
     if (waiting) return { blockMerge: true };
     // Reading comments is a courtesy on top of CI and conflict handling (delivery/I4): when GitHub could not return them,
     // the cursor stays put so nothing is skipped, and those still run.
     const comments = pr.comments;
     if (!comments) { console.error(`[sync ${repo}] could not read comments on PR #${pr.number}: ${pr.commentsError ?? "GitHub returned none"}`); return { blockMerge: true }; }
-    if (!card.prCommentsSeen) { this.board.markCommentsSeen(card.id, comments.reduce((max, item) => item.at > max ? item.at : max, new Date().toISOString())); return undefined; }
+    if (!card.prCommentsSeen) { this.wrote(() => this.board.markCommentsSeen(card.id, comments.reduce((max, item) => item.at > max ? item.at : max, new Date().toISOString()), observed)); return undefined; }
     const { requests, latest, asked } = topiaryRequests(comments, card.prCommentsSeen);
     if (!latest) return undefined;
     if (!this.rework) return { blockMerge: true };
     // The person is told Topiary read the request at once, even when the card can't take it yet.
     const fresh = new Set(this.board.firstTime(asked.map(item => `react:${item.id}`)));
     for (const item of asked) if (fresh.has(`react:${item.id}`)) await acknowledge(() => this.github.reactToNode(item.id), `${repo}#${pr.number} comment ${item.id}`);
-    const worktree = join(this.dataDir, "worktrees", card.id);
-    let blocked: string | undefined;
-    try {
-      if (!existsSync(worktree)) blocked = "the card has no worktree";
-      else if (await git(worktree, "rev-parse", "HEAD") !== head) blocked = `the card's worktree is at ${(await git(worktree, "rev-parse", "HEAD")).slice(0, 12)}, not the pull request head ${head.slice(0, 12)}. It holds work that has not been pushed, which waits for Approve in Topiary`;
-      else if (await git(worktree, "status", "--porcelain")) blocked = "the card's worktree has uncommitted changes";
-    } catch (error) { blocked = `the card's worktree could not be read (${error instanceof Error ? error.message : String(error)})`; }
+    const blocked = await this.worktreeBlock(card, head);
     if (blocked) {
       console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number}: a request is waiting: ${blocked}`);
       if (this.board.firstTime([`wait:${card.id}:${latest}`]).length) await commentOnPullRequest(this.github, repo, pr.number, "creator", `Topiary read the request above but can't hand it to the card's coding agent yet: ${blocked}. It will be sent on a later sync once the card is clean at the pull request head.`);
       return { blockMerge: true };
     }
     console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} has ${requests.length} requested change(s) from ${[...new Set(requests.map(item => item.author))].join(", ")}`);
-    this.board.recordCommentRequests(card.id, head, JSON.stringify(requests, null, 1), latest);
+    if (!this.wrote(() => this.board.recordCommentRequests(card.id, head, JSON.stringify(requests, null, 1), latest, observed))) return { blockMerge: true };
+    const ref = this.board.lifecycle.facts(card.id)?.feedbackRef;
     await updatePullRequestStatus(this.github, this.board, card.id, repo, pr.number, `Sent back to the coding agent with ${requests.length === 1 ? "1 requested change" : `${requests.length} requested changes`} from ${[...new Set(requests.map(item => item.author))].join(", ")}. Its changes will wait for the operator's approval before they are pushed here.`);
-    return this.startRework(card);
+    return this.startRework(card, false, ref);
   }
   /**
    * An open PR that GitHub says conflicts with main always goes back to the agent as a conflict-repair run,
@@ -1627,7 +1625,7 @@ export class GitHubSync {
    * again because main moved is repaired again. Returns undefined when there is no conflict to deal with, so CI
    * handling carries on.
    */
-  private async sendBackConflict(card: Card, pr: PullRequest, repo: string): Promise<{ error?: string; rework?: () => unknown; pending?: boolean } | undefined> {
+  private async sendBackConflict(card: Card, pr: PullRequest, repo: string, observed: Observed): Promise<{ error?: string; rework?: () => unknown; pending?: boolean } | undefined> {
     const head = pr.headRefOid;
     if (!this.rework || card.prOverrideUrl || !head || this.board.getCiFeedback(card.id)?.source === "ci") return undefined;
     const worktree = join(this.dataDir, "worktrees", card.id);
@@ -1648,8 +1646,11 @@ export class GitHubSync {
     // Keys stored before keying on the head alone were `head:mainTip`.
     const handled = card.conflictRepairKey?.replace(/:[0-9a-f]+(?=!?$)/, "");
     if (handled === key) {
-      // Sent back, but the run could not start (the board was at its run limit, say): try again.
-      if (this.board.getCiFeedback(card.id)?.source === "conflict" && this.board.getMergeFailure(card.id)) return this.startRework(card, true);
+      // Sent back, but the run could not start (the board was at its run limit, say): try again if it still holds. The
+      // worktree or kept branch was checked at the head above; the reserved round is not counted against the cap.
+      const waiting = this.board.lifecycle.facts(card.id)?.feedbackRef;
+      if (waiting?.source === "conflict" && this.board.getMergeFailure(card.id))
+        return await this.retry(card, head, waiting, conflictRepairRefusal({ failed: card.conflictRepairFailures, total: card.conflictRepairs - 1 }), observed, true) ?? {};
       return said(`The pull request still conflicts with main at ${short} and Topiary's automatic repair did not resolve it. Resolve it in the card worktree, or run the card again.`);
     }
     const refusal = conflictRepairRefusal({ failed: card.conflictRepairFailures, total: card.conflictRepairs });
@@ -1668,16 +1669,16 @@ export class GitHubSync {
       details = files.length ? `Conflicting files:\n${files.join("\n")}` : (error as Error).message.replaceAll("\0", "\n");
     }
     if (refusal) {
-      this.board.markConflictHandled(card.id, `${key}!`);
+      if (!this.wrote(() => this.board.markConflictHandled(card.id, `${key}!`, observed))) return {};
       this.board.recordConflictEvents(card.id, files);
       await commentOnPullRequest(this.github, repo, pr.number, "creator", `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary stopped repairing it automatically because ${refusal}. A person needs to resolve it.`);
       return said(`The pull request conflicts with main${files.length ? ` in ${files.join(", ")}` : ""}; ${refusal}, so a person needs to resolve it.`);
     }
     if (this.board.hasReviewHandoff(card.id)) return {};
-    this.board.recordConflictRepair(card.id, key, head, files, details || "GitHub reports a conflict with main");
-    const { failedConflictRepairs, conflictRepairs } = loopGuards;
+    if (!this.wrote(() => this.board.recordConflictRepair(card.id, key, head, files, details || "GitHub reports a conflict with main", observed))) return {};
+    const ref = this.board.lifecycle.facts(card.id)?.feedbackRef, { failedConflictRepairs, conflictRepairs } = loopGuards;
     await updatePullRequestStatus(this.github, this.board, card.id, repo, pr.number, `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary sent it back to its coding agent to merge main in (automatic conflict repair ${card.conflictRepairs + 1}; it hands the pull request to a person after ${failedConflictRepairs} repairs that don't resolve the conflict, or ${conflictRepairs} in all). The resolution will be pushed here when it's ready.`);
-    return this.startRework(card, true);
+    return this.startRework(card, true, ref);
   }
   /**
    * A PR whose checks failed goes back to the agent with the failures, so it returns to Review only once it has a
@@ -1685,19 +1686,20 @@ export class GitHubSync {
    * work, uncommitted changes, or someone else's push mean a person is already handling it. The fix is pushed by
    * `pushCiFix`. Each step is announced on the PR. After `maxCiReworks` rounds the card stays in Review with the reason.
    */
-  private async sendBackFailingCi(card: Card, pr: PullRequest, repo: string): Promise<{ error?: string; rework?: () => unknown; pending?: boolean }> {
+  private async sendBackFailingCi(card: Card, pr: PullRequest, repo: string, observed: Observed): Promise<{ error?: string; rework?: () => unknown; pending?: boolean }> {
     const head = pr.headRefOid, failures = fixableFailures(pr);
     if (!this.rework || card.prOverrideUrl || !head) return {};
     // CI is re-running or went green (a label added, say) before the fix run started: those failures are stale.
-    if (!failures.length) { this.board.dropCiFeedback(card.id); return {}; }
+    if (!failures.length) { this.wrote(() => this.board.dropCiFeedback(card.id, observed)); return {}; }
     // Repositories often skip CI on drafts, so a draft's red checks (a merge protection waiting on a skipped job,
     // say) are not something a code change can fix. Leave it to the person who marks it ready.
     if (pr.isDraft) return { error: draftCi };
     console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} has failing CI: ${failures.map(check => check.name || check.context || "a check").join(", ").slice(0, 200)} (reworks ${card.ciReworks}/${maxCiReworks})`);
     const limit = `CI is failing after ${maxCiReworks} automatic fix runs. Fix it in the card worktree and run again, or push to the PR yourself.`;
     if (card.ciReworkSha === head) {
-      // Sent back, but the fix run could not start (the board was at its run limit, say): try again.
-      if (this.board.getCiFeedback(card.id)?.source === "ci") return this.startRework(card);
+      // Sent back, but the fix run could not start (the board was at its run limit, say): try again if it still holds.
+      const waiting = this.board.lifecycle.facts(card.id)?.feedbackRef;
+      if (waiting?.source === "ci") return await this.retry(card, head, waiting, card.ciReworks > maxCiReworks ? limit : null, observed) ?? {};
       if (card.ciReworks >= maxCiReworks) return { error: limit };
       const run = this.board.listRuns(card.id)[0];
       return run?.ciFix && run.status === "review" && card.prPushedRunId === run.id ? { error: ciFixUnchanged(head) } : {};
@@ -1707,14 +1709,9 @@ export class GitHubSync {
     const running = latestChecks(pr).some(check => unfinished.includes(outcome(check)));
     const settledFor = Date.now() - Math.max(...failures.map(check => Date.parse(check.completedAt ?? "") || 0));
     if (running && settledFor < 10 * 60_000) { console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} waiting for running checks`); return { pending: true }; }
-    const worktree = join(this.dataDir, "worktrees", card.id);
-    if (!existsSync(worktree)) return {};
-    try {
-      if (await git(worktree, "rev-parse", "HEAD") !== head) return {};
-      if (await git(worktree, "status", "--porcelain")) return {};
-    } catch { return {}; }
+    if (await this.worktreeBlock(card, head)) return {};
     if (card.ciReworks >= maxCiReworks) {
-      this.board.markCiHandled(card.id, head);
+      if (!this.wrote(() => this.board.markCiHandled(card.id, head, observed))) return {};
       await commentOnPullRequest(this.github, repo, pr.number, "creator", `CI is still failing at ${head.slice(0, 12)} (${failures.map(checkName).join(", ")}) after ${maxCiReworks} automatic fix runs. Topiary has stopped sending it back; a person needs to take it from here.`);
       return { error: limit };
     }
@@ -1732,9 +1729,10 @@ export class GitHubSync {
     const cancelled = latestChecks(pr).filter(check => outcome(check) === "CANCELLED").map(checkName).filter(Boolean);
     if (cancelled.length) sections.push(`### Not run\nThese checks were cancelled before they finished, so they may hide further failures: ${cancelled.slice(0, 12).join(", ")}. Run the repository's full local verification, not only the checks that failed above, so this round fixes everything.`);
     if (this.board.hasReviewHandoff(card.id)) return {};
-    this.board.recordCiFailure(card.id, head, sections.join("\n\n"));
+    if (!this.wrote(() => this.board.recordCiFailure(card.id, head, sections.join("\n\n"), observed))) return {};
+    const ref = this.board.lifecycle.facts(card.id)?.feedbackRef;
     await updatePullRequestStatus(this.github, this.board, card.id, repo, pr.number, `CI failed at ${head.slice(0, 12)}: ${failures.map(check => `\`${checkName(check) || "check"}\``).join(", ")}. Topiary sent this back to its coding agent with the failure logs (automatic fix run ${card.ciReworks + 1} of ${maxCiReworks}). The fix will be pushed here when it's ready.`);
-    return this.startRework(card);
+    return this.startRework(card, false, ref);
   }
   /**
    * A CI fix run that reached Review is pushed to the PR without waiting for Approve: the operator chose to let
@@ -1783,14 +1781,68 @@ export class GitHubSync {
    * The fix run starts once the sync gets to it, and only if the card is still in Review: a card that left Review
    * meanwhile (the operator stopped a fix run, say) is a person's, and any failures it kept wait for the run they start.
    */
-  private startRework(card: Card, conflict = false): { rework: () => unknown } {
+  private startRework(card: Card, conflict: boolean, feedback: FeedbackRef | undefined): { rework: () => unknown } {
     const rework = this.rework!;
     return { rework: () => {
       const fresh = this.board.getCard(card.id);
       if (fresh?.status !== "review") return;
       if (this.board.hasReviewHandoff(card.id) && this.board.getCiFeedback(card.id)?.source !== "comment") return;
       if (conflict && (this.board.getCiFeedback(card.id)?.source !== "conflict" || !this.board.getMergeFailure(card.id))) return;
-      return rework(fresh); } };
+      // The claim takes exactly this feedback row, or refuses if it changed since (P11).
+      return rework(fresh, feedback); } };
+  }
+  /**
+   * P11: a stored feedback row whose first start was refused is retried only while it still holds (`staleFeedback`),
+   * the cap (`capped`) is not passed, and the card worktree is clean at the PR head (a conflict checked its worktree or
+   * kept branch already). Otherwise the row is dropped with a note, its round given back, and the next sync decides
+   * again from the PR as it is now.
+   */
+  private async retry(card: Card, head: string, feedback: FeedbackRef, capped: string | null, observed: Observed, conflict = false): Promise<{ rework: () => unknown } | undefined> {
+    const why = this.staleFeedback(card.id, feedback, head) ?? capped ?? (conflict ? undefined : await this.worktreeBlock(card, head));
+    if (!why) return this.startRework(card, conflict, feedback);
+    this.dropFeedback(card.id, feedback, why, observed);
+    return undefined;
+  }
+  /**
+   * P11 before admission: automatic feedback still waiting for a run is dropped once the PR head it was stored for, the
+   * card's latest run or its PR moved on, whatever the cursors and worktree say. Admission then reads the card afresh,
+   * so a new head is judged as a first admission and the dropped round is not charged twice. A card linked by override
+   * gets no automatic feedback, so its waiting row is left for whichever run starts next.
+   */
+  private dropStaleFeedback(cardId: string, head: string | undefined, observed: Observed): void {
+    const facts = this.board.lifecycle.facts(cardId), waiting = facts?.feedbackRef;
+    if (!this.rework || !head || facts?.pr.overrideUrl || !waiting || !["ci", "conflict", "comment"].includes(waiting.source)) return;
+    const why = this.staleFeedback(cardId, waiting, head);
+    if (why) this.dropFeedback(cardId, waiting, why, observed);
+  }
+  /** Why a stored feedback row no longer belongs to the PR at `head` (P11): another head, a newer run, or another link. */
+  private staleFeedback(cardId: string, feedback: FeedbackRef, head: string): string | undefined {
+    const facts = this.board.lifecycle.facts(cardId);
+    return feedback.headSha !== head ? `the pull request head moved to ${head.slice(0, 12)}`
+      : facts?.run?.id !== feedback.runId ? "the card ran again since"
+      : facts.pr.overrideUrl || facts.pr.number !== feedback.prNumber ? "the card's pull request link changed" : undefined;
+  }
+  /** Drops exactly `feedback` with a note, unless the card moved past `observed` or a hold took it meanwhile (P5). */
+  private dropFeedback(cardId: string, feedback: FeedbackRef, why: string, observed: Observed): void {
+    const what = feedback.source === "ci" ? `CI failures at ${feedback.headSha.slice(0, 12)}` : feedback.source === "comment" ? "pull request requests" : `conflict at ${feedback.headSha.slice(0, 12)}`;
+    const next = feedback.source === "comment" ? "Ask again on the pull request if they still apply." : "GitHub sync decides again from the pull request as it is now.";
+    this.wrote(() => this.board.lifecycle.apply(cardId, { type: "drop-feedback", observed, ref: feedback, note: `Topiary dropped the ${what} waiting for a run, because ${why}. ${next}` }));
+  }
+  /** Why the card worktree is not clean at the PR head, the only state Topiary hands PR feedback to its agent from. */
+  private async worktreeBlock(card: Card, head: string): Promise<string | undefined> {
+    const worktree = join(this.dataDir, "worktrees", card.id);
+    try {
+      if (!existsSync(worktree)) return "the card has no worktree";
+      const at = await git(worktree, "rev-parse", "HEAD");
+      if (at !== head) return `the card's worktree is at ${at.slice(0, 12)}, not the pull request head ${head.slice(0, 12)}. It holds work that has not been pushed, which waits for Approve in Topiary`;
+      if (await git(worktree, "status", "--porcelain")) return "the card's worktree has uncommitted changes";
+    } catch (error) { return `the card's worktree could not be read (${error instanceof Error ? error.message : String(error)})`; }
+    return undefined;
+  }
+  /** Runs a feedback write the sync decided on; false when the card changed since the sync read it, so it wrote nothing (P5). */
+  private wrote(write: () => void): boolean {
+    try { write(); return true; }
+    catch (error) { if (error instanceof LifecycleRefusal) return false; throw error; }
   }
   /** What merge settlement decides from: the card's status, PR link, pushed run and latest run. */
   private mergeState(card: Card): string {
