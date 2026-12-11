@@ -617,6 +617,20 @@ test("github-pr: an agent-drafted pull request opened without a person carries t
   } finally { f.cleanup(); }
 });
 
+test("github-pr readiness: an automatic push to an open pull request needs no draft, so a title the policy refuses cannot hold it", async () => {
+  const f = fixture();
+  try {
+    const card = await reviewedCard(f, "gh-6903/t1: Add a centroid");
+    const { readiness, drafts } = readinessFor(f);
+    f.board.recordPullRequest(card.id, { number: 7, url: "https://github.com/example/repo/pull/7", state: "OPEN" });
+    assert.deepEqual(await readiness.pushDraft(f.board.getCard(card.id)!), { title: card.title, body: card.body, problem: "" });
+    assert.deepEqual(drafts, [], "no drafter ran");
+    f.board.recordPullRequest(card.id, { number: 7, url: "https://github.com/example/repo/pull/7", state: "CLOSED" });
+    assert.equal((await readiness.pushDraft(f.board.getCard(card.id)!)).title, "feat: add feature", "a new pull request is drafted");
+    assert.deepEqual(drafts, [card.id]);
+  } finally { f.cleanup(); }
+});
+
 /** Readiness wired like the server: a counting stand-in for the Pi drafter, and send-backs recorded instead of started. */
 function readinessFor(f: Fixture, integration = new Integration(f.board, f.data)) {
   const drafts: string[] = [], sentBack: (PushHookError | CommitHookError)[] = [];
