@@ -1,1 +1,0 @@
-- The server no longer stalls at every turn end of a run while Git checks the run's worktree for changes. On a busy server those checks held it for 45 seconds in 10 hours. `/metrics` now times them in a new `topiary_async_call_duration_seconds` histogram.

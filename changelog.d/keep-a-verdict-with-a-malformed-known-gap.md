@@ -1,1 +1,0 @@
-- An agent review no longer fails when one of its known gaps is missing a field, such as its path. The verdict stands, and the gap shows on the card and in the pull request as plain text. The reviewer prompt now lists every field a known gap needs.
