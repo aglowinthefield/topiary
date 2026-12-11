@@ -120,6 +120,15 @@ export class Readiness {
    * The PR title and body for the card's Review run: the stored draft, the one being written, or a new one. A draft
    * the agent could not write is returned but not kept, so the next request tries again.
    */
+  /**
+   * The title and body an automatic push sends. An open pull request keeps its own (Integration.openPullRequest), so it
+   * needs no draft, and a draft's title problem cannot hold its push.
+   */
+  pushDraft(card: Card): Promise<Pick<PullRequestDraft, "title" | "body" | "problem">> {
+    if (card.prUrl && card.prState === "OPEN") return Promise.resolve({ title: card.title, body: card.body, problem: "" });
+    return this.draft(card);
+  }
+
   draft(card: Card): Promise<PullRequestDraft> {
     const run = this.board.listRuns(card.id)[0];
     if (!run) return Promise.reject(new Error("The card has no run to open a pull request for"));
