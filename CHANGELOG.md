@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.13 - 2026-12-11
+
+- A CI fix, conflict repair or `/topiary` request that waited for a free run now starts only if the pull request, the card's latest attempt and its worktree are as they were when it was sent back. Otherwise Topiary drops it with a note on the card, and the next sync decides again.
+
 ## 0.2.12 - 2026-12-11
 
 - GitHub sync now marks a card Done only when a recorded push or the card's clean worktree ties the merged pull request to a run. Any other merge waits for you, with nothing deleted and no automatic review or rerun. Cleanup never force-deletes a branch, and keeps anything that changed after its check.
