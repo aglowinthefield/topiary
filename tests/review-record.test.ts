@@ -212,7 +212,7 @@ test("reviews through the agent reviewer become rounds, a second review of one a
       const bin = join(f.dir, name), reply = JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(verdict) }] } });
       writeFileSync(bin, `#!/bin/sh\ncat > /dev/null\ncat <<'EVENTS'\n${reply}\n{"type":"agent_settled","aborted":false}\nEVENTS\n`); chmodSync(bin, 0o755);
       let started: string | undefined;
-      await new AutoReview(f.board, integration, bin, latest => { started = worker.start(latest, "manual", sendBackReason).id; }).tick();
+      await new AutoReview(f.board, integration, bin, latest => { started = worker.start(latest, { kind: "send-back", why: sendBackReason }).id; }).tick();
       if (started) await waitForRun(f.board, started);
     };
     const loads = finding("Loads twice on a miss", { path: "feature.txt", line: 1 });

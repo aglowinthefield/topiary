@@ -264,7 +264,7 @@ test("L10: claim refuses a card that is running, interrupted, Done, archived, in
   assert.throws(() => board.claim(board.createCard({ title: "Triage", body: "", repo }).id), /Move this card to Ready/);
   const parent = f.ready("Parent"), child = f.ready("Child", [parent.id]);
   assert.throws(() => board.claim(child.id), /Waiting on 1 unfinished card: Parent/);
-  assert.throws(() => board.claim(child.id, "manual", "", false, null, true), /Waiting on 1 unfinished card/, "a person's start too");
+  assert.throws(() => board.claim(child.id, { kind: "person" }), /Waiting on 1 unfinished card/, "a person's start too");
   const approving = f.ran("review", "Approving");
   board.recordApproval(approving.card.id, approving.run.id, "candidate");
   assert.throws(() => board.claim(approving.card.id), /Approval is in progress/);
@@ -303,39 +303,39 @@ test("L10: the board's run limit holds when pickup is on, and the machine limit 
   board.updateSettings({ maxActiveAgents: 2 });
   const third = f.ready("Third");
   assert.throws(() => board.claim(third.id), RunLimitError, "automatic work waits for a machine slot");
-  assert.equal(board.claim(third.id, "manual", "", false, null, true).attempt, 1, "a person's start is never refused for machine capacity (runs/I3)");
+  assert.equal(board.claim(third.id, { kind: "person" }).attempt, 1, "a person's start is never refused for machine capacity (runs/I3)");
 
   board.updateSettings({ maxActiveAgents: 32 });
   board.setAutoPickup(repoBoard.id, false, 1);
   assert.equal(board.claim(f.ready("Pickup off").id).attempt, 1, "with pickup off the board's run limit binds nobody");
   board.setAutoPickup(repoBoard.id, true, 1);
-  assert.throws(() => board.claim(f.ready("Fourth").id, "manual", "", false, null, true), (error: unknown) => error instanceof RunLimitError && /1-run concurrency limit/.test(error.message), "the board's limit binds a person too while pickup is on");
+  assert.throws(() => board.claim(f.ready("Fourth").id, { kind: "person" }), (error: unknown) => error instanceof RunLimitError && /1-run concurrency limit/.test(error.message), "the board's limit binds a person too while pickup is on");
 }));
 
 test("L10 pickup intent: an automatic claim needs a Ready card on a pickup board whose backoff has passed", withFixture(f => {
   const { board, repoBoard } = f;
   const card = f.ready();
-  assert.throws(() => board.claim(card.id, "auto"), /Automatic pickup is not eligible/, "pickup off");
+  assert.throws(() => board.claim(card.id, { kind: "pickup" }), /Automatic pickup is not eligible/, "pickup off");
   board.setAutoPickup(repoBoard.id, true, 4);
   const failed = f.ran("failed").card;
-  assert.throws(() => board.claim(failed.id, "auto"), /Automatic pickup is not eligible/, "not Ready");
+  assert.throws(() => board.claim(failed.id, { kind: "pickup" }), /Automatic pickup is not eligible/, "not Ready");
 
-  const auto = board.claim(card.id, "auto");
+  const auto = board.claim(card.id, { kind: "pickup" });
   assert.equal(auto.startedBy, "auto");
   assert.equal(f.lastEvent(card.id).reason, "Attempt 1 started by auto-pickup");
   board.finish(auto.id, "failed", "overloaded", "transient");
   assert.equal(board.getCard(card.id)!.autoRetries, 1);
-  assert.throws(() => board.claim(card.id, "auto"), /Automatic pickup is not eligible/, "ready.backoff refuses pickup");
+  assert.throws(() => board.claim(card.id, { kind: "pickup" }), /Automatic pickup is not eligible/, "ready.backoff refuses pickup");
   board.sqlite.prepare("UPDATE cards SET autoRetryAt=? WHERE id=?").run(new Date(Date.now() - 1000).toISOString(), card.id);
-  assert.equal(board.claim(card.id, "auto").attempt, 2, "an elapsed backoff is plain Ready");
+  assert.equal(board.claim(card.id, { kind: "pickup" }).attempt, 2, "an elapsed backoff is plain Ready");
   // The board's other pickup refusals bind the claim too: an integration error, and its daily automatic starts once Limits is on.
   const eligible = f.ready("Eligible");
   board.setIntegrationError(repoBoard.id, "origin is unreachable");
-  assert.throws(() => board.claim(eligible.id, "auto"), /Automatic pickup is not eligible/);
+  assert.throws(() => board.claim(eligible.id, { kind: "pickup" }), /Automatic pickup is not eligible/);
   board.setIntegrationError(repoBoard.id, "");
   board.setAutoPickup(repoBoard.id, true, 4, 2);
   board.setLimitsEnabled(repoBoard.id, true);
-  assert.throws(() => board.claim(eligible.id, "auto"), /Automatic pickup is not eligible/);
+  assert.throws(() => board.claim(eligible.id, { kind: "pickup" }), /Automatic pickup is not eligible/);
   assert.equal(board.listRuns(eligible.id).length, 0);
 }));
 
@@ -343,9 +343,9 @@ test("L10 person start: a manual claim during ready.backoff uses up the waiting 
   const { board, repoBoard } = f;
   board.setAutoPickup(repoBoard.id, true, 4);
   const card = f.ready();
-  board.finish(board.claim(card.id, "auto").id, "failed", "rate limited", "rate-limit");
+  board.finish(board.claim(card.id, { kind: "pickup" }).id, "failed", "rate limited", "rate-limit");
   assert.ok(board.getCard(card.id)!.autoRetryAt! > new Date().toISOString());
-  board.claim(card.id, "manual", "", false, null, true);
+  board.claim(card.id, { kind: "person" });
   const after = board.getCard(card.id)!;
   assert.deepEqual([after.status, after.autoRetryAt, after.autoRetries], ["running", null, 1]);
 }));
@@ -363,11 +363,11 @@ test("L10: a claim consumes either kind of queued start, binds a waiting repair 
 
   const automatic = f.ran("review", "Automatic repair").card;
   board.recordRepairMerge(automatic.id, "candidate", ["a.txt"]);
-  const repairRun = board.claim(automatic.id, "manual", "to repair the conflict");
+  const repairRun = board.claim(automatic.id, { kind: "conflict-repair", why: "to repair the conflict" });
   assert.equal(board.repairMergeRun(automatic.id), repairRun.id);
   const person = f.ran("review", "Person").card;
   board.recordRepairMerge(person.id, "candidate", ["a.txt"]);
-  board.claim(person.id, "manual", "", false, null, true);
+  board.claim(person.id, { kind: "person" });
   assert.equal(board.takeRepairMerge(person.id), undefined, "a person's run voids the repair merge");
 
   const closed = f.ran("review", "Closed PR").card;
@@ -385,9 +385,9 @@ test("L11: a run that succeeds moves the card to Review, clears its retry backof
   const { board, repoBoard } = f;
   board.setAutoPickup(repoBoard.id, true, 4);
   const card = f.ready();
-  board.finish(board.claim(card.id, "auto").id, "failed", "overloaded", "transient");
+  board.finish(board.claim(card.id, { kind: "pickup" }).id, "failed", "overloaded", "transient");
   board.sqlite.prepare("UPDATE cards SET autoRetryAt=? WHERE id=?").run(new Date(Date.now() - 1000).toISOString(), card.id);
-  const run = board.claim(card.id, "auto");
+  const run = board.claim(card.id, { kind: "pickup" });
   board.recordMergeFailure(card.id, ["a.txt"], "conflict");
   board.finish(run.id, "review");
   const after = board.getCard(card.id)!;
@@ -406,20 +406,20 @@ test("L12, L13: an automatic run's temporary provider failure backs off in Ready
   board.setAutoPickup(repoBoard.id, true, 4);
   const card = f.ready(), delays = loopGuards.autoRetryDelaysMinutes;
   for (let retry = 1; retry <= delays.length; retry++) {
-    const run = board.claim(card.id, "auto");
+    const run = board.claim(card.id, { kind: "pickup" });
     board.finish(run.id, "failed", "overloaded", retry % 2 ? "transient" : "rate-limit");
     const after = board.getCard(card.id)!;
     assert.deepEqual([after.status, after.autoRetries, board.getRun(run.id)!.retryScheduled], ["ready", retry, 1]);
     assert.ok(after.autoRetryAt! > new Date().toISOString(), "the retry waits in ready.backoff");
     board.sqlite.prepare("UPDATE cards SET autoRetryAt=? WHERE id=?").run(new Date(Date.now() - 1000).toISOString(), card.id);
   }
-  const last = board.claim(card.id, "auto");
+  const last = board.claim(card.id, { kind: "pickup" });
   board.finish(last.id, "failed", "overloaded", "transient");
   assert.equal(f.statusOf(card.id), "failed", "past the last delay the card fails");
   assert.match(f.lastEvent(card.id).reason, new RegExp(`failed after ${delays.length} automatic retries`));
 
   const notRetried = (label: string, startedBy: "manual" | "auto", kind: "transient" | "auth" | null, retryable: boolean) => {
-    const item = f.ready(label), run = board.claim(item.id, startedBy);
+    const item = f.ready(label), run = board.claim(item.id, { kind: startedBy === "auto" ? "pickup" : "queued" });
     board.finish(run.id, "failed", "error", kind, retryable);
     assert.deepEqual([f.statusOf(item.id), board.getRun(run.id)!.retryScheduled], ["failed", 0], label);
   };
@@ -431,7 +431,7 @@ test("L12, L13: an automatic run's temporary provider failure backs off in Ready
   board.recordMergeFailure(conflicted.id, ["a.txt"], "conflict");
   board.finish(run.id, "failed", "boom");
   assert.deepEqual(board.getMergeFailure(conflicted.id)?.files, ["a.txt"], "only a run that reaches Review clears a merge failure");
-  assert.throws(() => board.claim(f.ready("After auth").id, "auto"), /Automatic pickup is not eligible/, "an automatic run's auth or billing failure blocks pickup's claims");
+  assert.throws(() => board.claim(f.ready("After auth").id, { kind: "pickup" }), /Automatic pickup is not eligible/, "an automatic run's auth or billing failure blocks pickup's claims");
 }));
 
 test("L15, L16: a run whose process is gone fails at restart and is retried once from the slot queue; a second cut-off in a row is not", withFixture(f => {
@@ -470,7 +470,7 @@ test("Start intents: Worker.start refuses Triage and every start while draining,
   assert.throws(() => worker.start(board.createCard({ title: "Triage", body: "", repo })), /Move this card to Ready/);
   worker.stopStarts();
   const card = f.ready();
-  assert.throws(() => worker.start(card, "manual", "", undefined, true), /waiting for active runs to finish/);
+  assert.throws(() => worker.start(card, { kind: "person" }), /waiting for active runs to finish/);
   assert.equal(board.listRuns(card.id).length, 0);
   assert.throws(() => worker.stop("missing"), /not owned by the current server process/, "L14: Stop acts only on this process's runs");
 }));
@@ -493,7 +493,7 @@ test("Start intents: a person's recovery needs the card Failed with its latest r
 
     const card = rejected("Rejected"), late = rejected("During a drain");
     board.updateSettings({ maxActiveAgents: 1 });
-    board.claim(f.ready("Busy").id, "manual", "", false, null, true);
+    board.claim(f.ready("Busy").id, { kind: "person" });
     assert.throws(() => board.claim(f.ready("Automatic").id), RunLimitError);
     const run = worker.recover(card.id);
     assert.deepEqual([run.status, run.attempt, run.recoveryOf], ["running", 2, board.listRuns(card.id)[1].id]);
@@ -520,7 +520,7 @@ test("Start intents: AutoPickup's hook fixes are Review cards with push or commi
 
     // Hook fixes claim as automatic work: the machine limit holds, and the feedback waits for AutoPickup.
     board.updateSettings({ maxActiveAgents: 1 });
-    board.claim(f.ready("Busy").id, "manual", "", false, null, true);
+    board.claim(f.ready("Busy").id, { kind: "person" });
     assert.equal(worker.startHookFix(board.getCard(push.id)!), false);
     assert.equal(board.getCiFeedback(push.id)?.source, "push");
     assert.equal(board.listRuns(push.id).length, 1);

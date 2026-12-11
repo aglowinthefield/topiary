@@ -1,12 +1,15 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
-// stored facts, holds each card's one operation slot, and applies events through the transition table. Since m1 the
-// table holds card creation and a person's moves; the other writers move here card by card (m2 to m9).
+// stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
+// card creation and a person's moves (m1), and a run's claim, finish and restart recovery (m2); the other writers move
+// here card by card (m3 to m9).
 import type { DatabaseSync } from "node:sqlite";
-import type { AutoReviewJob } from "../shared/api.js";
-import type { CardStatus, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
-import type { CiFeedbackSource, CloseReason, IntegrationMode } from "./board.js";
+import type { AutoReviewJob, CardRef } from "../shared/api.js";
+import type { CardStatus, ProviderFailureKind, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
+import type { Board, CiFeedbackSource, CloseReason, IntegrationMode } from "./board.js";
 import { redact } from "./secrets.js";
 import { handoffAction } from "../shared/card-state.js";
+import { isProviderFailureKind } from "./provider-failure.js";
+import { loopGuards } from "./repo-limits.js";
 
 const stages = [
   "triage", "ready", "ready.backoff", "running", "interrupted", "failed",
@@ -26,12 +29,20 @@ export type Facts = {
   now: string;
   status: CardStatus;
   autoRetryAt: string | null;
+  /** Automatic retries since the card's last run reached Review (L12). */
+  autoRetries: number;
   /** `threads`: unresolved review threads that alone block the open PR's merge (`prUnresolvedThreads`). */
   pr: { state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null; threads: number };
   /** The card's live board; undefined once the board is archived. */
   board?: { integration: IntegrationMode; autoReviewEnabled: boolean; autoReviewEnabledAt: string | null };
   /** The latest run, the one with the highest attempt. */
-  run?: Pick<Run, "id" | "status" | "finishedAt" | "changedFiles">;
+  run?: Pick<Run, "id" | "status" | "finishedAt" | "changedFiles" | "attempt" | "startedBy">;
+  /** The status of the attempt before the latest, or null: a second restart cut-off in a row is not retried (L16). */
+  previousRun: Run["status"] | null;
+  /** The cards this one depends on that are not Done or archived, oldest first. No run starts while one is left (runs/I1). */
+  waitingOn: CardRef[];
+  /** The linked PR merged and GitHub sync has not settled that very merge yet (`Board.mergeUnsettled`). */
+  mergeUnsettled: boolean;
   /** The agent review of the latest run. */
   job?: Pick<AutoReviewJob, "state" | "changes" | "handoff" | "requeued" | "retry"> & Partial<Pick<AutoReviewJob, "verdict" | "noVerdict">>;
   /** The card's `approvals` row: in progress (`merged=0`) or merged. */
@@ -53,6 +64,8 @@ export type Facts = {
    * memory until m4a makes it the `push` hold, so `readFacts` leaves it false and Board fills it in.
    */
   approvingPullRequest: boolean;
+  /** GitHub sync is merging the card's PR (`Board.beginAutoMerge`). Board keeps this in memory, so `readFacts` leaves it false. */
+  merging: boolean;
 };
 /** What the agent review queue reads about a card's latest run. */
 export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "approvingPullRequest" | "hold">;
@@ -61,7 +74,7 @@ export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "me
 const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.approval === "pending" || facts.hold === "approve";
 
 type FactsRow = {
-  status: CardStatus; autoRetryAt: string | null; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null; prUnresolvedThreads: number;
+  status: CardStatus; autoRetryAt: string | null; autoRetries: number; attempt: number | null; startedBy: Run["startedBy"] | null; previousRun: Run["status"] | null; waitingOn: string; mergeUnsettled: number; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null; prUnresolvedThreads: number;
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
@@ -70,9 +83,14 @@ type FactsRow = {
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
 export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toISOString()): Facts | undefined {
-  const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl, c.prUnresolvedThreads,
+  const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.autoRetries, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl, c.prUnresolvedThreads,
       b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt,
-      r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles,
+      r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles, r.attempt, r.startedBy,
+      (SELECT status FROM runs WHERE cardId=c.id ORDER BY attempt DESC LIMIT 1 OFFSET 1) AS previousRun,
+      (SELECT json_group_array(json_object('id', p.id, 'title', p.title, 'status', p.status)) FROM (SELECT parent.id, parent.title, parent.status FROM card_dependencies d
+        JOIN cards parent ON parent.id=d.dependsOn WHERE d.cardId=c.id AND parent.status NOT IN ('done', 'archived') ORDER BY parent.createdAt, parent.rowid) p) AS waitingOn,
+      c.prState='MERGED' AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=c.id AND merged=1)
+        AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id AND prNumber=c.prNumber) AS mergeUnsettled,
       j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry, j.verdict, j.noVerdict,
       (SELECT merged FROM approvals WHERE cardId=c.id) AS approval,
       EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id) AS externalIntegration,
@@ -89,16 +107,17 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     WHERE c.id=?`).get(cardId) as FactsRow | undefined;
   if (!row) return undefined;
   return {
-    now, status: row.status, autoRetryAt: row.autoRetryAt,
+    now, status: row.status, autoRetryAt: row.autoRetryAt, autoRetries: row.autoRetries,
     pr: { state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl, threads: row.prUnresolvedThreads },
     board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt },
-    run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles },
+    run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles, attempt: row.attempt!, startedBy: row.startedBy! },
+    previousRun: row.previousRun, waitingOn: JSON.parse(row.waitingOn) as CardRef[], mergeUnsettled: !!row.mergeUnsettled,
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
-    hold: null, approvingPullRequest: false,
+    hold: null, approvingPullRequest: false, merging: false,
   };
 }
 
@@ -193,22 +212,51 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
 /** The operations that hold a card's one slot while they await, or write Git state outside a transaction. See "Holds". */
 export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readiness" | "dependent-update";
 /**
- * The person and agent actions: those the policy table names, and m1's moves. A person's `setStatus` is one of the three
- * moves, or `reopen` from Done. m2 to m9 add each moved writer's events, with their payloads.
+ * The events `apply` takes: those the policy table names, m1's moves, and m2's run events (a claim, a run's end and a
+ * restart cutting a run off). A person's `setStatus` is one of the three moves, or `reopen` from Done. m3 to m9 add each
+ * moved writer's events, with their payloads.
  */
-const actions = new Set(["claim", "close", "move-to-ready", "move-to-triage", "mark-done", "comment", "request-changes", "override", "archive", "restore", "reopen", "resolve"] as const);
+const actions = new Set(["claim", "close", "move-to-ready", "move-to-triage", "mark-done", "comment", "request-changes", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off"] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's outcome, applied only by `end`. m3 to m9 split it into each kind's outcomes, with their payloads. */
 type Outcome = `${OperationKind}.end`;
 type EventType = Action | OperationKind | Outcome;
 /** A person's move; `reason` replaces the default text of the status row it writes. */
 type Move = { reason?: string };
+/**
+ * Who asked for a run, one per row of "Start intents". Only pickup starts `auto`. A person's start, requested changes or
+ * recovery is by a person: the machine's agent limit never refuses it (runs/I3), and it voids a waiting automatic
+ * repair merge. `queued` is a start from the slot queue, which keeps only its `why` until m8 keeps the intent that
+ * queued it (a restart retry, or a send-back, requested changes or hook fix the run limit refused).
+ */
+type StartKind = "person" | "requested-changes" | "person-recovery" | "pickup" | "hook-fix" | "send-back" | "rework" | "conflict-repair" | "recovery" | "narration-retry" | "queued";
+/** A start: its kind, and `why`, which finishes its history line "Attempt N started …". `freshSession` and `recoveryOf` give the run its own Pi session instead of resuming the card's. */
+export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null };
+const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-changes" || kind === "person-recovery";
+/**
+ * What the caller found about capacity in the claim's transaction: the board's and the machine's run limits, each as
+ * its refusal or null, and whether the board refuses pickup now (pickup off, its daily starts, budget, an integration
+ * error or a provider block). The machine's and the board's agent counts are not one card's facts.
+ */
+type Limits = { board: string | null; machine: string | null; pickupBlocked: boolean };
+/** The run a run event ends, as the caller read it: still running. */
+type RunRef = Pick<Run, "id" | "attempt" | "startedBy">;
 /** What each event carries beyond its type. */
 type Payloads = {
   "move-to-ready": Move; "move-to-triage": Move; "mark-done": Move; reopen: Move;
   close: { closeReason?: CloseReason; note?: string };
   /** The interrupted run's process the caller found still alive, or null once it is gone. */
   resolve: { livePid: number | null };
+  /** L10. `runId` names the new run. */
+  claim: StartIntent & { runId: string; limits: Limits };
+  /**
+   * L11 to L13. `error` is already redacted. `retryable` is false for a run Topiary or the operator ended (stop,
+   * timeout, protocol failure), whatever provider error came before. `transferRepair` keeps a conflict repair for the
+   * retry that takes it over.
+   */
+  finish: { run: RunRef; status: "review" | "failed"; error: string | null; failureKind: ProviderFailureKind | null; retryable: boolean; transferRepair: boolean };
+  /** L15 to L17: a restart cut the run off. `alive`: its Pi process may still be running. */
+  "cut-off": { run: RunRef; alive: boolean };
 };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -254,9 +302,10 @@ type Row<T extends EventType> = {
   id: string;
   from: readonly Stage[];
   event: T;
-  /** Why the event is refused, or null. */
-  guard?(facts: Facts, event: EventOf<T>): string | null;
-  write(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<T>): NotAPromise;
+  /** Why the event is refused, or null; a refusal of its own class (`RunLimitError`) is thrown as it is. */
+  guard?(facts: Facts, event: EventOf<T>): string | LifecycleRefusal | null;
+  /** `board` holds the writers later subtasks move here; rows call them until then. */
+  write(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<T>, board: Writers): NotAPromise;
   /** The `card_events` reason for every status change the write makes, on any card (N6). */
   reason?(facts: Facts, event: EventOf<T>): string;
 };
@@ -281,7 +330,72 @@ const moveTo = (status: CardStatus) => (db: DatabaseSync, cardId: string, facts:
 /** A Done card whose latest run is still in Review and was never merged: the old status-only Close made these. */
 const unmergedReview = (facts: Facts) => facts.run?.status === "review" && facts.approval !== "merged" && !facts.externalIntegration;
 
-/** The rows m1 moved here: a person's moves (L1 to L6, L70, L71, L73 and L74). Creation (L0) has no card yet, so it is `Lifecycle.create`. */
+/** Why a start is refused while dependencies are unfinished, naming each one (runs/I1). */
+export function waitingOnText(waiting: readonly CardRef[]): string {
+  return `Waiting on ${waiting.length} unfinished card${waiting.length === 1 ? "" : "s"}: ${waiting.map(item => `${item.title} (${item.id}, ${item.status})`).join("; ")}. Start this card after they are Done.`;
+}
+/**
+ * The L10 checks after the stage, in the order the old `Board.claim` made them. Every start claims here, so no run
+ * (pickup, Start, a retry, a send-back, a CI fix or a repair) skips the dependency gate (runs/I1), whatever the card's
+ * lane or earlier attempts. Unfinished dependencies and a full run limit are refusals that `wait`; the rest drop the start.
+ */
+function claimRefusal(facts: Facts, event: EventOf<"claim">): string | LifecycleRefusal | null {
+  if (facts.waitingOn.length) return new LifecycleRefusal(waitingOnText(facts.waitingOn), true);
+  if (approvalPending(facts)) return "Approval is in progress; retry Approve and merge into local main";
+  if (facts.mergeUnsettled) return "This pull request has merged; wait for GitHub sync to finish";
+  if (facts.merging) return "Topiary is merging this card's pull request; wait for the merge to finish";
+  if (facts.job?.state === "running") return "Agent review is in progress; wait for its result before running Pi again";
+  if (event.limits.board) return new RunLimitError(event.limits.board);
+  if (!byPerson(event.kind) && event.limits.machine) return new RunLimitError(event.limits.machine);
+  // ready.backoff is not eligible: pickup waits out an automatic retry's delay.
+  if (event.kind === "pickup" && (deriveStage(facts).stage !== "ready" || event.limits.pickupBlocked)) return "Automatic pickup is not eligible for this card";
+  return null;
+}
+/** L10: inserts the next attempt and moves the card to Running. */
+function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<"claim">, board: Writers): undefined {
+  const attempt = (facts.run?.attempt ?? 0) + 1, runId = event.runId;
+  // Later runs resume the session the card's latest run used, which is a fresh one after a recovery or a narration-free retry.
+  const latest = db.prepare("SELECT sessionId FROM runs WHERE id=?").get(facts.run?.id ?? "") as { sessionId: string } | undefined;
+  const sessionId = event.freshSession || event.recoveryOf ? `topiary-${cardId}-${attempt}` : latest?.sessionId ?? `topiary-${cardId}`;
+  db.prepare("INSERT INTO runs(id, cardId, attempt, status, sessionId, startedAt, startedBy, recoveryOf, turnsIncomplete, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, 0, 0, 0, 0, 0, 0)")
+    .run(runId, cardId, attempt, sessionId, facts.now, event.kind === "pickup" ? "auto" : "manual", event.recoveryOf ?? null);
+  if (facts.feedback === "conflict") {
+    if (facts.mergeFailure) {
+      board.startCiFix(cardId, runId, "conflict");
+      db.prepare("UPDATE cards SET conflictRepairRunId=? WHERE id=?").run(runId, cardId);
+    } else board.clearCiFeedback(cardId); // Old dismissal left feedback without diagnostics.
+  }
+  // Any start, manual or automatic, uses up a waiting retry; the retry count stays until a run succeeds.
+  db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
+  // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
+  if (facts.pr.state === "CLOSED" && !facts.pr.overrideUrl)
+    db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?").run(cardId);
+  // Any run, however started, is the attempt a queued start asked for; it must not start another later.
+  db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId);
+  // A waiting automatic conflict repair is this run when Topiary started it, and void when a person did.
+  if (byPerson(event.kind)) db.prepare("DELETE FROM repair_merges WHERE cardId=? AND runId IS NULL").run(cardId);
+  else db.prepare("UPDATE repair_merges SET runId=? WHERE cardId=? AND runId IS NULL").run(runId, cardId);
+}
+
+/** Minutes an automatic run that failed on a `transient` or `rate-limit` provider error waits before pickup retries its card. */
+const autoRetryDelaysMinutes = loopGuards.autoRetryDelaysMinutes;
+/** An automatic run's temporary provider failure (L12 when retries are left). */
+function temporaryFailure(facts: Facts, event: EventOf<"finish">): ProviderFailureKind | null {
+  const kind = event.status === "failed" && isProviderFailureKind(event.failureKind) ? event.failureKind : null;
+  return event.run.startedBy === "auto" && (kind === "transient" || kind === "rate-limit") ? kind : null;
+}
+/** L12: when the card retries the run, and at which attempt of the retry delays. Null for L11 and L13. */
+function autoRetry(facts: Facts, event: EventOf<"finish">): { at: string; retries: number } | null {
+  if (!event.retryable || !temporaryFailure(facts, event) || facts.autoRetries >= autoRetryDelaysMinutes.length) return null;
+  return { at: new Date(Date.parse(facts.now) + autoRetryDelaysMinutes[facts.autoRetries] * 60_000).toISOString(), retries: facts.autoRetries + 1 };
+}
+/** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry (L15). */
+export const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
+
+/**
+ * The rows m1 moved here, a person's moves (L1 to L6, L70, L71, L73 and L74), and m2's, a run's claim, end and restart
+ * cut-off (L10 to L17). Creation (L0) has no card yet, so it is `Lifecycle.create`.
+ */
 export const transitions: readonly Transition[] = [
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
@@ -321,6 +435,53 @@ export const transitions: readonly Transition[] = [
   // Archiving only hides Done cards in a separate lane. It never touches runs, worktrees, or Git.
   { id: "L73", from: doneStages, event: "archive", write: moveTo("archived"), reason: () => "Archived" },
   { id: "L74", from: ["archived"], event: "restore", write: moveTo("done"), reason: () => "Restored from the archive" },
+  {
+    // The intent's own eligibility before the claim: see "Start intents".
+    id: "L10", from: [...readyStages, "failed", ...reviewStages], event: "claim", guard: claimRefusal, write: claimRun,
+    reason: (facts, event) => `Attempt ${(facts.run?.attempt ?? 0) + 1} started${event.why ? ` ${event.why}` : event.kind === "pickup" ? " by auto-pickup" : ""}`,
+  },
+  {
+    // A running run's card is Running in every state a writer leaves (they all refuse a running card), but the run moves
+    // its card from any stage, as it always has.
+    id: "L11 to L13", from: stages, event: "finish",
+    write: (db, cardId, facts, event, board) => {
+      // A temporary provider failure of an automatic run goes back to Ready and waits out a backoff instead of pausing
+      // pickup. Past the last delay, or for any other failure, the card fails and waits in Failed.
+      const retry = autoRetry(facts, event), kind = event.status === "failed" && isProviderFailureKind(event.failureKind) ? event.failureKind : null;
+      db.prepare("UPDATE runs SET status=?, error=?, failureKind=?, retryScheduled=?, finishedAt=? WHERE id=? AND status='running'").run(event.status, event.error, kind, retry ? 1 : 0, facts.now, event.run.id);
+      if (retry) db.prepare("UPDATE cards SET status='ready', autoRetries=?, autoRetryAt=?, updatedAt=? WHERE id=?").run(retry.retries, retry.at, facts.now, cardId);
+      else db.prepare(`UPDATE cards SET status=?, ${event.status === "review" ? "autoRetries=0, autoRetryAt=NULL, " : ""}updatedAt=? WHERE id=?`).run(event.status, facts.now, cardId);
+      if (event.status === "review") board.clearMergeFailure(cardId);
+      // A conflict repair whose run failed (a fetch error, a stop, the time or cost limit) did not resolve its conflict.
+      // One that reached Review is judged once its result is on the pull request (`recordPullRequestPush`).
+      if (event.status === "failed" && !event.transferRepair && !retry) board.settleConflictRepair(cardId, event.run.id, true);
+    },
+    reason: (facts, event) => {
+      const attempt = event.run.attempt, retry = autoRetry(facts, event), error = event.error ?? "unknown error";
+      if (retry) return `Attempt ${attempt} failed with a ${temporaryFailure(facts, event) === "rate-limit" ? "rate limit" : "temporary provider or network error"}; automatic retry ${retry.retries} of ${autoRetryDelaysMinutes.length} at ${retry.at}: ${error}`;
+      if (event.status === "review") return `Attempt ${attempt} finished; waiting for review`;
+      const capped = temporaryFailure(facts, event) && facts.autoRetries >= autoRetryDelaysMinutes.length;
+      return `Attempt ${attempt} failed${capped ? ` after ${facts.autoRetries} automatic retries` : ""}: ${error}`;
+    },
+  },
+  {
+    // A run whose Pi process is gone (L15) is released to Failed and started again once, like an agent review cut off by
+    // a restart; a second cut-off in a row (L16) stays in Failed for a person (runs/I4). One whose process may still be
+    // running (L17) waits in Interrupted for someone to inspect it. The retry waits for a free run slot like a refused
+    // send-back, so a restart never starts more runs than the board and machine allow. A running run whose card left
+    // Running (only a database edit does that) is closed, and its card left alone.
+    id: "L15 to L17", from: stages, event: "cut-off",
+    write: (db, cardId, facts, event, board) => {
+      db.prepare("UPDATE runs SET status='interrupted', error='Server restarted while this run was active', finishedAt=datetime('now') WHERE id=?").run(event.run.id);
+      if (facts.status !== "running") return;
+      if (event.alive || facts.previousRun === "interrupted") board.settleConflictRepair(cardId, event.run.id, true);
+      db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(event.alive ? "interrupted" : "failed", facts.now, cardId);
+      if (!event.alive && facts.previousRun !== "interrupted") board.queueStart(cardId, { why: `after a server restart cut off attempt ${event.run.attempt}` });
+    },
+    reason: (facts, event) => event.alive ? "The server restarted while Pi was running"
+      : facts.previousRun === "interrupted" ? "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed"
+        : restartRetryNote,
+  },
 ];
 
 /** Why a person's move has no row: a run to resolve, an archived card, or a hold or approval every move refuses. */
@@ -335,6 +496,10 @@ const noRow: Partial<Record<Action, (facts: Facts) => string | null>> = {
   "move-to-triage": facts => unmovable(facts) ?? (facts.hotspotCard ? hotspotToTriage : unstartedToTriage),
   "mark-done": facts => unmovable(facts) ?? ranWork,
   close: () => "Only Triage, Ready, Failed and Review cards can be closed without merging",
+  claim: facts => ({
+    running: "Card already has an active run", interrupted: "Resolve the interrupted process before retrying", done: "Reopen this card before starting a run",
+    archived: "Restore this archived card before starting a run", triage: "Move this card to Ready before starting a run",
+  } as Partial<Record<CardStatus, string>>)[facts.status] ?? null,
   archive: () => "Only Done cards can be archived",
   restore: () => "Only archived cards can be restored",
   resolve: () => "Card is not interrupted",
@@ -344,7 +509,7 @@ const noRow: Partial<Record<Action, (facts: Facts) => string | null>> = {
  * The row `event` takes from the card's stage, or why it is refused. An action with no row is refused; a start or
  * outcome with no row is not, and writes nothing. Pure, so the model check decides exactly as `apply` does.
  */
-export function decide(facts: Facts, event: LifecycleEvent, table: Table = transitions): { stage: Stage; row?: Row<EventType>; refusal?: string } {
+export function decide(facts: Facts, event: LifecycleEvent, table: Table = transitions): { stage: Stage; row?: Row<EventType>; refusal?: string | LifecycleRefusal } {
   const { stage } = deriveStage(facts);
   const row = table.find(item => item.event === event.type && item.from.includes(stage));
   if (!row) {
@@ -356,7 +521,14 @@ export function decide(facts: Facts, event: LifecycleEvent, table: Table = trans
 }
 
 /** A refusal a person or caller can act on: a guard, a held slot, or an action with no transition from the card's stage. */
-export class LifecycleRefusal extends Error {}
+export class LifecycleRefusal extends Error {
+  /** The refusal ends on its own (a dependency finishes, a run slot frees), so a queued start keeps its intent; any other drops it. */
+  constructor(message: string, readonly wait = false) { super(message); }
+}
+/** A run could not start because the board's or the machine's run limit is full; it waits for a free slot. */
+export class RunLimitError extends LifecycleRefusal {
+  constructor(message: string) { super(message, true); }
+}
 
 /**
  * Sources whose cards start in Triage: a follow-up is an agent's suggestion nobody has decided on, `api` is a caller that
@@ -368,8 +540,13 @@ const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", 
 /** L0: a new card, its text already redacted. */
 type NewCard = { id: string; title: string; body: string; repo: string; source: string; idempotencyKey: string | null; createdAt: string; priority: number; unseen: boolean;
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
-/** What a Lifecycle reads from state its callers still keep in memory: Board's approve and cleanup holds until m3 and m5b, and a person's PR Approve until m4a. */
-type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "approvingPullRequest">>;
+/**
+ * What a Lifecycle reads from state its callers still keep in memory: Board's approve and cleanup holds until m3 and
+ * m5b, a person's PR Approve until m4a, and GitHub sync's merge of the card's PR.
+ */
+type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "approvingPullRequest" | "merging">>;
+/** Board's writers the moved rows still call: conflict repairs and feedback (m6), merge failures (m6) and queued starts (m8). */
+type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart">;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };
@@ -381,12 +558,12 @@ export class Lifecycle {
   /** Cards whose transition is writing now. A write that reaches the lifecycle for the same card is refused (N3, N7). */
   private readonly writing = new Set<string>();
   private nextToken = 1;
-  constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory) {}
+  constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory, private readonly writers?: Writers) {}
 
   /** The card's facts, with the operation holding its slot; undefined for an unknown card. */
   facts(cardId: string): Facts | undefined {
     const facts = readFacts(this.db, cardId), memory = facts && this.memory?.(cardId);
-    return facts && { ...facts, hold: this.held.get(cardId)?.slot.kind ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false };
+    return facts && { ...facts, hold: this.held.get(cardId)?.slot.kind ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false, merging: memory?.merging ?? false };
   }
 
   /**
@@ -503,11 +680,12 @@ export class Lifecycle {
       if (decision !== "free") throw new LifecycleRefusal(busy(holder, event.type, decision));
     }
     const { stage, row, refusal } = decide(facts, event, this.table);
-    if (refusal) throw new LifecycleRefusal(refusal);
+    if (refusal) throw typeof refusal === "string" ? new LifecycleRefusal(refusal) : refusal;
     if (!row) return stage;
     const { last } = this.db.prepare("SELECT COALESCE(MAX(id), 0) AS last FROM card_events").get() as { last: number };
-    // Types refuse an async writer; this catches a cast. Its synchronous part rolls back with the transaction.
-    const result: unknown = row.write(this.db, cardId, facts, event);
+    // Types refuse an async writer; this catches a cast. Its synchronous part rolls back with the transaction. A Lifecycle
+    // made without Board's writers (a unit test's) has no row that calls them.
+    const result: unknown = row.write(this.db, cardId, facts, event, this.writers!);
     if (typeof (result as { then?: unknown } | null)?.then === "function") throw new Error(`${row.id} returned a promise; a write must finish inside its transaction`);
     // N6: the card_status_events trigger records every status change the write made, on any card. Each needs a reason
     // that is not blank by JavaScript's rule (SQLite's trim keeps tabs and newlines), whether the write set it or not.

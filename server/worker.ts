@@ -8,6 +8,7 @@ import { initialPiStreamState, INVALID_STREAM, reducePiLine, stuckTool, type Liv
 import { piModelArgs, type AgentPhase } from "../shared/agent-models.js";
 import { attachmentsPrompt, evidencePrompt } from "./attachments.js";
 import { Board, DrainingError, RunLimitError, type Card, type CiFeedbackSource, type Run } from "./board.js";
+import type { StartIntent } from "./lifecycle.js";
 import { classifyProviderFailure, describeProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { isRunTimeout } from "./failure-summary.js";
 import { runCostExceeded } from "./repo-limits.js";
@@ -344,11 +345,11 @@ export class Worker {
     if (existsSync(this.runDir(id))) try { writeFileSync(join(this.runDir(id), "stop-reason"), reason, { flag: "wx" }); } catch { /* Kept in memory, or already stopping. */ }
   }
   /**
-   * `why` finishes the history line "Attempt N started …" when something other than a person or auto-pickup asked.
-   * `byPerson`: the operator asked for this run, so the machine's agent limit does not refuse it.
-   * Every attempt but a conflict repair starts on current main; see `catchUp`.
+   * Starts the card's next attempt for `intent` (see "Start intents" in docs/lifecycle.md); its `why` finishes the
+   * history line "Attempt N started …" when something other than a person or auto-pickup asked. `recoverFrom` is the
+   * failed run a fresh-session recovery replaces. Every attempt but a conflict repair starts on current main; see `catchUp`.
    */
-  start(card: Card, startedBy: "manual" | "auto" = "manual", why = "", recoverFrom?: Run, byPerson = false): Run {
+  start(card: Card, intent: StartIntent = { kind: "queued" }, recoverFrom?: Run): Run {
     if (this.draining) throw new DrainingError("Topiary is waiting for active runs to finish before restarting to load code changes; start this run after the restart");
     if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
     // Validate the workspace before claiming. Never run an agent in the app's own directory by default.
@@ -386,8 +387,8 @@ export class Worker {
     // continues it with a short message rather than the whole task again. A missing session starts fresh instead.
     const timedOut = !recoverFrom && latestRun?.status === "failed" && isRunTimeout(latestRun.error) ? latestRun : null;
     const continuing = !!timedOut && sessionIntact(timedOut);
-    const timeoutWhy = !timedOut ? "" : `${startedBy === "auto" ? "by auto-pickup, " : ""}${continuing ? `continuing attempt ${timedOut.attempt}'s session after its run timeout` : `in a fresh session, because attempt ${timedOut.attempt} timed out and its session is missing`}`;
-    const run = this.board.claim(card.id, startedBy, why || timeoutWhy, !!timedOut && !continuing, recoverFrom?.id ?? null, byPerson);
+    const timeoutWhy = !timedOut ? "" : `${intent.kind === "pickup" ? "by auto-pickup, " : ""}${continuing ? `continuing attempt ${timedOut.attempt}'s session after its run timeout` : `in a fresh session, because attempt ${timedOut.attempt} timed out and its session is missing`}`;
+    const run = this.board.claim(card.id, { ...intent, why: intent.why || timeoutWhy, freshSession: !!timedOut && !continuing, recoveryOf: recoverFrom?.id ?? null });
     if (timedOut) this.board.append(run.id, continuing
       ? `Continuing attempt ${timedOut.attempt}'s Pi session ${run.sessionId}, which Topiary stopped at its run timeout.\n`
       : `Attempt ${timedOut.attempt} timed out, but its Pi session ${timedOut.sessionFile ? `file ${timedOut.sessionFile} is missing or unreadable` : "was never recorded"}, so this attempt starts a fresh session with the whole task.\n`);
@@ -506,7 +507,7 @@ export class Worker {
   startHookFix(card: Card): boolean {
     if (this.draining || card.blocked) return false;
     const hook = this.board.getCiFeedback(card.id)?.source === "commit" ? "commit hook" : "pre-push hook";
-    try { this.start(card, "manual", `to fix the failing ${hook}`); return true; }
+    try { this.start(card, { kind: "hook-fix", why: `to fix the failing ${hook}` }); return true; }
     catch (error) {
       if (error instanceof RunLimitError) return false;
       this.board.clearCiFeedback(card.id);
@@ -1226,7 +1227,7 @@ export class Worker {
     const failed = this.board.listRuns(cardId)[0];
     if (card.status !== "failed" || failed?.status !== "failed" || failed.failureKind !== "invalid-history")
       throw new Error("Only a failed card whose latest run was rejected for an invalid message history can be recovered in a fresh session");
-    const run = this.start(card, "manual", `in a fresh session to recover from attempt ${failed.attempt}'s rejected session history${startedBy === "auto" ? " (automatic)" : ""}`, failed, startedBy === "manual");
+    const run = this.start(card, { kind: startedBy === "auto" ? "recovery" : "person-recovery", why: `in a fresh session to recover from attempt ${failed.attempt}'s rejected session history${startedBy === "auto" ? " (automatic)" : ""}` }, failed);
     this.board.append(run.id, `Fresh-session recovery of attempt ${failed.attempt}, whose session ${failed.sessionId} the provider rejected. That session and its log are kept as evidence.\n`);
     return this.board.getRun(run.id)!;
   }
@@ -1242,7 +1243,7 @@ export class Worker {
       return;
     }
     let run: Run;
-    try { run = this.board.claim(card.id, "manual", `without the narration instruction, in a fresh session, because Anthropic blocked attempt ${blocked.attempt} as reverse engineering`, true, blocked.recoveryOf); }
+    try { run = this.board.claim(card.id, { kind: "narration-retry", why: `without the narration instruction, in a fresh session, because Anthropic blocked attempt ${blocked.attempt} as reverse engineering`, freshSession: true, recoveryOf: blocked.recoveryOf }); }
     catch (error) {
       this.board.noteCard(card.id, `Anthropic blocked attempt ${blocked.attempt} as reverse engineering; Topiary could not retry without narration: ${error instanceof Error ? error.message : String(error)}`);
       return;

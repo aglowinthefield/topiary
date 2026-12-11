@@ -86,8 +86,8 @@ printf '%s\\n' '{"type":"agent_settled","aborted":false}'
   const board = new Board(join(dir, "board.sqlite")), repoBoard = board.addRepo(repo);
   // New boards start with unattended review on; tests turn it on when they need it, after the runs it should skip.
   board.setAutoReview(repoBoard.id, false);
-  const worker = new Worker(board, data, pi), integration = new Integration(board, data), auto = new AutoReview(board, integration, reviewer, card => worker.start(card, "manual", sendBackReason));
-  integration.startConflictRepair = (card, why) => worker.start(card, "manual", why);
+  const worker = new Worker(board, data, pi), integration = new Integration(board, data), auto = new AutoReview(board, integration, reviewer, card => worker.start(card, { kind: "send-back", why: sendBackReason }));
+  integration.startConflictRepair = (card, why) => worker.start(card, { kind: "conflict-repair", why });
   const latest = (card: Card) => board.listRuns(card.id)[0];
   const fresh = (card: Card) => board.getCard(card.id)!;
   return {
@@ -358,7 +358,7 @@ test("a queued repair that was cancelled and then started by a person waits in R
     assert.equal(f.board.cancelQueuedStart(card.id), true);
     f.board.setAutoReview(f.repoBoard.id, true);
     await new Promise(resolve => setTimeout(resolve, 5));
-    const run = f.worker.start(f.fresh(card), "manual", "", undefined, true);
+    const run = f.worker.start(f.fresh(card), { kind: "person" });
     await waitFor(() => f.board.getRun(run.id)?.status === "review");
     assert.equal(f.board.getRun(run.id)?.ciFix, 2, "the person's run still repairs the conflict");
     await f.auto.tick();

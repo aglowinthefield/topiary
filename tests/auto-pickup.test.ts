@@ -225,9 +225,9 @@ test("the machine-wide agent limit holds pickup and automatic starts on every bo
     assert.equal(item.board.getCard(first.id)?.status, "running");
     assert.equal(item.board.listRuns(second.id).length, 0, "the board has room but the machine does not");
     assert.deepEqual(item.board.machineCapacity(), { setting: 1, limit: 1, active: 1 });
-    assert.throws(() => item.worker.start(item.board.getCard(second.id)!, "manual", "to fix failing CI"), /limit of 1 agents at once across all boards/,
+    assert.throws(() => item.worker.start(item.board.getCard(second.id)!, { kind: "rework", why: "to fix failing CI" }), /limit of 1 agents at once across all boards/,
       "automatic fixes started as manual runs wait too");
-    item.worker.start(item.board.getCard(mine.id)!, "manual", "", undefined, true);
+    item.worker.start(item.board.getCard(mine.id)!, { kind: "person" });
     assert.equal(item.board.getCard(mine.id)?.status, "running", "a run the operator starts is never refused");
     item.release();
     await waitFor(() => item.board.getCard(first.id)?.status === "review" && item.board.getCard(mine.id)?.status === "review");
@@ -463,14 +463,14 @@ test("a start in the same millisecond as a reset counts against the new limit", 
     item.board.setLimitsEnabled(item.repoBoard.id, true);
     const first = item.card("Before reset"), second = item.card("After reset"), third = item.card("Blocked");
     item.board.setAutoPickup(item.repoBoard.id, true, 2, 1);
-    const before = item.board.claim(first.id, "auto");
+    const before = item.board.claim(first.id, { kind: "pickup" });
     item.board.finish(before.id, "review");
     item.board.resetAutoPickupLimit(item.repoBoard.id);
-    const after = item.board.claim(second.id, "auto");
+    const after = item.board.claim(second.id, { kind: "pickup" });
     assert.equal(after.startedAt, before.startedAt);
     item.board.finish(after.id, "review");
     assert.equal(item.board.getBoard(item.repoBoard.id)?.autoPickupStarts, 1);
-    assert.throws(() => item.board.claim(third.id, "auto"), /not eligible/);
+    assert.throws(() => item.board.claim(third.id, { kind: "pickup" }), /not eligible/);
   } finally { mock.timers.reset(); await item.close(); }
 });
 
@@ -542,7 +542,7 @@ test("a reached daily cost budget makes pickup wait with a reason while manual s
     assert.equal(capped.autoPickupEnabled, true, "budget waits like the start limit instead of disabling pickup");
     item.pickup.tick();
     assert.equal(item.board.listRuns(manual.id).length, 0, "pickup waits at the budget");
-    assert.throws(() => item.board.claim(manual.id, "auto"), /not eligible/);
+    assert.throws(() => item.board.claim(manual.id, { kind: "pickup" }), /not eligible/);
     item.worker.start(item.board.getCard(manual.id)!);
     await waitFor(() => item.board.getCard(manual.id)?.status === "review");
     item.board.setAutoPickup(item.repoBoard.id, true, 1, 6, null);
@@ -606,7 +606,7 @@ test("a reviewer send-back at the run limit is queued and starts with the reques
     const reviewerPi = join(item.dir, "fake-reviewer");
     const verdict = '{"verdict":"request_changes","reason":"Missing a test","changes":[{"path":"README.md","severity":"major","category":"testing","title":"Empty case untested","why":"Empty case untested.","fix":"Cover the empty case"}]}';
     writeFileSync(reviewerPi, `#!/bin/sh\ncat <<'EVENTS'\n${JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: verdict }] } })}\n{"type":"agent_settled","aborted":false}\nEVENTS\n`); chmodSync(reviewerPi, 0o755);
-    const review = new AutoReview(item.board, new Integration(item.board, item.data), reviewerPi, card => item.worker.start(card, "manual", sendBackReason));
+    const review = new AutoReview(item.board, new Integration(item.board, item.data), reviewerPi, card => item.worker.start(card, { kind: "send-back", why: sendBackReason }));
     item.board.setAutoReview(item.repoBoard.id, true);
     // Auto-review takes only runs that finish after it was enabled.
     const enabledAt = item.board.getBoard(item.repoBoard.id)!.autoReviewEnabledAt!;
@@ -753,7 +753,7 @@ test("a temporary provider failure returns the card to Ready, retries after a ba
       1,
       "the card waits out its backoff",
     );
-    assert.throws(() => item.board.claim(flaky.id, "auto"), /not eligible/);
+    assert.throws(() => item.board.claim(flaky.id, { kind: "pickup" }), /not eligible/);
     // The network recovers, and the backoff passes.
     writeFileSync(
       join(item.dir, "fake-pi"),

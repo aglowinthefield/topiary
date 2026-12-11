@@ -63,18 +63,18 @@ test("no lane or earlier attempt lets a card with an unfinished dependency start
     const parent = item.card("Parent");
     item.board.addDependency(child.id, parent.id);
     // Failed: Run again, and Recover, which starts through the same claim.
-    assert.throws(() => item.worker.start(item.board.getCard(child.id)!, "manual", "", undefined, true), /Waiting on 1 unfinished card: Parent/);
+    assert.throws(() => item.worker.start(item.board.getCard(child.id)!, { kind: "person" }), /Waiting on 1 unfinished card: Parent/);
     // Ready again after a stopped attempt: the case pickup used to start.
     item.board.setStatus(child.id, "ready");
     item.board.setAutoPickup(item.repoBoard.id, true, 2, 10);
     assert.ok(!item.board.listAutoPickupCandidates().some(candidate => candidate.card.id === child.id), "pickup does not offer it");
     item.pickup.tick();
-    assert.throws(() => item.board.claim(child.id, "auto"), /Waiting on 1 unfinished card/);
+    assert.throws(() => item.board.claim(child.id, { kind: "pickup" }), /Waiting on 1 unfinished card/);
     // Review: a reviewer send-back, a CI fix or a conflict repair claims as a manual start with a reason.
     item.board.removeDependency(child.id, parent.id);
     item.board.finish(item.board.claim(child.id).id, "review");
     item.board.addDependency(child.id, parent.id);
-    assert.throws(() => item.board.claim(child.id, "manual", "to apply the agent reviewer's requested changes"), /Waiting on 1 unfinished card/);
+    assert.throws(() => item.board.claim(child.id, { kind: "send-back", why: "to apply the agent reviewer's requested changes" }), /Waiting on 1 unfinished card/);
     assert.equal(item.board.listRuns(child.id).length, 2, "every refusal consumed no attempt");
     assert.equal(item.board.listRuns(parent.id)[0]?.startedBy, "auto", "the free parent took the pickup slot instead");
     item.release();

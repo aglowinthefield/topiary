@@ -1,4 +1,5 @@
-import { RunLimitError, type Board } from "./board.js";
+import type { Board } from "./board.js";
+import { LifecycleRefusal } from "./lifecycle.js";
 import { atRunCapacity } from "./repo-limits.js";
 import { sendBackReason } from "./auto-review.js";
 import type { Worker } from "./worker.js";
@@ -44,9 +45,10 @@ export class AutoPickup {
       if (card.blocked) continue;
       if ((repoBoard.autoPickupEnabled && atRunCapacity(repoBoard, this.board.runningCount(card.repo))) || this.board.atMachineCapacity()) continue;
       try {
-        this.worker.start(card, "manual", why);
+        this.worker.start(card, { kind: "queued", why });
       } catch (error) {
-        if (error instanceof RunLimitError) continue;
+        // A full run limit or an unfinished dependency keeps the entry; any other refusal drops it.
+        if (error instanceof LifecycleRefusal && error.wait) continue;
         this.board.cancelQueuedStart(card.id);
         // A reviewer send-back that cannot start becomes a handoff, so the card's pull request carries the findings.
         const runId = this.board.listRuns(card.id)[0]?.id;
@@ -75,7 +77,7 @@ export class AutoPickup {
         if (refusal) break;
         try {
           console.log(`[pickup ${repoBoard.repo}] starting card ${card.id.slice(0, 8)} "${card.title.slice(0, 60)}"`);
-          this.worker.start(card, "auto");
+          this.worker.start(card, { kind: "pickup" });
         } catch (error) {
           console.error(`[pickup ${repoBoard.repo}] could not start card ${card.id.slice(0, 8)}: ${String(error)}`);
           this.board.pauseAutoPickup(boardId, `Could not start ${card.title}: ${String(error)}`);

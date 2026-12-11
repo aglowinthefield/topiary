@@ -55,7 +55,7 @@ test("the server's running view is the one the CLI built from the three lists", 
       const card = (repo: string, title: string) => seed.createCard({ title, body: "A long description the pane never shows. ".repeat(50), repo, source: "test" }).id;
       seed.setLimitsEnabled(P, true);
       seed.setAutoPickup(P, true, 1, 1, null);
-      seed.finish(seed.claim(card(picked, "Spent the daily start"), "auto").id, "failed", "Tests failed");
+      seed.finish(seed.claim(card(picked, "Spent the daily start"), { kind: "pickup" }).id, "failed", "Tests failed");
       step();
       seed.finish(seed.claim(card(quiet, "Your turn to review")).id, "review");
       step();

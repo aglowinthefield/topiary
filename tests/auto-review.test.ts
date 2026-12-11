@@ -1468,7 +1468,7 @@ async function sentBackOnce(item: ReturnType<typeof fixture>, verdict: string, b
   assert.deepEqual(sentBack, [first.card.id]);
   assert.doesNotMatch(readFileSync(`${argsFile}.prompt`, "utf8"), /re-review/, "the first review has nothing earlier to check");
   between?.(first.worktree);
-  const second = item.board.claim(first.card.id, "manual");
+  const second = item.board.claim(first.card.id);
   item.board.attach(second.id, process.pid, first.worktree);
   writeFileSync(join(first.worktree, "regression.test.txt"), "covers the new line\n");
   item.board.recordReport(second.id, report);
