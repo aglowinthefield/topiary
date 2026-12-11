@@ -8,6 +8,7 @@ import { Worker } from "../server/worker.js";
 import { GitHubSync, maxCiReworks } from "../server/github.js";
 import { loopGuards } from "../server/repo-limits.js";
 import type { Card } from "../server/board.js";
+import type { MergeProof } from "../server/lifecycle.js";
 import { fixture as prFixture, type Fixture, git, commitArgs, approve, externalRow } from "./github-pr-fixture.js";
 
 // Lifecycle plan subtask c4 (docs/lifecycle.md): pins today's behaviour for review on a pull-request board (rows L50 to
@@ -653,26 +654,39 @@ test("c4 L64 via sync: a closed PR is recorded on a Review or Failed card, fails
   } finally { f.cleanup(); }
 });
 
-test("c4 L65: a PR merge names the latest run as integrated, not the pushed one, from Review or Failed, once", async () => {
+/** L65 as GitHub sync applies it to a merge it proved: Done under the cleanup hold, which this releases straight away. */
+function settleMerge(f: Fixture, cardId: string, proof: MergeProof, number = 100) {
+  const read = f.board.lifecycle.linkRead(cardId)!, pr = { number, url: `https://github.com/acme/widgets/pull/${number}` };
+  f.board.lifecycle.end(f.board.lifecycle.begin(cardId, "cleanup", { merge: { read, pr, mergeCommit: "d".repeat(40), head: "c".repeat(40), proof } }));
+  return f.board.getCard(cardId)!;
+}
+const mergedPr = (f: Fixture, cardId: string) => f.board.recordPullRequest(cardId, { number: 100, url: "https://github.com/acme/widgets/pull/100", state: "MERGED" });
+
+test("c4 L65: a PR merge proved by push names the pushed run as integrated, by content the latest run, from Review or Failed, once", async () => {
   const f = fixture();
   try {
     const { card, run: pushed } = boardOnlyCard(f);
-    f.board.recordPullRequestPush(card.id, pushed.id, null);
-    const latest = bareRun(f, card.id, join(f.dir, "none", card.id));
+    f.board.recordPullRequestPush(card.id, pushed.id, "a".repeat(40));
+    bareRun(f, card.id, join(f.dir, "none", card.id));
     assert.throws(() => f.board.recordPullRequestPush(card.id, pushed.id, "stale"), /run changed while pushing/);
-    assert.equal(f.board.getCard(card.id)?.prPushedSha, null);
-    const merged = f.board.recordPullRequestMerge(card.id, "c".repeat(40), "d".repeat(40), false);
+    assert.equal(f.board.getCard(card.id)?.prPushedSha, "a".repeat(40));
+    mergedPr(f, card.id);
+    const merged = settleMerge(f, card.id, "push");
     assert.equal(merged.status, "done");
     assert.equal(merged.prState, "MERGED");
-    assert.equal((externalRow(f, card.id) as { runId?: string } | undefined)?.runId, latest.id, "m5b (P6) changes this to the pushed run");
-    assert.throws(() => f.board.recordPullRequestMerge(card.id, "c".repeat(40), "d".repeat(40), false), /Card changed during pull request reconciliation/);
+    assert.equal((externalRow(f, card.id) as { runId?: string } | undefined)?.runId, pushed.id, "P6: the pushed run, not the newer one");
+    assert.match(f.board.listCardEvents(card.id).at(-1)!.reason, /merged without attempt 2, which is newer than the attempt Topiary pushed \(attempt 1\)/);
+    assert.throws(() => settleMerge(f, card.id, "push"), /Card changed during pull request reconciliation/);
 
     const failed = boardOnlyCard(f, "Failed");
     f.board.sqlite.prepare("UPDATE cards SET status='failed' WHERE id=?").run(failed.card.id);
-    assert.equal(f.board.recordPullRequestMerge(failed.card.id, "c".repeat(40), "e".repeat(40), false).status, "done");
+    mergedPr(f, failed.card.id);
+    assert.throws(() => settleMerge(f, failed.card.id, "push"), /Card changed/, "no recorded push names no run");
+    assert.equal(settleMerge(f, failed.card.id, "content").status, "done");
+    assert.equal((externalRow(f, failed.card.id) as { runId?: string } | undefined)?.runId, failed.run.id);
 
     const ready = f.board.createCard({ title: "Ready", body: "", repo: f.repo });
-    assert.throws(() => f.board.recordPullRequestMerge(ready.id, "c".repeat(40), "d".repeat(40), false), /Card changed/);
+    assert.throws(() => settleMerge(f, ready.id, "content"), /Card changed/);
   } finally { f.cleanup(); }
 });
 

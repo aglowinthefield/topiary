@@ -1,0 +1,1 @@
+- GitHub sync now marks a card Done only when a recorded push or the card's clean worktree ties the merged pull request to a run. Any other merge waits for you, with nothing deleted and no automatic review or rerun. Cleanup never force-deletes a branch, and keeps anything that changed after its check.

@@ -15,7 +15,7 @@ const kinds = Object.keys(slotPolicy) as OperationKind[];
 
 const review: Facts = {
   now: "2026-01-01T00:00:00.000Z", status: "review", autoRetryAt: null,
-  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0, number: null, closedNumber: null, pushedHead: null, generation: 0 },
+  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0, number: null, closedNumber: null, pushedHead: null, generation: 0, mergeUnproven: false },
   board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null, remoteUrl: null },
   run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1, attempt: 1, startedBy: "manual" },
   approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, queued: null, hold: null,
@@ -63,6 +63,8 @@ test("deriveStage: review sub-stages and the refinements of no wait", () => {
     [{ hold: "push", feedback: "push" }, "review.pushing"],
     [{ feedback: "commit", mergeFailure: true }, "review.hook_fix_queued"],
     [{ mergeFailure: true }, "review.merge_conflict"],
+    // P6: a merge GitHub sync could not tie to a run is the person's, not GitHub's.
+    [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "MERGED", mergeUnproven: true } }, "review.merged_unproven"],
     [{}, "review.person"],
     // A Review card whose latest run is not in review gets no wait, so it is the person's turn.
     [{ run: { ...review.run!, status: "failed" }, board: enabled }, "review.person"],
@@ -493,6 +495,10 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L72: (card, event) => event.type === "publish.end" && event.result && "publish" in event.result
     ? { ...card, status: "review", merged: null } : card,
   P9: card => card, // Recovery records a Review push here; a recovered publish uses L72 under its hold.
+  // A proved merge settles the card as its cleanup starts; FinishedWorktrees' cleanup changes nothing.
+  L65: (card, event) => event.type === "cleanup" && event.merge ? { ...card, status: "done", merged: "external" } : card,
+  "L65 unproven": card => card, // The model does not track the PR link, so the flag is all that changes.
+  L43: card => ({ ...card, status: "done", merged: "external" }),
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -532,6 +538,9 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "recover-push": [{ type: "recover-push", intentId: "pending-push",
     observation: { kind: "linked", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } }],
   "hook-refused": [{ type: "hook-refused", source: "push", sha: "", output: "refused" }],
+  "merge-unproven": [{ type: "merge-unproven", pr: { number: 1, url: "https://github.com/acme/test/pull/1" }, mergeCommit: "merge", why: "unproven",
+    read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } }],
+  "external-merge": [{ type: "external-merge", runId: run.id, candidate: "candidate", mergeCommit: "merge" }],
   // A read that matches the model's card, so the row applies whenever the slot lets it (P5 is tested in lifecycle-m5a).
   "observe-pr": (["OPEN", "CLOSED"] as const).map(state => ({ type: "observe-pr", pr: { number: 1, url: "https://github.com/acme/test/pull/1", state },
     read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } })),
@@ -668,9 +677,10 @@ test("model check: on the current table, holds never overlap (N3), held cards st
     assert.deepEqual(graph.edges.flatMap((edges, at) => edges.filter(edge => !n5(graph.states[at], graph.states[edge.to], edge.label)).map(edge => `${graph.keys[at]} ${edge.label}`)), [], name);
     assert.deepEqual(liveness(graph, e4), [], name);
     const statuses = new Set(graph.states.map(state => state.card.status));
-    // A reviewed card waits for the verdict (P1): no person's move takes it, and only GitHub closing its PR fails it
-    // (L64). Every other card reaches Done, a running one once its run ends or a restart cuts it off.
-    if (name === "reviewing") assert.deepEqual([...statuses], [initial.status, "failed"], name);
+    // A reviewed card waits for the verdict (P1): no person's move takes it. Only GitHub closing its PR fails it (L64),
+    // and only a merge found outside Topiary (L43) finishes it, which archive can then hide. Every other card reaches
+    // Done, a running one once its run ends or a restart cuts it off.
+    if (name === "reviewing") assert.deepEqual([...statuses].sort(), ["archived", "done", "failed", initial.status].sort(), name);
     else assert.ok(statuses.has("done"), `${name} reaches Done through a person's moves`);
     if (name === "review") {
       // The policy table drove the search: a claim aborted a readiness check, a push waited on one, and a late outcome arrived beside a newer hold.

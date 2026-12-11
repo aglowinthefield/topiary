@@ -139,7 +139,9 @@ test("show --key and ?key= answer the same contract TaskState for Review, Done l
     const prUrl = "https://github.com/example/task-state/pull/9", mergeCommit = "b".repeat(40), donePr = reviewed(pr.repo, "gh-1/t3");
     board.recordPullRequest(donePr.cardId, { number: 9, url: prUrl, state: "OPEN" });
     verdict(donePr.runId, donePr.cardId, "pull_request", { verdict: "approve", reason: "AC1 met" });
-    board.recordPullRequestMerge(donePr.cardId, "candidate", mergeCommit, false);
+    board.recordPullRequest(donePr.cardId, { number: 9, url: prUrl, state: "MERGED" });
+    const merge = { read: board.lifecycle.linkRead(donePr.cardId)!, pr: { number: 9, url: prUrl }, mergeCommit, head: "candidate", proof: "content" as const };
+    board.lifecycle.end(board.lifecycle.begin(donePr.cardId, "cleanup", { merge }));
     board.close();
 
     server = await startServer({ HOME: home, TOPIARY_DATA_DIR: data, TOPIARY_PI_BIN: "/bin/false", TOPIARY_GH_BIN: "/bin/false", TOPIARY_WT_BIN: "" });

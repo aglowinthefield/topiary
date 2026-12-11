@@ -123,7 +123,7 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; linkGeneration: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; linkGeneration: number; prMergeUnproven: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
@@ -284,14 +284,11 @@ export class Board {
   private pendingOutput = new Map<string, string>();
   /** Cards whose pull request GitHub sync is merging right now. No run starts on one meanwhile (runs/I1). */
   private merging = new Set<string>();
-  /** Owns the operation slot and reads the cleanup and PR merge holds still kept by Board. */
+  /** Owns the operation slot, the `cleanup` hold included, and reads the PR merge Board still keeps. */
   readonly lifecycle: Lifecycle;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
-    this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({
-      hold: this.cleaningUp.has(cardId) ? "cleanup" : null,
-      merging: this.merging.has(cardId),
-    }), this);
+    this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({ merging: this.merging.has(cardId) }), this);
     this.db.exec("PRAGMA journal_mode = WAL");
     migrate(this.db);
     // Preserve old cards and runs. A stored repository path is never reinterpreted against today's cwd.
@@ -693,40 +690,6 @@ export class Board {
    */
   listPullRequestCards(repo: string): Card[] {
     return this.listCards(repo).filter(card => card.attempts > 0 && (card.status === "review" || (card.status === "failed" && card.prNumber !== null)));
-  }
-  /**
-   * The PR merged and its merge commit is on origin/main: the card is Done. With `cleanup`, the caller is about to
-   * remove the worktree and branch, and the card cannot be reopened (or so run again) until it calls `endCleanup`.
-   * A card reopened after an earlier PR merged settles its new PR in place of that one.
-   */
-  recordPullRequestMerge(cardId: string, candidate: string, mergeCommit: string, cleanup: boolean): Card {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if ((card?.status !== "review" && card?.status !== "failed") || !run || (card.prNumber !== null && this.settledPullRequest(cardId) === card.prNumber) || card.locallyMerged || this.worktreeHeld(cardId) || this.approvalPending(cardId))
-        throw new Error("Card changed during pull request reconciliation");
-      this.db.prepare(`INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt, prNumber) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
-        .run(cardId, run.id, candidate, mergeCommit, now(), card.prNumber);
-      this.db.prepare("UPDATE cards SET status='done', prState='MERGED', prError=NULL, updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, `Pull request #${card.prNumber ?? "?"} merged; ${mergeCommit.slice(0, 7)} is on origin/main`);
-      this.clearMergeFailure(cardId);
-      this.db.exec("COMMIT");
-      if (cleanup) this.cleaningUp.add(cardId);
-      return this.getCard(cardId)!;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
-  }
-  /** The merged card's worktree and branch are removed, or removal gave up: it can be reopened again. */
-  endCleanup(cardId: string): void { this.cleaningUp.delete(cardId); }
-  /**
-   * Holds a Done or archived card while `FinishedWorktrees` removes its worktree, so it can't be reopened and run
-   * meanwhile; `endCleanup` releases it. False when the card is not finished or is already held.
-   */
-  beginFinishedCleanup(cardId: string): boolean {
-    const status = this.getCard(cardId)?.status;
-    if (this.cleaningUp.has(cardId) || this.worktreeHeld(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
-    this.cleaningUp.add(cardId);
-    return true;
   }
   /** Done cards on this board that Topiary merged into local main (`approvals.merged=1`), with the approved candidate. */
   listLocalMerges(repo: string): { card: Card; candidate: string; runId: string }[] {
@@ -1171,6 +1134,7 @@ export class Board {
       board: repoBoard, run, job: this.getAutoReviewJob(run.id), approval: this.getApproval(cardId) ? "pending" : null, mergeFailure: !!this.getMergeFailure(cardId),
       requestedChanges: this.hasRequestedChanges(cardId, run.id), draftComments: this.hasDraftReviewComments(cardId, run.id),
       hold: this.lifecycle.holdKind(cardId),
+      pr: { mergeUnproven: !!(this.db.prepare("SELECT prMergeUnproven FROM cards WHERE id=?").get(cardId) as { prMergeUnproven: number } | undefined)?.prMergeUnproven },
     };
   }
   /** Records how many files a run changes; see `Run.changedFiles`. */
@@ -1199,8 +1163,8 @@ export class Board {
     };
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
-      // The link generation is the lifecycle's (P5); the API has no use for it.
-      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, linkGeneration: _generation, ...fields } = row;
+      // The link generation (P5) and an unproven merge (P6) are the lifecycle's; the API has no use for them.
+      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, linkGeneration: _generation, prMergeUnproven: _unproven, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
       const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
@@ -2059,7 +2023,7 @@ export class Board {
    * until it does. An earlier PR's settlement doesn't count; a merge into local main does.
    */
   mergeUnsettled(cardId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM cards WHERE id=? AND prState='MERGED'
+    return !!this.db.prepare(`SELECT 1 FROM cards WHERE id=? AND prState='MERGED' AND prMergeUnproven=0
       AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=cards.id AND merged=1)
       AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber)`).get(cardId);
   }
@@ -2074,20 +2038,10 @@ export class Board {
       ORDER BY cards.updatedAt`).all() as { id: string }[];
     return ids.map(({ id }) => ({ card: this.getCard(id)!, run: this.listRuns(id)[0] }));
   }
+  /** Lifecycle row L43: the card's latest run `runId` reached local main outside Topiary, at `mergeCommit`. */
   recordExternalIntegration(cardId: string, runId: string, candidate: string, mergeCommit: string): Card {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if (!card || !['review', 'failed'].includes(card.status) || run?.id !== runId ||
-        this.approvalPending(cardId) || this.wasIntegrated(cardId)) throw new Error("Card changed during external merge reconciliation");
-      this.db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)")
-        .run(cardId, runId, candidate, mergeCommit, now());
-      this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, `Merged outside Topiary; ${mergeCommit.slice(0, 7)} contains this card's work`);
-      this.clearMergeFailure(cardId);
-      this.db.exec("COMMIT");
-      return this.getCard(cardId)!;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(cardId, { type: "external-merge", runId, candidate, mergeCommit });
+    return this.getCard(cardId)!;
   }
   checkLocalApproval(cardId: string, runId: string): void {
     this.lifecycle.apply(cardId, { type: "check-local-approval", runId });
@@ -2227,11 +2181,6 @@ export class Board {
   }
   /** Listeners run after a run starts and after it finishes (review or failed). Their errors never reach the run. */
   private runListeners: ((event: "started" | "finished", run: Run) => void | Promise<void>)[] = [];
-  /**
-   * Done cards whose merged worktree and branch GitHub sync is removing (delivery/I3). A Done card runs again only
-   * after a reopen, and `setStatus` refuses that while the card is here. Graceful shutdown drains removal before unlocking the data directory.
-   */
-  private readonly cleaningUp = new Set<string>();
   onRun(listener: (event: "started" | "finished", run: Run) => void | Promise<void>): void { this.runListeners.push(listener); }
   private notifyRun(event: "started" | "finished", run: Run): void {
     const card = this.getCard(run.cardId);

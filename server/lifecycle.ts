@@ -1,6 +1,7 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
 // stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
-// card creation, a person's moves, run starts and ends, and review comments and local approvals (m1 to m3).
+// card creation, a person's moves, run starts and ends, review comments and local approvals (m1 to m3), PR pushes and
+// observations (m4, m5a), and merge settlement and cleanup (m5b).
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
@@ -15,7 +16,7 @@ import { githubRepo, parsePullRequestUrl } from "./github-url.js";
 const stages = [
   "triage", "ready", "ready.backoff", "running", "interrupted", "failed",
   "review.agent_reviewing", "review.agent_review_queued", "review.github", "review.ci_fix", "review.rerun_queued",
-  "review.approving", "review.pushing", "review.hook_fix_queued", "review.merge_conflict", "review.person",
+  "review.approving", "review.pushing", "review.hook_fix_queued", "review.merge_conflict", "review.merged_unproven", "review.person",
   "done.merged_local", "done.merged_external", "done.closed", "archived",
 ] as const;
 /** See "Stage derivation". Review sub-stages after `review.rerun_queued` refine "no wait" and leave the wire values alone. */
@@ -34,11 +35,12 @@ export type Facts = {
   autoRetries: number;
   /**
    * `threads`: unresolved review threads that alone block the open PR's merge (`prUnresolvedThreads`). `closedNumber`
-   * is the closed PR the card ran again past, and `generation` moves on with every change to the link (P5).
+   * is the closed or unproven merged PR the card ran again past, and `generation` moves on with every change to the
+   * link (P5). `mergeUnproven`: the PR merged, and GitHub sync could not tie that merge to a run (P6).
    */
   pr: {
     state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null; threads: number;
-    number: number | null; closedNumber: number | null; pushedHead: string | null; generation: number;
+    number: number | null; closedNumber: number | null; pushedHead: string | null; generation: number; mergeUnproven: boolean;
   };
   /** The card's live board; undefined once the board is archived. */
   board?: { integration: IntegrationMode; autoReviewEnabled: boolean; autoReviewEnabledAt: string | null; remoteUrl: string | null };
@@ -48,7 +50,10 @@ export type Facts = {
   previousRun: Run["status"] | null;
   /** The cards this one depends on that are not Done or archived, oldest first. No run starts while one is left (runs/I1). */
   waitingOn: CardRef[];
-  /** The linked PR merged and GitHub sync has not settled that very merge yet (`Board.mergeUnsettled`). */
+  /**
+   * The linked PR merged and GitHub sync has not settled that very merge yet (`Board.mergeUnsettled`). A merge sync
+   * found unproven is decided: it waits for a person, who may run the card again.
+   */
   mergeUnsettled: boolean;
   /** The agent review of the latest run. */
   job?: Pick<AutoReviewJob, "state" | "changes" | "handoff" | "requeued" | "retry"> & Partial<Pick<AutoReviewJob, "verdict" | "noVerdict">>;
@@ -66,20 +71,20 @@ export type Facts = {
   hotspotCard: boolean;
   /** The card's `queued_starts` row; `untilSlot` when it waits for a run slot rather than a restart replay. */
   queued: { untilSlot: boolean } | null;
-  /** The operation holding the card's slot. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
+  /** The operation holding the card's slot, the merge `cleanup` included. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
   hold: OperationKind | null;
   /** GitHub sync is merging the card's PR (`Board.beginAutoMerge`). Board keeps this in memory, so `readFacts` leaves it false. */
   merging: boolean;
 };
 /** What the agent review queue reads about a card's latest run. */
-export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "hold">;
+export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "hold"> & { pr: Pick<Facts["pr"], "mergeUnproven"> };
 
 /** Approve holds the card or has recorded its approval (`Board.approvalPending`). */
 const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.approval === "pending" || facts.hold === "approve";
 
 type FactsRow = {
   status: CardStatus; autoRetryAt: string | null; autoRetries: number; attempt: number | null; startedBy: Run["startedBy"] | null; previousRun: Run["status"] | null; waitingOn: string; mergeUnsettled: number; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null; prUnresolvedThreads: number;
-  prNumber: number | null; prClosedNumber: number | null; prPushedHead: string | null; linkGeneration: number;
+  prNumber: number | null; prClosedNumber: number | null; prPushedHead: string | null; linkGeneration: number; prMergeUnproven: number;
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null; remoteUrl: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
@@ -89,13 +94,13 @@ type FactsRow = {
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
 export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toISOString()): Facts | undefined {
   const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.autoRetries, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl, c.prUnresolvedThreads,
-      c.prNumber, c.prClosedNumber, c.prPushedHead, c.linkGeneration,
+      c.prNumber, c.prClosedNumber, c.prPushedHead, c.linkGeneration, c.prMergeUnproven,
       b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt, b.remoteUrl,
       r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles, r.attempt, r.startedBy,
       (SELECT status FROM runs WHERE cardId=c.id ORDER BY attempt DESC LIMIT 1 OFFSET 1) AS previousRun,
       (SELECT json_group_array(json_object('id', p.id, 'title', p.title, 'status', p.status)) FROM (SELECT parent.id, parent.title, parent.status FROM card_dependencies d
         JOIN cards parent ON parent.id=d.dependsOn WHERE d.cardId=c.id AND parent.status NOT IN ('done', 'archived') ORDER BY parent.createdAt, parent.rowid) p) AS waitingOn,
-      c.prState='MERGED' AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=c.id AND merged=1)
+      c.prState='MERGED' AND c.prMergeUnproven=0 AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=c.id AND merged=1)
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id AND prNumber=c.prNumber) AS mergeUnsettled,
       j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry, j.verdict, j.noVerdict,
       a.merged AS approval, a.runId AS approvalRunId, a.candidate AS approvalCandidate,
@@ -117,7 +122,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     now, status: row.status, autoRetryAt: row.autoRetryAt, autoRetries: row.autoRetries,
     pr: {
       state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl, threads: row.prUnresolvedThreads,
-      number: row.prNumber, closedNumber: row.prClosedNumber, pushedHead: row.prPushedHead, generation: row.linkGeneration,
+      number: row.prNumber, closedNumber: row.prClosedNumber, pushedHead: row.prPushedHead, generation: row.linkGeneration, mergeUnproven: !!row.prMergeUnproven,
     },
     board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt, remoteUrl: row.remoteUrl },
     run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles, attempt: row.attempt!, startedBy: row.startedBy! },
@@ -136,7 +141,9 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
 export function reviewable(facts: ReviewFacts): boolean {
   const { board, run } = facts;
   return !!board?.autoReviewEnabled && run?.status === "review" && !!run.finishedAt && !!board.autoReviewEnabledAt && run.finishedAt > board.autoReviewEnabledAt &&
-    facts.hold !== "push" && facts.hold !== "readiness" && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments;
+    facts.hold !== "push" && facts.hold !== "readiness" && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments &&
+    // An unproven merge waits for a person (P6): no paid review, and so no automatic send-back.
+    !facts.pr.mergeUnproven;
 }
 
 /** The latest run finished after agent review was turned on, and nothing (a person, an earlier job) has handled it yet. */
@@ -171,13 +178,15 @@ function topStage(facts: Facts, wait: ReviewWait | null): Stage {
   if (approvalPending(facts)) return "review.approving";
   if (facts.feedback === "push" || facts.feedback === "commit") return "review.hook_fix_queued";
   if (facts.mergeFailure) return "review.merge_conflict";
+  if (facts.pr.mergeUnproven) return "review.merged_unproven";
   return "review.person";
 }
 
 /** "Review sub-stages today": the base wait, then the rerun override. Anything this does not recognize as someone else's turn is the person's. */
 function reviewWait(facts: Facts): ReviewWait | null {
   const { board, run, job } = facts;
-  if (facts.status !== "review" || !board || run?.status !== "review") return null;
+  // A merge sync could not tie to a run is the person's to close or run again, not GitHub's (P6).
+  if (facts.status !== "review" || !board || run?.status !== "review" || facts.pr.mergeUnproven) return null;
   const wait = baseWait(facts, board, run);
   // A reviewer send-back, a person's requested changes, or a local conflict repair the run limit refused waits in
   // `queued_starts` for a slot. While the pushed PR waits on GitHub, AutoPickup holds it.
@@ -210,7 +219,7 @@ function baseWait(facts: Facts, board: NonNullable<Facts["board"]>, run: NonNull
 function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | null {
   const { run, pr, job } = facts;
   if (facts.status !== "review" || wait || run?.status !== "review" || run.changedFiles === null) return null;
-  if (approvalPending(facts) || facts.mergeFailure) return null;
+  if (approvalPending(facts) || facts.mergeFailure || pr.mergeUnproven) return null;
   if (run.changedFiles === 0) return "accept_findings";
   if (job && pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return handoffAction(job);
   if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && pr.threads && pr.checks === "passing") return "resolve_threads";
@@ -226,7 +235,7 @@ export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readin
 const actions = new Set([
   "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
-  "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr",
+  "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr", "merge-unproven", "external-merge",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -276,7 +285,17 @@ export type HookRefusal = { source: "push" | "commit"; sha: string; output: stri
 type HookResult = HookRefusal & { claim?: EventOf<"claim"> };
 /** `merged`: the push found the card's branch PR merged and unsettled, so it pushed nothing and links the card to it. */
 type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult } | { merged: PrLink };
-type OperationInput = { runId?: string; source?: PushSource };
+/**
+ * P6, "Merge settlement": what tied a merged PR verified on origin/main to a run. `push`: the PR head is or contains
+ * `prPushedHead`. `content`: there is no pushed head, and the card's clean worktree has its `HEAD` inside the PR head.
+ */
+export type MergeProof = "push" | "content";
+/** L65: the merge GitHub sync proved, with what it read about the card before it awaited GitHub and Git (P5). */
+type MergeSettlement = { read: LinkRead; pr: PrLink; mergeCommit: string; head: string; proof: MergeProof };
+/** `merge`: the cleanup that follows a proved PR merge (L65) settles it as it starts; without one it is `FinishedWorktrees`'. */
+type OperationInput = { runId?: string; source?: PushSource; merge?: MergeSettlement };
+/** P6: the run a proved merge integrates. A proof by push names the pushed run; a proof by content, the latest run. */
+export const integratedRun = (read: Pick<LinkRead, "runId" | "pushedRunId">, proof: MergeProof) => proof === "push" ? read.pushedRunId : read.runId;
 /** What each event carries beyond its type. */
 type Payloads = {
   "move-to-ready": Move; "move-to-triage": Move; "mark-done": Move; reopen: Move;
@@ -309,6 +328,10 @@ type Payloads = {
   "recover-push": { intentId: string; observation: PushObservation };
   /** L63 and L64: a sync result, with what the sync read about the card before it awaited GitHub. */
   "observe-pr": { read: LinkRead; pr: PrObservation };
+  /** L65, not proved: the merge on origin/main that no run could be tied to, and why. */
+  "merge-unproven": { read: LinkRead; pr: PrLink; mergeCommit: string; why: string };
+  /** L43: a local board's card whose latest run `runId` reached main outside Topiary, at `mergeCommit`. */
+  "external-merge": { runId: string; candidate: string; mergeCommit: string };
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -417,6 +440,10 @@ function claimRefusal(facts: Facts, event: EventOf<"claim">): string | Lifecycle
   if (approvalPending(facts)) return "Approval is in progress; retry Approve and merge into local main";
   if (facts.mergeUnsettled) return "This pull request has merged; wait for GitHub sync to finish";
   if (facts.merging) return "Topiary is merging this card's pull request; wait for the merge to finish";
+  // P6: only a person runs a card again past a merge Topiary could not tie to a run, so a reviewer send-back or CI,
+  // hook or conflict rework is refused here, before it could queue. Starts queued earlier were dropped with the flag,
+  // so a queued start replays a person's.
+  if (facts.pr.mergeUnproven && !byPerson(event.kind) && event.kind !== "queued") return `Pull request #${facts.pr.number} merged without work Topiary could tie to a run, so only a person may run this card again`;
   if (facts.job?.state === "running") return "Agent review is in progress; wait for its result before running Pi again";
   if (event.limits.board) return new RunLimitError(event.limits.board);
   if (!byPerson(event.kind) && event.limits.machine) return new RunLimitError(event.limits.machine);
@@ -441,9 +468,12 @@ function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf
   if (event.kind === "hook-fix") db.prepare("INSERT INTO hook_fix_runs(runId) VALUES (?)").run(runId);
   // Any start, manual or automatic, uses up a waiting retry; the retry count stays until a run succeeds.
   db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
-  // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
-  if (facts.pr.state === "CLOSED" && !facts.pr.overrideUrl)
-    db.prepare("UPDATE cards SET prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?").run(cardId);
+  // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets
+  // the closed one aside; a closed PR linked by override stays linked. A merge Topiary could not tie to a run (P6) is
+  // set aside even when an override links it, since nothing can be pushed to it: the new work needs a new PR.
+  const setAside = "prClosedNumber=prNumber, prNumber=NULL, prUrl=NULL, prState=NULL, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0";
+  if (facts.pr.mergeUnproven) db.prepare(`UPDATE cards SET ${setAside}, prOverrideUrl=NULL, prMergeUnproven=0 WHERE id=?`).run(cardId);
+  else if (facts.pr.state === "CLOSED" && !facts.pr.overrideUrl) db.prepare(`UPDATE cards SET ${setAside} WHERE id=?`).run(cardId);
   // Any run, however started, is the attempt a queued start asked for; it must not start another later.
   db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId);
   // A waiting automatic conflict repair is this run when Topiary started it, and void when a person did.
@@ -491,7 +521,7 @@ const staleObservation = "The card's pull request link, run or push changed sinc
  * A push recorded since at exactly the head GitHub reported (an unchanged CI fix the same sync counted as pushed) agrees
  * with what was observed, so it does not make the observation stale.
  */
-function observationRefusal(facts: Facts, { read, pr }: EventOf<"observe-pr">): string | null {
+function observationRefusal(facts: Facts, { read, pr }: { read: LinkRead; pr: PrLink & { headRefOid?: string } }): string | null {
   const now = linkRead(facts), pushedAtObserved = !!pr.headRefOid && now.pushedHead === pr.headRefOid;
   const changed = (Object.keys(now) as (keyof LinkRead)[]).filter(key => now[key] !== read[key]);
   if (changed.some(key => !(pushedAtObserved && (key === "pushedRunId" || key === "pushedHead")))) return staleObservation;
@@ -503,12 +533,59 @@ const closedText = (number: number) => `Pull request #${number} was closed witho
 /** L63, and L64 for a closed PR: records what GitHub said, and fails a Review card whose PR closed. */
 function writeObservation(db: DatabaseSync, cardId: string, facts: Facts, pr: PrObservation): undefined {
   // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
-  const { changes } = db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
-    AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
-    .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
+  // An unproven merge (P6) gives way to a new link, which clears it.
+  const { changes } = db.prepare(`UPDATE cards SET prMergeUnproven=prMergeUnproven AND prNumber IS ?, prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
+    AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR (prMergeUnproven=1 AND prNumber IS NOT ?)
+      OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
+    .run(pr.number, pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number, pr.number);
   // A Failed card's closed PR is recorded and the card keeps its stage.
   if (changes && pr.state === "CLOSED" && facts.status === "review")
     db.prepare("UPDATE cards SET status='failed', prError=?, updatedAt=? WHERE id=?").run(closedText(pr.number), facts.now, cardId);
+}
+
+const changedDuringMerge = "Card changed during pull request reconciliation";
+/** L65: the merge settles only the card the sync read, while it still waits on that very merge, and names a run (P6). */
+function settlementRefusal(facts: Facts, merge: MergeSettlement): string | null {
+  if ((facts.status !== "review" && facts.status !== "failed") || !facts.run || approvalPending(facts) || !facts.mergeUnsettled ||
+    facts.pr.number !== merge.pr.number || !integratedRun(merge.read, merge.proof) || observationRefusal(facts, merge)) return changedDuringMerge;
+  return null;
+}
+/**
+ * L65: records the proved merge and marks the card Done, in the transaction that takes the `cleanup` hold. A latest run
+ * newer than the integrated one is named, and the caller skips cleanup.
+ */
+function writeSettlement(db: DatabaseSync, cardId: string, facts: Facts, merge: MergeSettlement, board: Writers): undefined {
+  const runId = integratedRun(merge.read, merge.proof)!;
+  db.prepare(`INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt, prNumber) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
+    .run(cardId, runId, merge.head, merge.mergeCommit, facts.now, merge.pr.number);
+  db.prepare("UPDATE cards SET status='done', prError=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
+  board.clearMergeFailure(cardId);
+  if (runId === facts.run!.id) return;
+  const pushed = (db.prepare("SELECT attempt FROM runs WHERE id=?").get(runId) as { attempt: number } | undefined)?.attempt;
+  board.noteCard(cardId, `Pull request #${merge.pr.number} merged without attempt ${facts.run!.attempt}, which is newer than the attempt Topiary pushed${pushed ? ` (attempt ${pushed})` : ""}. ` +
+    `Topiary kept the worktree and branch topiary/${cardId}; recover that work from there, then remove them by hand.`);
+}
+/** L65, not proved: flags the merge the card still waits on, once, and deletes nothing (P6). */
+function writeUnproven(db: DatabaseSync, cardId: string, _facts: Facts, { pr, mergeCommit, why }: EventOf<"merge-unproven">, board: Writers): undefined {
+  const { changes } = db.prepare(`UPDATE cards SET prMergeUnproven=1, prError=NULL WHERE id=? AND prNumber=? AND prState='MERGED' AND prMergeUnproven=0
+    AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=cards.id AND merged=1)
+    AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber)`).run(cardId, pr.number);
+  if (!changes) return;
+  // A start queued before now (a reviewer send-back, rework at the run limit) was decided without this merge.
+  const dropped = db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId).changes;
+  board.noteCard(cardId, `Pull request #${pr.number} merged as ${mergeCommit.slice(0, 7)} on origin/main, but Topiary could not tie that merge to a run: ${why}. ` +
+    `Topiary deleted nothing${dropped ? " and cancelled the queued attempt" : ""}. Close the card to keep the work, or run it again to open a new pull request.`);
+}
+/** L43: a local board's latest run reached main outside Topiary. */
+function externalMergeRefusal(facts: Facts, { runId }: EventOf<"external-merge">): string | null {
+  return (facts.status !== "review" && facts.status !== "failed") || facts.run?.id !== runId || facts.hold || approvalPending(facts) ||
+    facts.externalIntegration || facts.approval === "merged" ? "Card changed during external merge reconciliation" : null;
+}
+function writeExternalMerge(db: DatabaseSync, cardId: string, facts: Facts, { runId, candidate, mergeCommit }: EventOf<"external-merge">, board: Writers): undefined {
+  db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)").run(cardId, runId, candidate, mergeCommit, facts.now);
+  moveTo("done")(db, cardId, facts);
+  board.clearMergeFailure(cardId);
 }
 
 function mergedApproval(db: DatabaseSync, cardId: string): { candidate: string; runId: string } | undefined {
@@ -610,7 +687,7 @@ export const transitions: readonly Transition[] = [
   { id: "L66", from: stages, event: "override",
     guard: facts => facts.status === "done" || facts.status === "archived" ? "This card is already Done" : facts.merging || facts.mergeUnsettled ? "Wait for the pull request merge to finish" : null,
     write: (db, id, facts, { url, number }) => {
-      db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, updatedAt=? WHERE id=?")
+      db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, prMergeUnproven=0, updatedAt=? WHERE id=?")
         .run(url, number, url, facts.now, id);
     } },
   { id: "L50 to L53", from: stages, event: "push",
@@ -618,6 +695,7 @@ export const transitions: readonly Transition[] = [
       if (approvalPending(facts)) return "Approve is in progress; wait for the merge to finish";
       if (!source) return null;
       if (facts.mergeUnsettled || facts.merging) return "This pull request is merging or has merged; wait for GitHub sync to finish";
+      if (facts.pr.mergeUnproven) return `Pull request #${facts.pr.number} merged without work Topiary could tie to a run. Close the card, or run it again to open a new pull request`;
       if (facts.pr.overrideUrl) return `This card is linked to ${facts.pr.overrideUrl}. Clear the link before pushing`;
       if (facts.board?.integration !== "github-pr") return "This board merges locally; use Approve and merge into local main";
       if (facts.status !== "review" || facts.run?.status !== "review" || facts.run.id !== runId) return "Only the latest reviewed run can be pushed; refresh the card";
@@ -660,6 +738,17 @@ export const transitions: readonly Transition[] = [
   { id: "P9", from: stages, event: "recover-push", write: recoverPush },
   { id: "L63, L64", from: stages, event: "observe-pr", guard: observationRefusal, write: (db, id, facts, { pr }) => writeObservation(db, id, facts, pr),
     reason: (_, { pr }) => `Pull request closed without merging: ${closedText(pr.number)}` },
+  // P6: a proved merge settles in the transaction that takes the cleanup hold. Without a merge the hold is
+  // `FinishedWorktrees`' on a finished card.
+  { id: "L65", from: stages, event: "cleanup",
+    guard: (facts, { merge }) => merge ? settlementRefusal(facts, merge) : approvalPending(facts) || (facts.status !== "done" && facts.status !== "archived")
+      ? "Only a finished card's worktree is removed without a merge" : null,
+    write: (db, id, facts, { merge }, board) => merge && writeSettlement(db, id, facts, merge, board),
+    reason: (_, { merge }) => merge ? `Pull request #${merge.pr.number} merged; ${merge.mergeCommit.slice(0, 7)} is on origin/main` : "" },
+  { id: "L65 unproven", from: stages, event: "merge-unproven", write: writeUnproven,
+    guard: (facts, event) => facts.hold || (facts.status !== "review" && facts.status !== "failed") ? changedDuringMerge : observationRefusal(facts, event) },
+  { id: "L43", from: stages, event: "external-merge", guard: externalMergeRefusal, write: writeExternalMerge,
+    reason: (_, { mergeCommit }) => `Merged outside Topiary; ${mergeCommit.slice(0, 7)} contains this card's work` },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -893,10 +982,8 @@ const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", 
 /** L0: a new card, its text already redacted. */
 type NewCard = { id: string; title: string; body: string; repo: string; source: string; idempotencyKey: string | null; createdAt: string; priority: number; unseen: boolean;
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
-/**
- * What a Lifecycle reads from Board's cleanup hold (until m5b) and GitHub sync's merge of the card's PR.
- */
-type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "merging">>;
+/** What a Lifecycle reads from GitHub sync's merge of the card's PR, which Board keeps. */
+type Memory = (cardId: string) => Pick<Facts, "merging">;
 /** Board's writers the moved rows still call: conflict repairs and feedback (m6), merge failures (m6) and queued starts (m8). */
 type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart" | "noteCard">;
 
@@ -974,7 +1061,7 @@ export class Lifecycle {
   /** The card's facts, with the operation holding its slot; undefined for an unknown card. */
   facts(cardId: string): Facts | undefined {
     const facts = readFacts(this.db, cardId), memory = facts && this.memory?.(cardId);
-    return facts && { ...facts, hold: this.holdKind(cardId) ?? memory?.hold ?? null, merging: memory?.merging ?? false };
+    return facts && { ...facts, hold: this.holdKind(cardId), merging: memory?.merging ?? false };
   }
 
   /**
@@ -1011,8 +1098,7 @@ export class Lifecycle {
   begin(cardId: string, kind: OperationKind, input?: OperationInput): Operation {
     if (!operations.has(kind)) throw new LifecycleRefusal(`${kind} is not an operation; actions go through apply`);
     this.refuseInsideWrite(cardId, kind);
-    const external = this.memory?.(cardId).hold;
-    const holder = this.held.get(cardId)?.slot ?? (external ? { kind: external, token: 0, aborted: false } : undefined);
+    const holder = this.held.get(cardId)?.slot;
     const decision = slotDecision(holder, kind);
     if (decision !== "free") throw new LifecycleRefusal(holder?.kind === "approve" && kind === "approve" ? "Approval is already in progress" : busy(holder!, kind, decision));
     const facts = transaction(this.db, () => {
@@ -1092,8 +1178,8 @@ export class Lifecycle {
     if (source === "action" && holder) {
       const decision = slotDecision(holder, event.type);
       if (decision !== "free") {
-        // Keep the approval-specific refusals from the guards, including any earlier refusal such as a dependency.
-        const refusal = holder.kind === "approve" ? decide(facts, event, this.table).refusal : undefined;
+        // Keep the approval and cleanup refusals from the guards, including any earlier refusal such as a dependency.
+        const refusal = holder.kind === "approve" || holder.kind === "cleanup" ? decide(facts, event, this.table).refusal : undefined;
         throw refusal instanceof LifecycleRefusal ? refusal : new LifecycleRefusal(refusal ?? busy(holder, event.type, decision));
       }
     }

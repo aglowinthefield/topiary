@@ -173,7 +173,7 @@ test("auto-merge: a clean local commit beyond the PR head blocks the merge, and 
     assert.equal(f.board.getCard(card.id)!.status, "done");
     assert.ok(existsSync(worktree), "the worktree is kept");
     assert.equal(git(f.repo, "rev-parse", `topiary/${card.id}`), local, "the branch is kept");
-    assert.ok(f.board.listCardEvents(card.id).some(event => /kept the worktree and branch: the card's worktree has commits the pull request lacks/.test(event.reason)));
+    assert.ok(f.board.listCardEvents(card.id).some(event => /kept the worktree and branch topiary\/[\w-]+: the card's worktree has commits the pull request lacks/.test(event.reason)));
   } finally { f.cleanup(); }
 });
 
