@@ -274,7 +274,7 @@ test("a blocked publish recovery checkout leaves the event loop free and its int
         await new Promise<void>(resolve => setImmediate(resolve));
         assert.equal(board.getCard(done.id)?.status, "done", "a timer ran before checkout or its outcome finished");
         assert.ok(board.lifecycle.hasPushIntent(done.id));
-        assert.equal(board.beginFinishedCleanup(done.id), false, "the checkout holds the card against worktree cleanup");
+        assert.throws(() => board.lifecycle.begin(done.id, "cleanup"), /publish is in progress/, "the checkout holds the card against worktree cleanup");
       } finally {
         socket?.end("1");
         await recovering;

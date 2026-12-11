@@ -1260,7 +1260,8 @@ export class Integration {
    * sync settles it Done. Only a card reopened after sync settled this very PR may open another from the branch.
    */
   private unsettledMerge(op: Operation, pr: PullRequest | undefined): number | null {
-    if (pr?.state !== "MERGED" || this.board.settledPullRequest(op.cardId) === pr.number) return null;
+    // A card that ran again past an unproven merge (P6) set that PR aside, as it does a closed one.
+    if (pr?.state !== "MERGED" || this.board.settledPullRequest(op.cardId) === pr.number || op.facts.pr.closedNumber === pr.number) return null;
     // A run that changed meanwhile refuses the outcome; the merged PR still stops this push, and sync links it.
     try { this.board.lifecycle.end(op, { merged: { number: pr.number, url: pr.url } }); }
     catch (error) { if (!(error instanceof LifecycleRefusal)) throw error; }

@@ -6,11 +6,13 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { Worker } from "../server/worker.js";
 import { worktrunkVersion } from "../server/platform.js";
+import { deriveStage } from "../server/lifecycle.js";
 import { fixture, type Fixture, git, commitArgs, waitFor, reviewedCard, approve } from "./github-pr-fixture.js";
 
 // When a card's PR merges, Topiary removes its worktree and branch only if they hold nothing the merge may have left
 // out (delivery/I3): no attempt newer than the pushed one, and no uncommitted or untracked files. The card must
-// still be the one this sync read when each merge write lands, and it cannot be reopened while cleanup runs.
+// still be the one this sync read when each merge write lands, and it cannot be reopened while cleanup runs. A merge
+// no push or clean worktree ties to a run settles nothing (P6); `tests/lifecycle-m5b.test.ts` has the rest of P6.
 
 const branchTip = (f: Fixture, cardId: string) => {
   try { return git(f.repo, "rev-parse", "--verify", "-q", `refs/heads/topiary/${cardId}`); }
@@ -138,23 +140,22 @@ test("a merge with untracked files in the worktree keeps the worktree and branch
     assert.ok(existsSync(join(f.data, "worktrees", card.id, "scratch.txt")), "the worktree is kept");
     assert.ok(branchTip(f, card.id), "the branch is kept");
     const [note] = notes(f, card.id);
-    assert.match(note, /merged without the uncommitted or untracked changes in attempt 1's worktree/);
+    assert.match(note, /Topiary kept the worktree and branch topiary\/[\w-]+: the card's worktree has uncommitted changes/);
   } finally { f.cleanup(); }
 });
 
-test("a merged PR found by branch that Topiary never pushed keeps the work and says the merge is unverified", async () => {
+test("a merged PR found by branch that Topiary never pushed settles by content when its head holds the clean worktree", async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f);
-    // A person pushed the branch and opened the PR; it may well contain attempt 1, but Topiary cannot tell.
+    // A person pushed the branch and opened the PR. With no push recorded, the clean worktree at that head proves it (P6).
     const tip = pushByHand(f, card.id);
     f.setPrs([{ ...branchPr(card.id, tip), ...merged(f.squashMerge(`topiary/${card.id}`)) }]);
     await f.sync.syncBoard(f.repoBoard.id);
     assert.equal(f.board.getCard(card.id)?.status, "done");
-    assert.ok(existsSync(join(f.data, "worktrees", card.id)), "the worktree is kept");
-    assert.equal(branchTip(f, card.id), tip, "the branch is kept");
-    const [note] = notes(f, card.id);
-    assert.match(note, /Pull request #200 merged, but Topiary never pushed this card's work, so it could not verify that the merge includes attempt 1\./);
+    assert.equal(existsSync(join(f.data, "worktrees", card.id)), false, "the worktree is removed");
+    assert.equal(branchTip(f, card.id), undefined, "the branch is removed");
+    assert.deepEqual(notes(f, card.id), []);
   } finally { f.cleanup(); }
 });
 
@@ -175,7 +176,7 @@ test("a card linked by override with no pushed run is cleaned up as before", asy
   } finally { f.cleanup(); }
 });
 
-test("a recorded push missing from the merged head keeps even a clean worktree at that head", async () => {
+test("a recorded push missing from the merged head proves nothing: the card waits for a person and keeps everything", async () => {
   const f = fixture();
   try {
     const card = await reviewedCard(f);
@@ -185,8 +186,11 @@ test("a recorded push missing from the merged head keeps even a clean worktree a
     const [pr] = f.prs();
     f.setPrs([{ ...pr, headRefOid: head, ...merged(f.landUpstream("other.txt")) }]);
     await f.sync.syncBoard(f.repoBoard.id);
+    assert.equal(f.board.getCard(card.id)?.status, "review");
+    assert.equal(f.board.lifecycle.facts(card.id) && deriveStage(f.board.lifecycle.facts(card.id)!).stage, "review.merged_unproven");
     assert.equal(branchTip(f, card.id), head);
-    assert.match(notes(f, card.id)[0], /merged head lacks the recorded push/);
+    assert.ok(existsSync(worktree), "the worktree is kept");
+    assert.match(f.board.listCardEvents(card.id).at(-1)!.reason, /could not tie that merge to a run: its head \w+ does not contain \w+, which Topiary pushed\. Topiary deleted nothing/);
   } finally { f.cleanup(); }
 });
 

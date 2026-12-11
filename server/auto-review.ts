@@ -1237,10 +1237,13 @@ export class AutoReview {
       // Topiary's own conflict repair on a local board is never sent back for another run: its findings go to a person.
       const repair =
         !pullRequests && this.board.repairMergeRun(card.id) === run.id;
+      // A merge Topiary could not tie to a run, found while this review ran, leaves the findings to a person (P6).
+      const unproven = !!this.board.lifecycle.facts(card.id)?.pr.mergeUnproven;
       if (
         verdict.verdict === "request_changes" &&
         this.sendBack &&
         !repair &&
+        !unproven &&
         !this.board.outOfReviewerSendBacks(card.id)
       ) {
         this.board.finishAutoReview(
@@ -1300,7 +1303,9 @@ export class AutoReview {
             ? `The agent reviewer left this for a person:\n\n${findings}`
             : repair
               ? `The agent reviewer asked for changes to Topiary's automatic conflict repair, which goes to a person instead of another run:\n\n${findings}`
-              : `The agent reviewer asked for changes, and the card is out of reruns:\n\n${findings}`;
+              : unproven
+                ? `The agent reviewer asked for changes, but the pull request merged without work Topiary could tie to a run, so a person decides whether to run the card again:\n\n${findings}`
+                : `The agent reviewer asked for changes, and the card is out of reruns:\n\n${findings}`;
         this.board.finishAutoReview(
           run.id,
           "needs_human",

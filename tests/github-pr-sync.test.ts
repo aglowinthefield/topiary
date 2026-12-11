@@ -43,9 +43,11 @@ test("github-pr: when the board's pull request query times out, each Review card
     assert.equal(current.prNumber, 100);
     assert.equal(current.prChecks, "failing");
     assert.equal(current.prError ?? "", "");
-    const done = f.board.getCard(merged.id)!;
-    assert.equal(done.prNumber, 200, "the PR opened outside Topiary is linked");
-    assert.equal(done.status, "done");
+    const settled = f.board.getCard(merged.id)!;
+    assert.equal(settled.prNumber, 200, "the PR opened outside Topiary is linked");
+    // Its head is main's, not the card's uncommitted work, so the merge is unproven and waits for a person (P6).
+    assert.equal(settled.status, "review");
+    assert.equal(f.board.lifecycle.facts(merged.id)?.pr.mergeUnproven, true);
     assert.equal(git(f.repo, "rev-parse", "main"), merge, "main still fast-forwards");
   } finally { f.cleanup(); }
 });
@@ -64,7 +66,8 @@ test("github-pr: a Failed card whose PR merges on GitHub is Done, and its open P
     assert.equal(f.board.getCard(card.id)?.status, "failed");
     assert.equal(f.board.listRuns(card.id).length, runs, "no conflict repair or CI fix run on a Failed card");
     const merge = f.landUpstream("fixed-by-hand.txt");
-    f.setPrs([{ ...pr, state: "MERGED", mergedAt: new Date().toISOString(), mergeCommit: { oid: merge }, statusCheckRollup: [] }]);
+    const head = git(f.origin, "rev-parse", `topiary/${card.id}`);
+    f.setPrs([{ ...pr, state: "MERGED", mergedAt: new Date().toISOString(), mergeCommit: { oid: merge }, headRefOid: head, statusCheckRollup: [] }]);
     await f.sync.syncBoard(f.repoBoard.id);
     assert.equal(f.board.getCard(card.id)?.status, "done");
     assert.equal(externalRow(f, card.id)?.mergeCommit, merge);

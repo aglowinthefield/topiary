@@ -5,6 +5,7 @@ import { join, normalize } from "node:path";
 import { promisify } from "node:util";
 import type { Board } from "./board.js";
 import { execFileSync } from "./blocking.js";
+import { LifecycleRefusal, type Operation } from "./lifecycle.js";
 
 const run = promisify(execFile);
 
@@ -81,7 +82,11 @@ export class FinishedWorktrees {
     for (const id of ids ?? (existsSync(dir) ? readdirSync(dir) : [])) {
       if (this.stopped) return;
       const worktree = join(dir, id), card = this.board.getCard(id);
-      if (!card || !existsSync(worktree) || !this.board.beginFinishedCleanup(id)) continue;
+      if (!card || !existsSync(worktree)) continue;
+      // The cleanup hold keeps a reopen and run off the worktree meanwhile; an unfinished or held card is skipped.
+      let op: Operation;
+      try { op = this.board.lifecycle.begin(id, "cleanup"); }
+      catch (error) { if (error instanceof LifecycleRefusal) continue; throw error; }
       try {
         const kept = await this.keepReason(worktree, `topiary/${id}`);
         if (kept) { console.debug(`Kept finished card ${id}'s worktree: ${kept}`); continue; }
@@ -90,7 +95,7 @@ export class FinishedWorktrees {
         this.board.noteCard(id, `Removed the finished card's worktree; its branch topiary/${id} keeps the work, and reopening the card checks it out again`);
       } catch (error) {
         console.error(`Could not remove finished card ${id}'s worktree: ${error instanceof Error ? error.message : String(error)}`);
-      } finally { this.board.endCleanup(id); }
+      } finally { this.board.lifecycle.end(op); }
     }
   }
   private async keepReason(worktree: string, branch: string): Promise<string | null> {
