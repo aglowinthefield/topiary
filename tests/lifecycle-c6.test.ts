@@ -379,26 +379,31 @@ test("after Done: the publish writer moves the same approved candidate to Review
     f.board.completeApproval(card.id, run.id, "candidate");
     const integration = new Integration(f.board, join(f.dir, "data")), github = new GitHub("gh");
     const pr = { number: 9, url: "https://github.com/acme/widgets/pull/9" };
+    const publish = (candidate: string) => {
+      const op = f.board.lifecycle.begin(card.id, "publish");
+      f.board.lifecycle.end(op, { publish: { candidate, pr } });
+      return f.board.getCard(card.id)!;
+    };
 
     // Refused before any Git or GitHub call: a local board, a card that is not Done.
     await assert.rejects(integration.publishLocalMerge(f.board.getCard(card.id)!, github), /Switch this board to GitHub pull requests/);
     f.board.setIntegration(f.repoBoard.id, "github-pr");
     f.board.setArchived(f.repo, [card.id], true);
     await assert.rejects(integration.publishLocalMerge(f.board.getCard(card.id)!, github), /Only a Done card/);
-    assert.throws(() => f.board.recordPublishedLocalMerge(card.id, "candidate", pr), /Card changed while publishing/);
+    assert.throws(() => publish("candidate"), /Card changed while publishing/);
     f.board.setArchived(f.repo, [card.id], false);
     // The writer's own guard: the same approved candidate is still merged.
-    assert.throws(() => f.board.recordPublishedLocalMerge(card.id, "another", pr), /Card changed while publishing/);
+    assert.throws(() => publish("another"), /Card changed while publishing/);
     assert.equal(f.board.getCard(card.id)!.locallyMerged, true, "a refused publish keeps the local merge");
 
-    const published = f.board.recordPublishedLocalMerge(card.id, "candidate", pr);
+    const published = publish("candidate");
     assert.equal(published.status, "review");
     assert.equal(published.reviewWait, "github", "review.github: the PR holds the approved run");
     assert.equal(published.prPushedRunId, run.id);
     assert.equal(published.locallyMerged, false);
     assert.equal(f.board.wasIntegrated(card.id), false);
     assert.match(lastReason(f.board, card.id), /Local merge published as pull request #9/);
-    assert.throws(() => f.board.recordPublishedLocalMerge(card.id, "candidate", pr), /Card changed while publishing/, "once only");
+    assert.throws(() => publish("candidate"), /Card changed while publishing/, "once only");
   } finally { f.close(); }
 });
 

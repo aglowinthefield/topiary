@@ -7,8 +7,8 @@ import { basename, dirname, join } from "node:path";
 import { initialPiStreamState, INVALID_STREAM, reducePiLine, stuckTool, type LiveActivity, type PiEffect } from "./pi-events.js";
 import { piModelArgs, type AgentPhase } from "../shared/agent-models.js";
 import { attachmentsPrompt, evidencePrompt } from "./attachments.js";
-import { Board, DrainingError, RunLimitError, type Card, type CiFeedbackSource, type Run } from "./board.js";
-import type { StartIntent } from "./lifecycle.js";
+import { Board, DrainingError, type Card, type CiFeedbackSource, type Run } from "./board.js";
+import { LifecycleRefusal, type HookRefusal, type Operation, type StartIntent } from "./lifecycle.js";
 import { classifyProviderFailure, describeProviderFailure, type ProviderFailureKind } from "./provider-failure.js";
 import { isRunTimeout } from "./failure-summary.js";
 import { runCostExceeded } from "./repo-limits.js";
@@ -350,6 +350,16 @@ export class Worker {
    * failed run a fresh-session recovery replaces. Every attempt but a conflict repair starts on current main; see `catchUp`.
    */
   start(card: Card, intent: StartIntent = { kind: "queued" }, recoverFrom?: Run): Run {
+    return this.startRun(card, intent, recoverFrom)!;
+  }
+  startWhenFree(card: Card, intent: StartIntent): Promise<Run> {
+    return this.board.lifecycle.whenFree(card.id, "claim", () => {
+      const fresh = this.board.getCard(card.id);
+      if (!fresh || fresh.attempts !== card.attempts) throw new LifecycleRefusal("The card's attempt changed before it could start");
+      return this.start(fresh, intent);
+    });
+  }
+  private startRun(card: Card, intent: StartIntent, recoverFrom?: Run, refusal?: { op: Operation; hook: HookRefusal }): Run | undefined {
     if (this.draining) throw new DrainingError("Topiary is waiting for active runs to finish before restarting to load code changes; start this run after the restart");
     if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
     // Validate the workspace before claiming. Never run an agent in the app's own directory by default.
@@ -370,7 +380,7 @@ export class Worker {
     // The first review's requests stay in scope on every later attempt, also one a person starts after the send-backs
     // run out, when no send-back hands them over.
     const fixList = this.board.fixList(card.id) ?? [];
-    const ciFeedback = this.board.getCiFeedback(card.id);
+    const ciFeedback = refusal ? { source: refusal.hook.source, headSha: refusal.hook.sha, failures: redact(refusal.hook.output).slice(-20_000) } : this.board.getCiFeedback(card.id);
     // A finished card's worktree was removed and its branch kept; the run checks the branch out again once claimed, so
     // the conflict checks below hold by construction for it.
     const kept = restorableWorktree(root, this.dataDir, card.id);
@@ -388,7 +398,9 @@ export class Worker {
     const timedOut = !recoverFrom && latestRun?.status === "failed" && isRunTimeout(latestRun.error) ? latestRun : null;
     const continuing = !!timedOut && sessionIntact(timedOut);
     const timeoutWhy = !timedOut ? "" : `${intent.kind === "pickup" ? "by auto-pickup, " : ""}${continuing ? `continuing attempt ${timedOut.attempt}'s session after its run timeout` : `in a fresh session, because attempt ${timedOut.attempt} timed out and its session is missing`}`;
-    const run = this.board.claim(card.id, { ...intent, why: intent.why || timeoutWhy, freshSession: !!timedOut && !continuing, recoveryOf: recoverFrom?.id ?? null });
+    const claim = { ...intent, why: intent.why || timeoutWhy, freshSession: !!timedOut && !continuing, recoveryOf: recoverFrom?.id ?? null };
+    const run = refusal ? this.board.finishHook(refusal.op, refusal.hook, claim) : this.board.claim(card.id, claim);
+    if (!run) return;
     if (timedOut) this.board.append(run.id, continuing
       ? `Continuing attempt ${timedOut.attempt}'s Pi session ${run.sessionId}, which Topiary stopped at its run timeout.\n`
       : `Attempt ${timedOut.attempt} timed out, but its Pi session ${timedOut.sessionFile ? `file ${timedOut.sessionFile} is missing or unreadable` : "was never recorded"}, so this attempt starts a fresh session with the whole task.\n`);
@@ -491,13 +503,22 @@ export class Worker {
    * Keeps the output of a hook that refused the card's push (`sha` is the refused commit) or its commit (no sha) for
    * the card's next run, and starts that run with `startHookFix`. False when no run can start yet.
    */
-  sendBackHookFailure(card: Card, hook: "push" | "commit", sha: string, output: string): boolean {
-    this.board.recordPushFailure(card.id, sha, output, hook);
-    const previous = this.board.listRuns(card.id)[0];
-    if (!this.startHookFix(this.board.getCard(card.id)!)) return false;
-    const refused = hook === "push" ? "The pre-push hook refused the push" : "A commit hook refused the commit";
-    if (previous) this.board.append(previous.id, `\n[Topiary] ${refused}. Sent back to the agent with its output.\n`);
-    return true;
+  finishHookFailure(op: Operation, hook: HookRefusal): boolean {
+    const card = this.board.getCard(op.cardId);
+    if (!card || this.draining || (hook.pushedBy !== "operator" && this.board.hookSendBacksCapped(op.cardId))) {
+      this.board.finishHook(op, hook);
+      return false;
+    }
+    const intent = { kind: "hook-fix", why: hook.source === "commit" ? "to fix the failing commit hook" : "to fix the failing pre-push hook" } as const;
+    let started: Run | undefined;
+    try { started = this.startRun(card, intent, undefined, { op, hook }); }
+    catch (error) {
+      // A local preflight refusal must still settle the operation and retain the diagnostics.
+      this.board.finishHook(op, hook);
+      throw error;
+    }
+    if (started && op.facts.run) this.board.append(op.facts.run.id, "\n[Topiary] The hook refused the work. Sent back to the agent with its output.\n");
+    return !!started;
   }
   /**
    * Sends a refused push or commit, already recorded with `recordPushFailure`, back to the card's agent. Returns false when the
@@ -509,7 +530,8 @@ export class Worker {
     const hook = this.board.getCiFeedback(card.id)?.source === "commit" ? "commit hook" : "pre-push hook";
     try { this.start(card, { kind: "hook-fix", why: `to fix the failing ${hook}` }); return true; }
     catch (error) {
-      if (error instanceof RunLimitError) return false;
+      if (error instanceof LifecycleRefusal && (error.wait || this.board.lifecycle.holdKind(card.id) ||
+        this.board.lifecycle.facts(card.id)?.job?.state === "running")) return false;
       this.board.clearCiFeedback(card.id);
       throw error;
     }

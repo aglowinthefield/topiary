@@ -60,16 +60,11 @@ export type Facts = {
   queued: { untilSlot: boolean } | null;
   /** The operation holding the card's slot. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
   hold: OperationKind | null;
-  /**
-   * A person's PR Approve is between its checks and its push (`Board.withPullRequestApproval`). Board keeps this in
-   * memory until m4a makes it the `push` hold, so `readFacts` leaves it false and Board fills it in.
-   */
-  approvingPullRequest: boolean;
   /** GitHub sync is merging the card's PR (`Board.beginAutoMerge`). Board keeps this in memory, so `readFacts` leaves it false. */
   merging: boolean;
 };
 /** What the agent review queue reads about a card's latest run. */
-export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "approvingPullRequest" | "hold">;
+export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "hold">;
 
 /** Approve holds the card or has recorded its approval (`Board.approvalPending`). */
 const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.approval === "pending" || facts.hold === "approve";
@@ -120,7 +115,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
-    hold: null, approvingPullRequest: false, merging: false,
+    hold: null, merging: false,
   };
 }
 
@@ -128,7 +123,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
 export function reviewable(facts: ReviewFacts): boolean {
   const { board, run } = facts;
   return !!board?.autoReviewEnabled && run?.status === "review" && !!run.finishedAt && !!board.autoReviewEnabledAt && run.finishedAt > board.autoReviewEnabledAt &&
-    !facts.approvingPullRequest && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments;
+    facts.hold !== "push" && facts.hold !== "readiness" && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments;
 }
 
 /** The latest run finished after agent review was turned on, and nothing (a person, an earlier job) has handled it yet. */
@@ -157,10 +152,10 @@ function topStage(facts: Facts, wait: ReviewWait | null): Stage {
     case "review": break;
     default: return facts.status;
   }
+  if (facts.hold === "push") return "review.pushing";
   if (wait === "agent_review") return facts.job?.state === "running" ? "review.agent_reviewing" : "review.agent_review_queued";
   if (wait) return `review.${wait}`;
   if (approvalPending(facts)) return "review.approving";
-  if (facts.hold === "push") return "review.pushing";
   if (facts.feedback === "push" || facts.feedback === "commit") return "review.hook_fix_queued";
   if (facts.mergeFailure) return "review.merge_conflict";
   return "review.person";
@@ -218,6 +213,7 @@ export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readin
 const actions = new Set([
   "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
+  "record-pr-push", "hook-refused", "claim-auto-pr",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -243,6 +239,13 @@ const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-c
 type Limits = { board: string | null; machine: string | null; pickupBlocked: boolean };
 /** The run a run event ends, as the caller read it: still running. */
 type RunRef = Pick<Run, "id" | "attempt" | "startedBy">;
+export type PushSource = "operator" | "ci-fix" | "agent-review" | "auto-pull-request";
+type PushResult = { runId: string; sha: string | null; failed: boolean | null; pr?: { number: number; url: string } };
+type PublishResult = { candidate: string; pr: { number: number; url: string; state?: "MERGED" } };
+export type HookRefusal = { source: "push" | "commit"; sha: string; output: string; pushedBy?: PushSource };
+type HookResult = HookRefusal & { claim?: EventOf<"claim"> };
+type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult };
+type OperationInput = { runId?: string; source?: PushSource };
 /** What each event carries beyond its type. */
 type Payloads = {
   "move-to-ready": Move; "move-to-triage": Move; "mark-done": Move; reopen: Move;
@@ -268,15 +271,19 @@ type Payloads = {
   "prepare-merge": { runId: string; candidate: string; preparedHead: string };
   "cancel-approval": { runId: string; includePrepared: boolean };
   "complete-approval": { runId: string; candidate: string };
-};
+  override: { url: string | null; number: number | null };
+  "record-pr-push": PushResult;
+  "hook-refused": Pick<HookRefusal, "source" | "sha" | "output">;
+  "claim-auto-pr": { runId: string };
+} & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
-export type LifecycleEvent = { [T in EventType]: EventOf<T> }[EventType];
+export type LifecycleEvent = ActionEvent | ({ type: OperationKind } & OperationInput) | { type: Outcome; result?: OperationResult };
 type ActionEvent = { [T in Action]: EventOf<T> }[Action];
 /** What an event does while another operation holds the card: refused, waits for the release, or aborts the holder and waits. */
 type Policy = "refuse" | "wait" | "preempt";
 
-const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", "delete-comment": "refuse", "accept-findings": "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
+const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", "delete-comment": "refuse", "accept-findings": "refuse", "request-changes": "refuse", "record-pr-push": "refuse", "hook-refused": "refuse", "claim-auto-pr": "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
 /**
  * The policy table of "Holds", as data so the model check reads the same rules. An event the row leaves out goes
  * ahead, except another operation: a card has one slot, so a start the row leaves out is refused (N3).
@@ -396,6 +403,7 @@ function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf
       db.prepare("UPDATE cards SET conflictRepairRunId=? WHERE id=?").run(runId, cardId);
     } else board.clearCiFeedback(cardId); // Old dismissal left feedback without diagnostics.
   }
+  if (event.kind === "hook-fix") db.prepare("INSERT INTO hook_fix_runs(runId) VALUES (?)").run(runId);
   // Any start, manual or automatic, uses up a waiting retry; the retry count stays until a run succeeds.
   db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
   // Running again after the branch's PR closed unmerged makes work for a new PR, which Approve opens, so the card sets the closed one aside.
@@ -423,10 +431,113 @@ function autoRetry(facts: Facts, event: EventOf<"finish">): { at: string; retrie
 /** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry (L15). */
 export const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
 
+function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushResult, board: Writers): undefined {
+  if (facts.run?.id !== result.runId) throw new LifecycleRefusal("The run changed while pushing; refresh the card");
+  if (result.pr) {
+    if (facts.mergeUnsettled) throw new LifecycleRefusal("This pull request has merged; wait for GitHub sync to finish");
+    db.prepare("UPDATE cards SET prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?")
+      .run(result.pr.number, result.pr.url, cardId);
+    db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source IN ('push', 'commit')").run(cardId);
+  }
+  db.prepare("UPDATE cards SET prPushedRunId=?, prPushedSha=? WHERE id=?").run(result.runId, result.sha, cardId);
+  if (result.failed !== null) board.settleConflictRepair(cardId, result.runId, result.failed);
+}
+
+function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidate, pr }: PublishResult, board: Writers): undefined {
+  const approval = db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
+  if (facts.hold === "cleanup") throw new LifecycleRefusal("Topiary is removing this finished card's worktree; publish it once that finishes");
+  if (facts.status !== "done" || facts.pr.overrideUrl || approval?.candidate !== candidate) throw new LifecycleRefusal("Card changed while publishing; reload it and retry");
+  db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
+  db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState=?, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
+    .run(pr.number, pr.url, pr.state ?? "OPEN", approval.runId, facts.now, cardId);
+  board.clearMergeFailure(cardId);
+}
+
+export function hookSendBacksCapped(db: DatabaseSync, cardId: string): boolean {
+  const runs = db.prepare("SELECT h.runId IS NOT NULL AS hookFix FROM runs r LEFT JOIN hook_fix_runs h ON h.runId=r.id WHERE r.cardId=? ORDER BY r.attempt DESC LIMIT ?")
+    .all(cardId, loopGuards.hookSendBacks);
+  return runs.length === loopGuards.hookSendBacks && runs.every(run => run.hookFix === 1);
+}
+
+function storeHookFeedback(db: DatabaseSync, cardId: string, facts: Facts, hook: Pick<HookRefusal, "source" | "sha" | "output">): undefined {
+  db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt, source=excluded.source")
+    .run(cardId, hook.sha, redact(hook.output).slice(-20_000), facts.now, hook.source);
+}
+
+function writeHookRefusal(db: DatabaseSync, cardId: string, facts: Facts, hook: HookResult, board: Writers): undefined {
+  const name = hook.source === "push" ? "The pre-push hook" : "A commit hook";
+  const capped = hook.pushedBy !== "operator" && hookSendBacksCapped(db, cardId);
+  if (hook.pushedBy === "agent-review" && facts.job?.state === "running") {
+    const details = capped
+      ? `${name} refused the push; the hook send-back limit was reached.\n\n${redact(hook.output).slice(-20_000)}`
+      : `${name} refused the push; sent back`;
+    db.prepare("UPDATE auto_review_jobs SET state='needs_human', finishedAt=?, details=?, retry='' WHERE runId=? AND state='running'")
+      .run(facts.now, details, facts.run!.id);
+  }
+  if (capped) {
+    board.noteCard(cardId, `${name} refused again; the hook send-back limit was reached. Review the output and Approve to retry.`);
+    return;
+  }
+  storeHookFeedback(db, cardId, facts, hook);
+  if (!hook.claim) return;
+  // Only this operation's hold stops counting. The claim checks fresh facts, including the just-settled review job.
+  const current = { ...readFacts(db, cardId)!, hold: null, merging: facts.merging };
+  const { refusal } = decide(current, hook.claim);
+  if (!refusal) claimRun(db, cardId, current, hook.claim, board);
+  else if (!(refusal instanceof LifecycleRefusal && refusal.wait) && current.job?.state !== "running") board.clearCiFeedback(cardId);
+}
+
+const publishReason = (pr: PublishResult["pr"]) => `Local merge published as pull request #${pr.number}; Done again once it merges`;
+const hookReason = (_facts: Facts, event: { result?: OperationResult }) => event.result && "hook" in event.result
+  ? `Attempt ${(_facts.run?.attempt ?? 0) + 1} started ${event.result.hook.claim?.why ?? "to fix the failing hook"}` : "";
+
 /**
  * The moved rows in docs/lifecycle.md. Creation (L0) has no card yet, so it is `Lifecycle.create`.
  */
 export const transitions: readonly Transition[] = [
+  { id: "L66", from: stages, event: "override",
+    guard: facts => facts.status === "done" || facts.status === "archived" ? "This card is already Done" : facts.merging || facts.mergeUnsettled ? "Wait for the pull request merge to finish" : null,
+    write: (db, id, facts, { url, number }) => {
+      db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, updatedAt=? WHERE id=?")
+        .run(url, number, url, facts.now, id);
+    } },
+  { id: "L50 to L53", from: stages, event: "push",
+    guard: (facts, { runId, source }) => {
+      if (approvalPending(facts)) return "Approve is in progress; wait for the merge to finish";
+      if (!source) return null;
+      if (facts.mergeUnsettled || facts.merging) return "This pull request is merging or has merged; wait for GitHub sync to finish";
+      if (facts.pr.overrideUrl) return `This card is linked to ${facts.pr.overrideUrl}. Clear the link before pushing`;
+      if (facts.board?.integration !== "github-pr") return "This board merges locally; use Approve and merge into local main";
+      if (facts.status !== "review" || facts.run?.status !== "review" || facts.run.id !== runId) return "Only the latest reviewed run can be pushed; refresh the card";
+      if (source !== "agent-review" && facts.job?.state === "running") return "Agent review is in progress; wait for its result";
+      if (source === "ci-fix" && facts.pr.pushedRunId === runId) return "This run was already pushed";
+      return null;
+    }, write: () => undefined },
+  { id: "L52", from: stages, event: "claim-auto-pr",
+    guard: (facts, { runId }) => facts.status !== "review" || facts.run?.id !== runId ? "The run changed before the automatic pull request" : null,
+    write: (db, id, facts, { runId }) => { db.prepare("INSERT INTO auto_pull_requests(runId, cardId, at) VALUES (?, ?, ?)").run(runId, id, facts.now); } },
+  { id: "L54", from: stages, event: "record-pr-push", write: writePush },
+  { id: "L55 to L57", from: stages, event: "push.end",
+    write: (db, id, facts, { result }, board) => {
+      if (result && "push" in result) writePush(db, id, facts, result.push, board);
+      if (result && "hook" in result && facts.status === "review") writeHookRefusal(db, id, facts, result.hook, board);
+    }, reason: hookReason },
+  { id: "L56", from: stages, event: "hook-refused", write: storeHookFeedback },
+  { id: "L56 readiness", from: stages, event: "readiness",
+    guard: (facts, { runId }) => !runId ? null : facts.status !== "review" || facts.run?.id !== runId || approvalPending(facts) ||
+      facts.merging || facts.mergeUnsettled || facts.job?.state === "running" || facts.pr.overrideUrl ||
+      facts.board?.integration !== "github-pr" ? "The card changed before readiness could check it" : null,
+    write: () => undefined },
+  { id: "L56 readiness outcome", from: stages, event: "readiness.end", write: (db, id, facts, { result }, board) => {
+    if (result && "hook" in result && facts.status === "review") writeHookRefusal(db, id, facts, result.hook, board);
+  }, reason: hookReason },
+  { id: "L72 start", from: stages, event: "publish",
+    guard: facts => facts.status !== "done" || facts.pr.overrideUrl
+      ? "Card changed while publishing; reload it and retry" : null,
+    write: () => undefined },
+  { id: "L72", from: stages, event: "publish.end", write: (db, id, facts, { result }, board) => {
+    if (result && "publish" in result) writePublish(db, id, facts, result.publish, board);
+  }, reason: (_, { result }) => result && "publish" in result ? publishReason(result.publish.pr) : "" },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -661,10 +772,9 @@ const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", 
 type NewCard = { id: string; title: string; body: string; repo: string; source: string; idempotencyKey: string | null; createdAt: string; priority: number; unseen: boolean;
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
 /**
- * What a Lifecycle reads from state its callers still keep in memory: Board's cleanup hold until m5b,
- * a person's PR Approve until m4a, and GitHub sync's merge of the card's PR.
+ * What a Lifecycle reads from Board's cleanup hold (until m5b) and GitHub sync's merge of the card's PR.
  */
-type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "approvingPullRequest" | "merging">>;
+type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "merging">>;
 /** Board's writers the moved rows still call: conflict repairs and feedback (m6), merge failures (m6) and queued starts (m8). */
 type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart" | "noteCard">;
 
@@ -689,7 +799,7 @@ export class Lifecycle {
   /** The card's facts, with the operation holding its slot; undefined for an unknown card. */
   facts(cardId: string): Facts | undefined {
     const facts = readFacts(this.db, cardId), memory = facts && this.memory?.(cardId);
-    return facts && { ...facts, hold: this.holdKind(cardId) ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false, merging: memory?.merging ?? false };
+    return facts && { ...facts, hold: this.holdKind(cardId) ?? memory?.hold ?? null, merging: memory?.merging ?? false };
   }
 
   /**
@@ -723,13 +833,15 @@ export class Lifecycle {
    * Takes the card's slot for an operation, applying the start's transition when the table has one. Throws a refusal
    * when the slot is taken or the start is refused, and the slot stays as it was.
    */
-  begin(cardId: string, kind: OperationKind): Operation {
+  begin(cardId: string, kind: OperationKind, input?: OperationInput): Operation {
     if (!operations.has(kind)) throw new LifecycleRefusal(`${kind} is not an operation; actions go through apply`);
     this.refuseInsideWrite(cardId, kind);
-    const holder = this.held.get(cardId)?.slot, decision = slotDecision(holder, kind);
+    const external = this.memory?.(cardId).hold;
+    const holder = this.held.get(cardId)?.slot ?? (external ? { kind: external, token: 0, aborted: false } : undefined);
+    const decision = slotDecision(holder, kind);
     if (decision !== "free") throw new LifecycleRefusal(holder?.kind === "approve" && kind === "approve" ? "Approval is already in progress" : busy(holder!, kind, decision));
     const facts = transaction(this.db, () => {
-      this.applyNow(cardId, { type: kind }, "operation");
+      this.applyNow(cardId, { type: kind, ...input }, "operation");
       return readFacts(this.db, cardId);
     });
     if (!facts) throw new LifecycleRefusal("Card not found");
@@ -744,9 +856,9 @@ export class Lifecycle {
   }
 
   /** `begin`, once the slot lets the operation start: it waits out, or aborts, a holder the policy table says to. */
-  async beginWhenFree(cardId: string, kind: OperationKind): Promise<Operation> {
+  async beginWhenFree(cardId: string, kind: OperationKind, input?: OperationInput): Promise<Operation> {
     if (!operations.has(kind)) throw new LifecycleRefusal(`${kind} is not an operation; actions go through apply`);
-    return this.whenFree(cardId, kind, () => this.begin(cardId, kind));
+    return this.whenFree(cardId, kind, () => this.begin(cardId, kind, input));
   }
 
   /**
@@ -754,13 +866,14 @@ export class Lifecycle {
    * including one that already ended, is dropped and returns false (N7). The slot is freed even when the outcome is
    * refused, and the refusal is thrown.
    */
-  end(op: Operation): boolean {
+  end(op: Operation, result?: OperationResult): boolean {
     const held = this.held.get(op.cardId);
     if (held?.op !== op || held.slot.token !== op.token) return false;
     // Refused before the try, so a write that calls `end` cannot free the slot its own operation still holds.
     this.refuseInsideWrite(op.cardId, `${op.kind}.end`);
     try {
-      transaction(this.db, () => this.applyNow(op.cardId, { type: `${op.kind}.end` }, "operation"));
+      if (!op.signal.aborted && result && this.facts(op.cardId)?.run?.id !== op.facts.run?.id) throw new LifecycleRefusal("The run changed during this operation; refresh the card");
+      transaction(this.db, () => this.applyNow(op.cardId, { type: `${op.kind}.end`, result: op.signal.aborted ? undefined : result }, "operation"));
     } finally {
       if (!releaseSlot(held.slot, op.token)) {
         this.held.delete(op.cardId);
@@ -771,7 +884,7 @@ export class Lifecycle {
   }
 
   /** Runs `act` once `event` no longer waits on the slot. The last check and `act` run in one synchronous step. */
-  private async whenFree<T>(cardId: string, event: EventType, act: () => T): Promise<T> {
+  async whenFree<T>(cardId: string, event: EventType, act: () => T): Promise<T> {
     for (;;) {
       const held = this.held.get(cardId), decision = slotDecision(held?.slot, event);
       if (!held || decision === "free" || decision === "refuse") return act();

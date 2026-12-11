@@ -404,7 +404,7 @@ test("an approved Review again marks the run's hand-off draft ready", async () =
     f.github.check = async () => {
       f.github.check = check;
       const current = f.board.getCard(card.id)!;
-      await assert.rejects(integration.openPullRequest(current, integration.reviewFingerprint(current), f.github), /Agent review is in progress/);
+      await assert.rejects(integration.openPullRequest(current, integration.reviewFingerprint(current), f.github), /push is in progress/);
       refused = true;
       await check();
     };

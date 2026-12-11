@@ -65,12 +65,15 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   board.setStatus(card.id, "ready");
   // Person starts, so running reviews from earlier rows never hit the machine agent limit (runs/I3).
   const start = () => board.claim(card.id, { kind: "person" });
-  if (facts.older) {
+  if (facts.older || facts.pushed === "older") {
     const older = start();
     board.finish(older.id, "review");
-    // Changed files and an agent approval, so a rule that fell back to this attempt would show a different action.
-    board.recordChangedFiles(older.id, 3);
-    insertJob(card.id, older.id, { state: "approved" });
+    if (facts.pushed === "older") board.recordPullRequestPush(card.id, older.id, "pushed-commit");
+    // In the older-run cases, falling back to this attempt would show a different action.
+    if (facts.older) {
+      board.recordChangedFiles(older.id, 3);
+      insertJob(card.id, older.id, { state: "approved" });
+    }
     if (facts.older === "requested") {
       board.addReviewComment(card.id, older.id, "fp", "README.md", 1, "add", "line", "Fix this");
       board.requestChanges(card.id, older.id, "fp");
@@ -92,7 +95,7 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   if (facts.job) insertJob(card.id, run.id, facts.job);
   if (facts.override) board.setPullRequestOverride(card.id, url);
   if (facts.pr) board.recordPullRequest(card.id, { number: 1, url, ...facts.pr });
-  if (facts.pushed) board.recordPullRequestPush(card.id, facts.pushed === "latest" ? run.id : "an-older-run", "pushed-commit");
+  if (facts.pushed === "latest") board.recordPullRequestPush(card.id, run.id, "pushed-commit");
   if (facts.feedback === "ci") board.recordCiFailure(card.id, "sha", "test failed");
   if (facts.feedback === "push" || facts.feedback === "commit") board.recordPushFailure(card.id, "sha", "hook refused", facts.feedback);
   if (facts.feedback === "conflict") board.recordConflictRepair(card.id, "key", "sha", ["README.md"], "conflict");
@@ -103,14 +106,11 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   if (facts.status === "ready") board.setStatus(card.id, "ready");
   if (facts.status === "review") board.sqlite.prepare("UPDATE cards SET status='review' WHERE id=?").run(card.id);
   if (facts.board === "archived") board.archiveBoard(repoBoard.id);
-  // The approval holds the card from its first synchronous step until `approve` settles, so it is held for the read below.
-  let approved = () => {};
-  const approving = facts.approvingPullRequest && board.withPullRequestApproval(card.id, () => new Promise<void>(resolve => { approved = resolve; }));
+  const pushing = facts.approvingPullRequest ? board.lifecycle.begin(card.id, "push") : undefined;
   const release = facts.held ? board.hold(card.id) : undefined;
   const current = board.getCard(card.id)!;
   release?.();
-  approved();
-  if (approving) await approving;
+  if (pushing) board.lifecycle.end(pushing);
   // Every card read lists the live boards, so retire this row's board to keep later rows from slowing down.
   if (facts.board !== "archived") board.archiveBoard(repoBoard.id);
   return { wait: current.reviewWait, action: current.reviewAction };

@@ -95,7 +95,7 @@ function conflictWithMain(f: Fixture, pr: ReturnType<Fixture["prs"]>[number], he
   f.setPrs([{ ...pr, headRefOid: head, mergeable: "CONFLICTING", statusCheckRollup: rollup }]);
 }
 
-test("c4 L50: the operator's Approve checks the link, comments and fingerprint before the PR lookup, and the reviewed tree after it", async () => {
+test("c4 L50: the operator's Approve checks the link, comments and fingerprint before the PR lookup, and the fingerprint again after it", async () => {
   const f = fixture();
   try {
     const card = await reviewed(f);
@@ -112,14 +112,15 @@ test("c4 L50: the operator's Approve checks the link, comments and fingerprint b
     f.board.setPullRequestOverride(card.id, "");
     assert.equal(lookups(), 0, "each refusal comes before GitHub is asked for the PR");
 
-    // P7 (m4a) adds a fingerprint check after the lookup. Today only commitReviewed's tree check sees a change made during it.
+    // A fresh fingerprint check refuses before commitReviewed can stage anything.
     const find = f.github.findByBranch.bind(f.github);
     f.github.findByBranch = async (repo, branch) => { writeFileSync(join(worktree, "late.txt"), "late\n"); return find(repo, branch); };
-    try { await assert.rejects(integration.openPullRequest(f.board.getCard(card.id)!, fingerprint, f.github), /Worktree changed since review/); }
+    try { await assert.rejects(integration.openPullRequest(f.board.getCard(card.id)!, fingerprint, f.github), /Work changed since review/); }
     finally { f.github.findByBranch = find; }
     assert.equal(lookups(), 1);
     assert.equal(git(f.origin, "for-each-ref", "refs/heads/topiary"), "", "nothing was pushed");
     assert.equal(f.prs().length, 0);
+    assert.match(git(worktree, "status", "--porcelain", "late.txt"), /^\?\? late\.txt$/, "Approve did not stage the unseen edit");
     rmSync(join(worktree, "late.txt")); git(worktree, "reset", "-q");
 
     f.board.addReviewComment(card.id, run.id, fingerprint, "", 0, "context", "", "Rename it");
@@ -309,6 +310,7 @@ test("c4 L55 and L57: a failed PR create leaves the branch pushed and the card u
     f.board.recordCommentRequests(card.id, head, requests, new Date().toISOString());
     const { sync, state } = recordingSync(f, async () => { throw new Error("GitHub is down"); });
     await sync.syncBoard(f.repoBoard.id);
+    await sync.finishCiPushes();
     assert.match(f.board.getCard(card.id)!.prError ?? "", /could not push the CI fix: GitHub is down/);
     assert.deepEqual(state.started, []);
   } finally { f.cleanup(); }
@@ -652,6 +654,8 @@ test("c4 L65: a PR merge names the latest run as integrated, not the pushed one,
     const { card, run: pushed } = boardOnlyCard(f);
     f.board.recordPullRequestPush(card.id, pushed.id, null);
     const latest = bareRun(f, card.id, join(f.dir, "none", card.id));
+    assert.throws(() => f.board.recordPullRequestPush(card.id, pushed.id, "stale"), /run changed while pushing/);
+    assert.equal(f.board.getCard(card.id)?.prPushedSha, null);
     const merged = f.board.recordPullRequestMerge(card.id, "c".repeat(40), "d".repeat(40), false);
     assert.equal(merged.status, "done");
     assert.equal(merged.prState, "MERGED");
@@ -699,28 +703,33 @@ test("c4 L66: a PR link is set or cleared on any card but a Done or Archived one
   } finally { f.cleanup(); }
 });
 
-test("c4 L56: a refused push's output is cleared when the hook fix cannot claim, and the push path has no send-back cap", async () => {
+test("c4 L56: a refused agent-review push settles its review job and hands the hook output to the next attempt", async () => {
   const f = fixture();
   try {
-    const worker = new Worker(f.board, f.data, f.fakePi);
-    const { card, head } = await pushedCard(f);
-    // An agent review is running (L51's push happens inside it), so the hook fix's claim is refused and the output dropped.
+    const worker = new Worker(f.board, f.data, f.fakePi), integration = new Integration(f.board, f.data);
+    integration.startHookFix = (op, hook) => worker.finishHookFailure(op, hook);
     f.board.setAutoReview(f.repoBoard.id, true);
-    f.board.sqlite.prepare("INSERT INTO auto_review_jobs(cardId, runId, state, startedAt) VALUES (?, ?, 'running', ?)").run(card.id, f.board.listRuns(card.id)[0].id, new Date().toISOString());
-    assert.throws(() => worker.sendBackHookFailure(f.board.getCard(card.id)!, "push", head, "the pre-push hook said no"), /Agent review is in progress/);
-    assert.equal(f.board.getCiFeedback(card.id), undefined, "the hook output is lost");
-    f.board.sqlite.prepare("DELETE FROM auto_review_jobs WHERE cardId=?").run(card.id);
-    f.board.setAutoReview(f.repoBoard.id, false);
-
-    // Each refusal on the push path starts another hook fix, past the readiness cap.
-    for (let i = 0; i <= loopGuards.hookSendBacks; i++) {
-      assert.equal(worker.sendBackHookFailure(f.board.getCard(card.id)!, "push", head, `refusal ${i}`), true);
-      await f.finished(f.board.listRuns(card.id)[0].id);
-      assert.equal(f.board.getCard(card.id)!.status, "review");
-    }
-    assert.equal(f.board.listRuns(card.id).length, 1 + loopGuards.hookSendBacks + 1);
+    const card = await reviewed(f), run = f.board.listRuns(card.id)[0];
+    f.board.beginAutoReview(card.id, run.id);
+    const hook = join(f.repo, ".git", "hooks", "pre-push");
+    writeFileSync(hook, "#!/bin/sh\necho 'lint refused the review push' >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const fingerprint = integration.reviewFingerprint(card);
+    await assert.rejects(integration.openPullRequest(card, fingerprint, f.github), /Agent review is in progress/);
+    const next = await integration.openPullRequest(card, fingerprint, f.github, undefined, "agent-review");
+    assert.equal(next.status, "running");
+    const job = f.board.getAutoReviewJob(run.id)!;
+    assert.equal(job.state, "needs_human");
+    assert.match(job.details, /hook refused the push; sent back/);
+    const fix = f.board.listRuns(card.id)[0];
+    assert.equal(fix.attempt, run.attempt + 1);
+    await f.finished(fix.id);
+    assert.equal(f.board.getCiFeedback(card.id), undefined, "the fix consumed the hook output");
+    assert.ok(f.board.listCardEvents(card.id).some(event => /started to fix the failing pre-push hook/.test(event.reason)));
+    assert.deepEqual(f.prs(), []);
   } finally { f.cleanup(); }
 });
+
 
 test("c4 automatic PR feedback: a Failed card's failing CI is recorded but stores no feedback, counts no round and sets no pending flag, where a Review card's would", async () => {
   const f = fixture();

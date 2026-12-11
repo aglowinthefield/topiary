@@ -9,7 +9,6 @@ import { fixture, git, reviewedCard, approve } from "./github-pr-fixture.js";
 // With automatic pull requests on, every attempt reaches the card's pull request, so GitHub always holds the latest
 // work and conflict repair can run on it. Work nobody approved sits in a draft, which no merge queue takes.
 
-const later = () => new Promise(resolve => setTimeout(resolve, 5));
 const isDraft = (f: ReturnType<typeof fixture>) => !!(f.prs()[0] as { isDraft?: boolean }).isDraft;
 
 test("an automatic push opens a draft, turns a ready pull request back into a draft before pushing, and an approval marks it ready", async () => {
@@ -40,12 +39,12 @@ test("an automatic push opens a draft, turns a ready pull request back into a dr
   } finally { f.cleanup(); }
 });
 
-test("each attempt after a push is a candidate, and the push cap counts only attempts since the last push", async () => {
+test("each attempt after a push is a candidate, and the push cap counts only attempts since the last push", () => {
   const f = fixture();
   try {
     f.board.setAutoReview(f.repoBoard.id, false);
     f.board.setAutoPullRequest(f.repoBoard.id, true);
-    await later();
+    f.board.sqlite.prepare("UPDATE boards SET autoPullRequestEnabledAt='2000-01-01' WHERE id=?").run(f.repoBoard.id);
     const card = f.board.createCard({ title: "Many attempts", body: "b", repo: f.repo });
     const attempt = () => {
       f.board.setStatus(card.id, "ready");
@@ -68,7 +67,8 @@ test("each attempt after a push is a candidate, and the push cap counts only att
       latest = attempt();
     }
     assert.deepEqual(candidates(), [], "attempts refused since the last push reach the cap");
-    f.board.recordPullRequestPush(card.id, f.board.listRuns(card.id)[1].id, null);
+    f.board.recordPullRequestPush(card.id, latest.id, null);
+    latest = attempt();
     assert.deepEqual(candidates(), [latest.id], "a push starts the count again");
 
     f.board.recordPullRequest(card.id, { number: 100, url: "https://github.com/example/repo/pull/100", state: "MERGED" });

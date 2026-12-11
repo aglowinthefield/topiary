@@ -18,7 +18,7 @@ const review: Facts = {
   pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0 },
   board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null },
   run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1, attempt: 1, startedBy: "manual" },
-  approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, queued: null, hold: null, approvingPullRequest: false,
+  approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, queued: null, hold: null,
   autoRetries: 0, previousRun: null, waitingOn: [], mergeUnsettled: false, merging: false,
 };
 /** A person's start with every limit free, for tests of the slot and the table rather than the claim's checks. */
@@ -49,7 +49,7 @@ test("deriveStage: review sub-stages and the refinements of no wait", () => {
     [{ job: { state: "running", changes: "", handoff: "", requeued: 0, retry: "" } }, "review.agent_reviewing"],
     [{ board: enabled }, "review.agent_review_queued"],
     // A person's PR Approve in progress takes the card out of the review queue.
-    [{ board: enabled, approvingPullRequest: true }, "review.person"],
+    [{ board: enabled, hold: "push" }, "review.pushing"],
     // A person's Review again on the pushed hand-off PR queues the agent review again.
     [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, job: { state: "needs_human", changes: "", handoff: "Check", requeued: 1, retry: "{}" } }, "review.agent_review_queued"],
     [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, job: { state: "needs_human", changes: "", handoff: "Check", requeued: 1, retry: "" } }, "review.person"],
@@ -122,8 +122,7 @@ test("slot: a held card refuses a second operation and the actions its policy ro
   // A start the policy row leaves out is still refused: a card has one slot (N3).
   assert.throws(() => lifecycle.begin(cardId, "cleanup"), LifecycleRefusal);
   assert.throws(() => lifecycle.apply(cardId, claim), /push is in progress on this card, so claim is refused/);
-  // An action the row leaves out reaches the transition table, which is empty.
-  assert.throws(() => lifecycle.apply(cardId, { type: "request-changes", runId: "run-1", fingerprint: "fp" }), /Only the latest unapproved review can request changes/);
+  assert.throws(() => lifecycle.apply(cardId, { type: "request-changes", runId: "run-1", fingerprint: "fp" }), /push is in progress/);
   assert.equal(lifecycle.end(op), true);
   assert.equal(lifecycle.facts(cardId)!.hold, null);
 }));
@@ -131,7 +130,7 @@ test("slot: a held card refuses a second operation and the actions its policy ro
 test("slot: every operation's start and outcome go through the transition table, and its end frees the slot", () => withCard((board, cardId) => {
   for (const kind of kinds) {
     // No row: the start and outcome write nothing, and the slot still turns over.
-    const plain = new Lifecycle(board.sqlite);
+    const plain = new Lifecycle(board.sqlite, []);
     assert.equal(plain.end(plain.begin(cardId, kind)), true);
     assert.equal(plain.facts(cardId)!.hold, null, kind);
     const written: string[] = [];
@@ -296,7 +295,7 @@ test("slot: an outcome's write cannot end its operation again or take the slot i
   let approve: Operation | undefined;
   const ending = new Lifecycle(board.sqlite, [{ id: "override", from: ["triage"], event: "override", write: () => { ending.end(approve!); } }]);
   approve = ending.begin(cardId, "approve");
-  assert.throws(() => ending.apply(cardId, { type: "override" }), /already changing this card/);
+  assert.throws(() => ending.apply(cardId, { type: "override", number: null, url: null }), /already changing this card/);
   assert.equal(ending.facts(cardId)!.hold, "approve");
   assert.equal(ending.end(approve), true);
   assert.equal(ending.facts(cardId)!.hold, null);
@@ -313,7 +312,7 @@ test("apply: a writer must finish inside its transaction, so a promise-returning
 
 test("apply: an action needs a row, and a guard refuses before anything is written", () => withCard((board, cardId) => {
   const written: string[] = [];
-  assert.throws(() => new Lifecycle(board.sqlite).apply(cardId, { type: "override" }), /No override from triage/);
+  assert.throws(() => new Lifecycle(board.sqlite, []).apply(cardId, { type: "override", number: null, url: null }), /No override from triage/);
   assert.throws(() => new Lifecycle(board.sqlite).apply(cardId, claim), /Move this card to Ready before starting a run/, "a refused claim names what to do");
   assert.throws(() => new Lifecycle(board.sqlite, [recording("claim", written, { guard: () => "Not now" })]).apply(cardId, claim), /Not now/);
   assert.deepEqual(written, []);
@@ -480,6 +479,17 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L33: card => card, // Preparation does not change eligibility for the actions modeled here.
   L34: card => ({ ...card, status: "done", pending: false, merged: "local" }),
   "L35, L36, L38": card => ({ ...card, pending: false }),
+  L66: card => card, // This model does not track the PR link.
+  "L50 to L53": card => card,
+  L52: card => card, // A drafting reservation does not change the card.
+  L54: card => card, // The pushed run changes, not the status.
+  "L55 to L57": card => card, // No push result or hook refusal supplied in this model.
+  L56: card => card,
+  "L56 readiness": card => card,
+  "L56 readiness outcome": card => card,
+  "L72 start": card => card,
+  L72: (card, event) => event.type === "publish.end" && event.result && "publish" in event.result
+    ? { ...card, status: "review", merged: null } : card,
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -513,6 +523,10 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "prepare-merge": [{ type: "prepare-merge", ...approval, preparedHead: "merge" }],
   "cancel-approval": [{ type: "cancel-approval", runId: run.id, includePrepared: true }],
   "complete-approval": [{ type: "complete-approval", ...approval }],
+  override: [{ type: "override", url: null, number: null }],
+  "claim-auto-pr": [{ type: "claim-auto-pr", runId: run.id }],
+  "record-pr-push": [{ type: "record-pr-push", runId: run.id, sha: null, failed: null }],
+  "hook-refused": [{ type: "hook-refused", source: "push", sha: "", output: "refused" }],
   resolve: [{ type: "resolve", livePid: null }, { type: "resolve", livePid: 1 }],
   claim: [claim],
   finish: (["review", "failed"] as const).map(status => ({ type: "finish", run, status, error: null, failureKind: null, retryable: true, transferRepair: false })),
@@ -568,6 +582,7 @@ function slotModel(initial: CardModel, mutation: Mutation = {}, taken = new Set<
   const withOp = (state: SlotState, kind: string, op: SlotState["ops"][string]) => ({ ...state, ops: { ...state.ops, [kind]: op } });
   const tokens = (state: SlotState) => [state.slot?.token, ...kinds.map(kind => state.ops[kind].token), state.stale].filter((token): token is number => token !== undefined);
   const take = (state: SlotState, kind: OperationKind): SlotState => {
+    if (decide(facts(state), { type: kind }).refusal) return withOp(state, kind, { phase: "idle" });
     const token = Math.max(0, ...tokens(state)) + 1;
     return withOp({ ...consult(state, { type: kind }), slot: { kind, token, aborted: false } }, kind, { phase: "holding", token });
   };
@@ -591,8 +606,10 @@ function slotModel(initial: CardModel, mutation: Mutation = {}, taken = new Set<
         }
         if (op.phase === "waiting" && (decision === "free" || decision === "refuse"))
           steps.push({ label: `${kind}.take`, fair: true, to: decision === "free" && here ? take(state, kind) : withOp(state, kind, { phase: "idle" }) });
-        if (op.phase === "holding")
-          steps.push({ label: `${kind}.end`, fair: true, to: { ...withOp({ ...consult(state, { type: `${kind}.end` }), slot: release(state.slot, op.token!) }, kind, { phase: "idle" }), stale: op.token } });
+        if (op.phase === "holding") {
+          const result = kind === "publish" ? { publish: { candidate: "candidate", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } } : undefined;
+          steps.push({ label: `${kind}.end`, fair: true, to: { ...withOp({ ...consult(state, { type: `${kind}.end`, result }), slot: release(state.slot, op.token!) }, kind, { phase: "idle" }), stale: op.token } });
+        }
       }
       for (const event of events.filter(item => sent(state, item))) {
         const label = labelOf(event), decision = slotDecision(state.slot, event.type), waiting = state.waiting.includes(label);

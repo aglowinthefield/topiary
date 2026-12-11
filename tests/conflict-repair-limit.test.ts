@@ -6,7 +6,7 @@ import { AutoPickup } from "../server/auto-pickup.js";
 import { Worker } from "../server/worker.js";
 import { Integration } from "../server/integration.js";
 import { GitHubSync } from "../server/github.js";
-import { fixture, type Fixture, git, waitFor, conflictingPr, mainEdits, setCardColumns } from "./github-pr-fixture.js";
+import { fixture, type Fixture, git, waitFor, waitForRun, conflictingPr, mainEdits, setCardColumns } from "./github-pr-fixture.js";
 
 // Conflict repair on a card's pull request counts only repairs that fail toward its limit of 3, and stops after 10 in
 // all. Each repair belongs to the run that claims it and is judged against the main tip that run was told to merge.
@@ -34,9 +34,13 @@ const fitMainRepair = `git show origin/main:feature.txt > feature.txt\ngit add f
 /** Syncs once so the conflict goes back to the agent, waits for that repair run, and syncs again to push it. */
 async function repairRound(f: Fixture, sync: GitHubSync, cardId: string, attempt: number) {
   await sync.syncBoard(f.repoBoard.id);
-  await waitFor(() => f.board.listRuns(cardId)[0].attempt === attempt && f.board.listRuns(cardId)[0].status === "review");
-  assert.equal(f.board.listRuns(cardId)[0].ciFix, 2, "a conflict repair run");
+  const run = f.board.listRuns(cardId)[0];
+  assert.equal(run.attempt, attempt);
+  await waitForRun(f.board, run.id);
+  assert.equal(f.board.getRun(run.id)?.status, "review");
+  assert.equal(f.board.getRun(run.id)?.ciFix, 2, "a conflict repair run");
   await sync.syncBoard(f.repoBoard.id);
+  await sync.finishCiPushes();
   return git(f.origin, "rev-parse", `refs/heads/topiary/${cardId}`);
 }
 
@@ -172,6 +176,7 @@ test("github-pr: a conflict repair the provider blocks goes to its retry without
     assert.equal(f.board.getCard(card.id)!.conflictRepairRunId, retry.id, "the retry holds the repair");
     assert.equal(f.board.getCard(card.id)!.conflictRepairFailures, 0, "the blocked run is not the repair's outcome");
     await sync.syncBoard(f.repoBoard.id);
+    await sync.finishCiPushes();
     const fixed = git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`);
     f.setPrs([{ ...pr, headRefOid: fixed, mergeable: "MERGEABLE", statusCheckRollup: [] }]);
     await sync.syncBoard(f.repoBoard.id);

@@ -13,13 +13,13 @@ import { blockingStats, execFileSync } from "./blocking.js";
 import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join, extname, resolve, sep } from "node:path";
-import { approvalInProgress, Board, CardChangedError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
+import { approvalInProgress, Board, CardChangedError, DrainingError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
 import { LifecycleRefusal } from "./lifecycle.js";
 import { buildStats } from "./stats.js";
 import { renderMetrics } from "./metrics.js";
 import { turboCacheUsage } from "./turbo-summary.js";
 import { PoisonedSessionError, Worker } from "./worker.js";
-import { CommitHookError, Integration, IntegrationConflictError, PushHookError } from "./integration.js";
+import { Integration, IntegrationConflictError } from "./integration.js";
 import { OriginMain } from "./origin-main.js";
 import { AutoReview, sendBackReason } from "./auto-review.js";
 import { taskState } from "./task-state.js";
@@ -106,13 +106,16 @@ const worker = new Worker(board, dataDir, piBin, wtBin, {
 });
 worker.scope = runScope();
 const integration = new Integration(board, dataDir);
+integration.startHookFix = (op, hook) => worker.finishHookFailure(op, hook);
 // A local card that conflicts with main (at Approve, or after another card merges) goes to Pi unattended, like a PR's conflict.
 integration.startConflictRepair = (card, why) => worker.start(card, { kind: "conflict-repair", why });
 // github-pr boards: the PR draft and the repository's hooks run when a run reaches Review, so Approve only pushes.
 const readiness = new Readiness(board, integration, {
   draft: (card, run, onProgress, signal) => draftPullRequest({ card, run, worktree: run.worktree!, diff: chars => integration.draftDiff(card, chars), piBin,
     models: piModelArgs(board.agentModelFor(card.repo, "draft")), onProgress, signal }),
-  sendBack: (card, error) => sendBackHookFailure(card, error),
+  sendBack: (_card, error, op) => worker.finishHookFailure(op, "sha" in error
+    ? { source: "push", sha: error.sha, output: error.output }
+    : { source: "commit", sha: "", output: error.output }),
 });
 /** Approve's push on a github-pr board: skips the pre-push hook for a commit that passed it at Review. */
 const openPullRequest = (card: Card, fingerprint: string, draft?: { title: string; body: string }, pushedBy?: "operator" | "ci-fix" | "agent-review" | "auto-pull-request", handoff?: string) =>
@@ -149,13 +152,13 @@ const pushing = new Map<string, number>();
 async function pushDrafted(card: Card, fingerprint: string, draft: { title: string; body: string }, pushedBy: "agent-review" | "auto-pull-request", handoff?: string): Promise<Card> {
   pushing.set(card.id, Date.now());
   try {
-    const opened = await sendBackRefusedPush(card, () => openPullRequest(card, fingerprint, draft, pushedBy, handoff));
+    const opened = await openPullRequest(card, fingerprint, draft, pushedBy, handoff);
     void githubSync.syncBoard(board.boardForRepo(card.repo)!.id);
     return opened;
   } finally { pushing.delete(card.id); }
 }
 // On a github-pr board an agent approval opens the PR (drafted like the Approve dialog's), and the card waits on GitHub.
-const autoReview = new AutoReview(board, integration, piBin, card => worker.start(card, { kind: "send-back", why: sendBackReason }),
+const autoReview = new AutoReview(board, integration, piBin, card => worker.startWhenFree(card, { kind: "send-back", why: sendBackReason }),
   async (card, fingerprint) => {
     const draft = await draftForPullRequest(card, fingerprint, "Agent approved, but the pull request draft needs a person");
     // Drafting can take minutes; turning auto-review off meanwhile still stops the push, and a link to an external PR does too.
@@ -200,7 +203,7 @@ const githubSync = new GitHubSync(board, dataDir, github, wtBin, Number(process.
   card => worker.start(card, { kind: "rework", why: board.getCiFeedback(card.id)?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request" }),
   // A CI fix's push counts toward a restart drain. Once one has begun no push starts, and the sync leaves the card for
   // the next server's, which pushes it.
-  card => draining.on ? Promise.resolve() : drained(sendBackRefusedPush(card, () => openPullRequest(card, integration.reviewFingerprint(card), undefined, "ci-fix"))));
+  card => draining.on ? Promise.resolve() : drained(openPullRequest(card, integration.reviewFingerprint(card), undefined, "ci-fix")));
 githubSync.onMerged = cardId => integration.updateDependents(cardId);
 githubSync.onMainMoved = repo => integration.mainMoved(repo);
 /** The machine-wide agent limit in force and how many agents run now, for Settings and the CLI. */
@@ -208,37 +211,6 @@ const agentSlots = () => { const { limit, active } = board.machineCapacity(); re
 // Posts a message to the Settings webhook, or a legacy variable's, when a run finishes.
 new Webhook(board, () => webhookTarget(board.getSettings(), legacyWebhooks));
 for (const name of legacyWebhookVariables) if (legacyWebhooks[name]) console.warn(`${name} is deprecated and goes away in the next release. Paste the URL into Settings > Webhook with the Discord format instead.`);
-/**
- * Runs a push. When the repository's pre-push hook refuses it, the hook's output goes back to the card's coding agent
- * as a new run, like failed CI, and the card (now running) is returned. At the run limit the output waits for a free
- * slot, and the push error says so. If the run cannot start for another reason, the push error stands.
- */
-async function sendBackRefusedPush(card: Card, push: () => Promise<Card>): Promise<Card> {
-  try {
-    const pushed = await push();
-    // Pushed after all (the operator fixed it by hand, say): an earlier refusal still waiting for a slot is stale.
-    const waiting = board.getCiFeedback(card.id)?.source;
-    if (waiting === "push" || waiting === "commit") board.clearCiFeedback(card.id);
-    return pushed;
-  }
-  catch (error) {
-    if (!(error instanceof PushHookError)) throw error;
-    let started: boolean;
-    try { started = sendBackHookFailure(card, error); }
-    catch (startError) {
-      throw new Error(`${error.message}\n\nTopiary could not send it back to the agent: ${startError instanceof Error ? startError.message : String(startError)}`);
-    }
-    if (!started) {
-      board.noteCard(card.id, "The pre-push hook refused the push. Its output goes to the agent once a run can start (the repository is at its run limit, Topiary is restarting, or the card waits on unfinished cards)");
-      throw new Error(`${error.message}\n\nTopiary cannot start a run yet (the repository is at its run limit, Topiary is restarting, or the card waits on unfinished cards), so it sends this to the agent as soon as one can start.`);
-    }
-    return board.getCard(card.id)!;
-  }
-}
-/** Keeps a refused hook's output for the card's next run and starts it; false when no run can start yet. */
-function sendBackHookFailure(card: Card, error: PushHookError | CommitHookError): boolean {
-  return error instanceof PushHookError ? worker.sendBackHookFailure(card, "push", error.sha, error.output) : worker.sendBackHookFailure(card, "commit", "", error.output);
-}
 // Remote hosting: TOPIARY_HOST sets the bind address; TOPIARY_ALLOWED_HOSTS lists extra hostnames (no port) accepted in Host and Origin.
 const extraHosts = (process.env.TOPIARY_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim().toLowerCase()).filter(Boolean);
 // Listing models can take seconds (Pi may refresh provider catalogs), so successes are cached
@@ -707,7 +679,7 @@ const routes = routeTable([
     else if (item.blocked) board.noteCard(id, "Changes are requested, but this card waits on unfinished cards, so no new attempt started. Run it again once they are Done to send Pi your feedback.");
     else if (draining.on) board.queueStart(id);
     else {
-      try { worker.start(board.getCard(id)!, { kind: "requested-changes" }); }
+      try { await worker.startWhenFree(board.getCard(id)!, { kind: "requested-changes" }); }
       catch (error) {
         // At a run limit the attempt waits for a slot, as automatic work does; AutoPickup starts it once a run finishes.
         if (error instanceof RunLimitError) {
@@ -722,13 +694,13 @@ const routes = routeTable([
     send(res, 200, comments);
   }),
   route("DELETE", "/api/boards/:board/cards/:card/conflict", {}, ({ res, params }) => { board.clearMergeFailure(cardOf(params).item.id); send(res, 200, { ok: true }); }),
-  route("POST", "/api/boards/:board/cards/:card/start", {}, ({ res, params }) => {
+  route("POST", "/api/boards/:board/cards/:card/start", {}, async ({ res, params }) => {
     const { item } = cardOf(params), id = item.id;
     if (item.reviewWait === "github") throw new Error("Waiting on GitHub CI; run again once the checks finish");
     // During a restart drain, remember the start and replay it once the new server is up. Every start brings the
     // card's work up to date with main first (see `Worker.catchUp`).
     if (draining.on) { board.queueStart(id); send(res, 202, { queued: true, cardId: id }); return; }
-    send(res, 202, worker.start(item, { kind: "person" }));
+    send(res, 202, await worker.startWhenFree(item, { kind: "person" }));
   }),
   route("DELETE", "/api/boards/:board/cards/:card/start", {}, ({ res, params }) => send(res, 200, { cancelled: board.cancelQueuedStart(cardOf(params).item.id) })),
   route("GET", "/api/boards/:board/cards/:card/pr-draft", {}, ({ res, params }) => { const { progress, hooks } = readiness.status(cardOf(params).item.id); send(res, 200, { ...progress, hooks }); }),
@@ -757,7 +729,7 @@ const routes = routeTable([
     const { fingerprint, draft } = request;
     if (repoBoard.integration === "github-pr") {
       // The Approve dialog sends its draft as both fields; with neither, the PR uses the draft Topiary prepared.
-      const card = await drained(sendBackRefusedPush(item, () => openPullRequest(item, fingerprint, draft)));
+      const card = await drained(openPullRequest(item, fingerprint, draft));
       void githubSync.syncBoard(repoBoard.id);
       send(res, 200, card); return;
     }
@@ -790,7 +762,7 @@ const routes = routeTable([
   // Both optional: skipping the reason, or sending no body at all, still closes the card.
   route("POST", "/api/boards/:board/cards/:card/close", {}, async ({ res, params, body }) => {
     const { item } = cardOf(params), { reason, note, from } = await body();
-    send(res, 200, board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from }));
+    send(res, 200, await board.lifecycle.whenFree(item.id, "close", () => board.closeReview(item.id, { reason: reason ?? undefined, note: note ?? undefined, from })));
   }),
   route("POST", "/api/boards/:board/cards/:card/status", {}, async ({ res, params, body }) => {
     const { item } = cardOf(params), { status, withDependencies, from } = await body();
@@ -870,20 +842,23 @@ server.listen(port, bindHost, () => { const bound = (server.address() as { port:
   }
   // Starts queued while the previous server drained for a restart.
   for (const cardId of board.listDrainQueuedStarts()) {
-    const card = board.getCard(cardId);
-    if (!card || ["triage", "running", "done", "archived"].includes(card.status)) { board.cancelQueuedStart(cardId); continue; }
-    const why = "from a start queued during the last restart";
-    // A card that now waits on a dependency keeps its start, which AutoPickup makes once the dependencies are Done.
-    if (card.blocked) { board.deferDrainStart(cardId, why); continue; }
-    try { worker.start(card, { kind: "person", why }); }
-    catch (error) {
-      // The board's run limit is full (a restart retry may hold the slot): wait for a free slot instead of dropping it.
-      if (error instanceof LifecycleRefusal && error.wait) { board.deferDrainStart(cardId, why); continue; }
-      const message = error instanceof Error ? error.message : String(error);
-      board.cancelQueuedStart(cardId);
-      board.noteCard(cardId, `A start queued during the last restart could not run: ${message}`);
-      console.error(`Queued start for card ${cardId} failed: ${message}`);
-    }
+    void board.lifecycle.whenFree(cardId, "claim", () => {
+      if (draining.on || shuttingDown || !board.isStartQueued(cardId)) return;
+      const card = board.getCard(cardId);
+      if (!card || ["triage", "running", "done", "archived"].includes(card.status)) { board.cancelQueuedStart(cardId); return; }
+      const why = "from a start queued during the last restart";
+      // A dependency, run limit, or competing push keeps the entry for AutoPickup.
+      if (card.blocked || board.worktreeHeld(cardId)) { board.deferDrainStart(cardId, why); return; }
+      try { worker.start(card, { kind: "person", why }); }
+      catch (error) {
+        if (error instanceof DrainingError) return;
+        if (error instanceof LifecycleRefusal && error.wait) { board.deferDrainStart(cardId, why); return; }
+        const message = error instanceof Error ? error.message : String(error);
+        board.cancelQueuedStart(cardId);
+        board.noteCard(cardId, `A start queued during the last restart could not run: ${message}`);
+        console.error(`Queued start for card ${cardId} failed: ${message}`);
+      }
+    }).catch(error => console.error(`Queued start for card ${cardId} failed: ${String(error)}`));
   }
   // Boards whose GitHub main was never checked (added before this check existed, or gh was unavailable) are checked
   // once per start. This only records protection, which stops local Approve; it never changes a board's mode.
