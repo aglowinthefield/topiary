@@ -112,7 +112,7 @@ Each input that `deriveStage` or a guard reads has one owner group and moves in 
 | `INSERT INTO runs`; `cards.status`, `autoRetryAt`, `autoRetries`, `prClosedNumber` and the PR reset on a rerun; `runs.status`, `retryScheduled`, `failureKind`, `finishedAt`; deleting the consumed `queued_starts` row; binding `repair_merges.runId`, or deleting the unbound row on a person's start | rows L10 to L17, applied by `claim`, `finish`, `recoverInterruptedRuns`, `interruptRun` | m2, done |
 | `review_comments`; `approvals`; `cards.status` on Approve and Accept findings; clearing review retry and the repair record on merge | rows L28 to L31, L33 to L36 and L38, applied by `addReviewComment`, `deleteReviewComment`, `requestChanges`, `recordApproval`, `recordPreparedMerge`, `cancelApproval`, `completeApproval`, `acceptFindings` | m3, done |
 | `prPushedRunId` and `prPushedSha`; PR link on push and publish; `approvals` deletion and `cards.status` on publish; `auto_pull_requests`; PR override; hook feedback and `hook_fix_runs` | `push.end`, `publish.end`, `record-pr-push` (unchanged CI fix), `claim-auto-pr`, `override`, and hook refusals in `push.end` or `readiness.end` | m4a, done |
-| `cards.prPushedHead` (new column); `push_intents` (new table) | a migration, then the m4a events above write them | m4b |
+| `cards.prPushedHead`; `push_intents` | push and publish checkpoints and outcomes, L54, `recover-push`, board remote changes | m4b |
 | `prNumber`, `prUrl`, `prState`, `prChecks`, `prCiPending`, `prUnresolvedThreads`, `prOverrideUrl`, `cards.linkGeneration` (new column) | `recordPullRequest`, `setPullRequestOverride`, `closePullRequestUnmerged` | m5a |
 | `external_integrations`; `cards.status` on a merge; `cards.prMergeUnproven` (new column) | `recordPullRequestMerge`, `recordExternalIntegration` | m5b |
 | `ci`, `conflict` and `comment` feedback; `merge_failures`; `runs.ciFix`; `repair_merges` records; the owned cursors `ciReworkSha`, `ciReworks`, `conflictRepairKey`, `conflictRepairs`, `prCommentsSeen` | `recordCiFailure`, `recordConflictRepair`, `recordCommentRequests`, `dropCiFeedback`, `startCiFix`, `restoreCiFeedback`, `clearCiFeedback`, `recordMergeFailure`, `clearMergeFailure`, `recordRepairMerge`, `takeRepairMerge`, `markCiHandled`, `markConflictHandled`, `markCommentsSeen` | m6 |
@@ -355,20 +355,24 @@ c4 and `tests/lifecycle-m4a.test.ts` cover the second push and claim refusals, a
 
 ### Push intents across a restart
 
-Before a push or publish writes Git state, a `push_intents` row records it (m4b, new table): `operation` (`review-push` or `publish`), `cardId`, `runId`, `candidate` (the authorized commit), `approvalCandidate` for a publish, `pushedBy`, and `remoteHead`. `remoteHead` is filled right after the push succeeds. The outcome event deletes the row and stores `cards.prPushedHead`.
+Before a push or publish writes to GitHub, its holder records a `push_intents` row. It names the card, operation (`review-push` or `publish`), remote, run, `pushedBy`, authorized `candidate`, and the `approvalCandidate` for a publish. `expectedHead` is the exact branch tip the operation intends to put on the PR. It can be a scratch merge of the approved commit with the remote branch, or the branch head already ahead on origin. The push receipt records `remoteHead` and whether Git moved the branch. A successful outcome stores `cards.prPushedHead` and deletes the intent in the same transaction.
 
-At startup, and on every sync tick for each leftover intent (publish cards are Done and outside `listPullRequestCards`, so intents are listed on their own):
+`prPushedHead` records the head that holds the run's work, including an unchanged CI fix (L54). It is not `prPushedSha`, which proves Topiary moved the branch for that run (`delivery/I5`). Recovering without a receipt can prove the head at the PR, but does not grant auto-merge authority. Publication retains existing SHA proof only if it names both the approved run and the published head. Existing cards get no inferred head from the migration.
+
+GitHub sync takes an inventory of idle intents before fetching, on its first pass after startup and on later ticks. It includes Done cards awaiting publish. An observation applies only to the same intent, while the card is free and still has the authorized run or local approval. Recovery never sends a push, opens or marks a PR ready, or starts a run.
+
+For a matching open or merged publish, recovery takes the publish slot and restores the worktree asynchronously if needed. Once checkout succeeds, L72 checks the intent, approval, and remote again and puts the card back in Review. Failure before that write leaves the card Done and the intent pending. Both live publish outcomes also check the board's remote before writing.
 
 | What sync finds | Review push | Publish |
 |---|---|---|
 | The fetch or PR lookup failed | keep the intent, retry next tick | keep the intent, retry |
-| An open PR whose head is `candidate` | record the push for `runId` | complete `recordPublishedLocalMerge` |
-| A merged PR whose head is `candidate` | record the push, then settle the merge with the pushed head proved | complete the publish, then settle the merge |
-| A closed PR whose head is `candidate` | record the push, then L64 | keep the card Done and the local merge, with a note |
-| `origin/topiary/<id>` contains `candidate` (on origin, or origin ahead with it), no PR | note; the person's Approve opens the PR | note; Publish again opens the PR |
-| The lookup succeeded, and origin's branch is missing or lacks `candidate` | delete the intent with a note: nothing was pushed | delete the intent with a note |
+| Open PR at `remoteHead`, or `expectedHead` if the receipt was lost | record the push for `runId` | complete L72 |
+| Merged PR at that exact head, even if GitHub deleted the branch | record the push, then pass the merge to normal settlement | complete L72, then pass the merge to normal settlement |
+| PR closed at that exact head after the operation began | record the push, then L64 | delete the intent and note that the local merge is still Done |
+| No matching PR and origin contains `candidate`, including an origin branch that moved ahead | note once; a person's Approve can continue | note once; a person can Publish again |
+| Lookup succeeded but neither a matching PR nor a branch containing `candidate` remains | delete the intent with a note; current state cannot prove a push | delete the intent with a note |
 
-m4b tests a restart during publish, and a PR that merged before the push outcome was recorded.
+A different PR head, even a descendant, does not prove that PR is the outcome of the intent. Ordinary sync leaves a card with an unresolved intent alone, except when its already-linked PR closes or merges at a different head. Sync discards that intent and settles the link without recording a new push, even if branch lookup found a different PR or nobody pressed Approve. A PR already closed when the operation started is not a recovered outcome. The restart cases live in `tests/lifecycle-m4b.test.ts`.
 
 ## PR settlement and cleanup (`delivery/I3`)
 
@@ -553,7 +557,7 @@ The agent reviewer's last pass on this plan raised these. Each belongs to the su
 - d2: the inputs table still misses the `interruptions` counter in `recoverAutoReviews`, the `repair_merges` write in `cancelQueuedStart`, and the hook-feedback clears in `clearCiFeedback` and `restoreCiFeedback`. d2's scan finds any others.
 - c2 settled L24, L28, L29 and the `done.closed` encoding in `tests/lifecycle-c2.test.ts`. c4 settled L62: running out of conflict repairs keeps the GitHub wait while checks pass (`tests/lifecycle-c4.test.ts`).
 - m4a, answered in `tests/lifecycle-m4a.test.ts`: Approve and push wait for readiness to release its token, then revalidate. A person can retry Approve at the cap; automatic sources start no further paid hook fixes (`runs/I2`).
-- m4b: persist the authorization before the first remote write, and tell the approved candidate apart from the expected remote tip. Recovery handles a branch already ahead on origin, a publish that pushed a merge of the candidate, and a PR found at a different head. Test a crash after the remote write and before `remoteHead` is saved.
+- m4b, answered in `tests/lifecycle-m4b.test.ts`: persist the authorized candidate and expected branch head before the first remote write. After an interruption before `remoteHead` is saved, only the expected head matches; a scratch merge can match, but a different PR head cannot, and origin ahead without a PR waits for a person.
 - m5a: every sync-driven write compares the same repository, link, run and push generation, and settlement waits while a push or publish is in flight. `review.merged_unproven` takes precedence over the GitHub wait and clears on newer work or a new link.
 - m5b: non-forced Git removal still deletes ignored files, so the cleanup tests cover ignored files and a detached `HEAD` as well as dirty files and moved branch tips.
 - m6: P11 retries only the current feedback row for the same source, link, run and head, and consumes that row in the claim. A reserved CI or conflict round is not charged twice.

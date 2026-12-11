@@ -1,4 +1,4 @@
-import { restoreWorktree } from "./finished-worktrees.js";
+import { ensurePublishedWorktree } from "./finished-worktrees.js";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { execFileSync } from "./blocking.js";
 import { createHash } from "node:crypto";
@@ -1062,10 +1062,13 @@ export class Integration {
         throw new Error(`Merged ${merged} commit${merged === 1 ? "" : "s"} from origin/${branch} into the card worktree (now ${head.slice(0, 12)}), keeping the card's own commits. Nothing was pushed. The merged result is new work, so refresh the diff: verification and review run on it again before it is pushed`);
       }
       const failedRepair = await repairStillConflicts(card, run.id, worktree, candidate);
+      const expectedHead = state === "on-origin" ? git("integration.openPullRequest.origin-head", repo, "rev-parse", `refs/remotes/origin/${branch}`) : candidate;
+      this.board.lifecycle.preparePush(op, { runId: run.id, remoteUrl: repoBoard.remoteUrl, candidate, expectedHead, pushedBy, failedRepair,
+        previousClosedPr: existing?.state === "CLOSED" ? existing.number : undefined });
       if (state === "on-origin") {
         // Origin is ahead with nothing of ours missing: catch the worktree up so the next attempt builds on it.
         step(`Fast-forwarding the card worktree to origin/${branch}`);
-        git("integration.openPullRequest.merge", worktree, "merge", "--ff-only", "--quiet", `refs/remotes/origin/${branch}`);
+        git("integration.openPullRequest.merge", worktree, "merge", "--ff-only", "--quiet", expectedHead);
       } else {
         // An attempt nobody approved goes up as a draft, so a merge queue is never offered work no one approved.
         if (pushedBy === "auto-pull-request" && existing?.state === "OPEN" && !existing.isDraft) {
@@ -1073,9 +1076,11 @@ export class Integration {
           await github.markDraft(slug, existing.number);
         }
         const checked = passed === candidate;
-        const pushCandidate = () => {
+        const pushCandidate = async () => {
           step(checked ? `Pushing ${branch} (its pre-push hook already passed when the run reached Review)` : `Pushing ${branch} (the repository's pre-push hooks run first)`);
-          return push(worktree, `${candidate}:refs/heads/${branch}`, checked ? ["--no-verify"] : []);
+          const moved = await push(worktree, `${candidate}:refs/heads/${branch}`, checked ? ["--no-verify"] : []);
+          this.board.lifecycle.recordPushReceipt(op, moved);
+          return moved;
         };
         // A fetched tip can roll back before Git starts. Even an apparent no-op takes the branch lock and dequeues.
         try { updated = await pushToPullRequest(this.board, github, repoBoard, worktree, branch, step, pushCandidate); }
@@ -1114,8 +1119,9 @@ export class Integration {
       // Only a commit Topiary's push put on origin counts (delivery/I5): when origin was ahead, or already held this exact
       // commit, its head may be someone else's. An up-to-date push keeps a push Topiary made earlier for this same attempt.
       const earlier = this.board.getCard(card.id);
-      const verified = this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl && state === "push" && (updated || (earlier?.prPushedRunId === run.id && earlier.prPushedSha === candidate));
-      this.board.lifecycle.end(op, { push: { pr, runId: run.id, sha: verified ? candidate : null, failed: failedRepair } });
+      const sameRemote = this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl;
+      const verified = sameRemote && state === "push" && (updated || (earlier?.prPushedRunId === run.id && earlier.prPushedSha === candidate));
+      this.board.lifecycle.end(op, { push: { pr, runId: run.id, head: sameRemote ? expectedHead : null, sha: verified ? candidate : null, failed: failedRepair } });
       // A new pull request gets the whole record. A push to an open one may carry fixes its reviews confirmed, so the
       // GitHub sync settles their threads against the new head.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, run.id, state === "on-origin" ? undefined : candidate);
@@ -1312,8 +1318,8 @@ export class Integration {
         const head = existing.headRefOid ?? "";
         if (head !== candidate && !(head && hasCommit("integration.publishLocalMerge.has-merged-head", repo, head) && isAncestor("integration.publishLocalMerge.merged-head", repo, candidate, head)))
           throw new Error(`Pull request #${existing.number} from ${branch} merged without this card's approved commit, so Topiary opened no other from that branch. Open one by hand and link it to the card`);
-        restoreWorktree(repo, this.dataDir, card.id);
-        this.board.lifecycle.end(op, { publish: { candidate, pr: { ...existing, state: "MERGED" } } });
+        await ensurePublishedWorktree(repo, this.dataDir, card.id);
+        this.board.lifecycle.end(op, { publish: { candidate, head, remoteUrl: repoBoard.remoteUrl, pr: existing } });
         const cardAfter = this.board.getCard(card.id)!;
         return { card: cardAfter, main: await this.mainRecovery(repo) };
       }
@@ -1323,6 +1329,15 @@ export class Integration {
       // Open PRs from the branch may be in a merge queue Topiary put them in; each push below takes them out first.
       let toPush = candidate;
       let merged = 0;
+      const authorize = (expectedHead: string) => this.board.lifecycle.preparePush(op, {
+        runId: merge.runId, remoteUrl: repoBoard.remoteUrl, candidate, approvalCandidate: candidate, expectedHead, pushedBy: "operator",
+        previousClosedPr: existing?.state === "CLOSED" ? existing.number : undefined,
+      });
+      const pushAuthorized = async (cwd: string) => {
+        step(`Pushing ${branch} (the repository's pre-push hooks run first)`);
+        const moved = await push(cwd, `${toPush}:refs/heads/${branch}`);
+        this.board.lifecycle.recordPushReceipt(op, moved);
+      };
       if (state === "diverged") {
         // No card worktree to merge into: merge in a scratch worktree, then push the result as a plain fast-forward.
         step(`Merging origin/${branch} into the approved commit`);
@@ -1330,12 +1345,8 @@ export class Integration {
         try {
           git("integration.publishLocalMerge.worktree-add", repo, "worktree", "add", "--detach", scratch, candidate);
           ({ merged, head: toPush } = mergeRemoteBranch(scratch, branch, true));
-          try {
-            await pushToPullRequest(this.board, github, repoBoard, scratch, branch, step, () => {
-              step(`Pushing ${branch} (the repository's pre-push hooks run first)`);
-              return push(scratch, `${toPush}:refs/heads/${branch}`);
-            });
-          }
+          authorize(toPush);
+          try { await pushToPullRequest(this.board, github, repoBoard, scratch, branch, step, () => pushAuthorized(scratch)); }
           catch (error) {
             if (error instanceof PushError && !error.hookFailed && /\[(remote )?rejected\]|non-fast-forward|fetch first/.test(error.output))
               throw new Error(`${branch} on origin changed while Topiary was pushing, so Git refused the push and nothing was overwritten. Publish again to merge the new commits`);
@@ -1346,18 +1357,19 @@ export class Integration {
         }
       } else if (state === "push") {
         // A plain push: if topiary/<id> on GitHub moved after the fetch, Git still refuses instead of overwriting it.
-        await pushToPullRequest(this.board, github, repoBoard, repo, branch, step, () => {
-          step(`Pushing ${branch} (the repository's pre-push hooks run first)`);
-          return push(repo, `${candidate}:refs/heads/${branch}`);
-        });
+        authorize(toPush);
+        await pushToPullRequest(this.board, github, repoBoard, repo, branch, step, () => pushAuthorized(repo));
+      } else {
+        toPush = git("integration.publishLocalMerge.origin-head", repo, "rev-parse", `refs/remotes/origin/${branch}`);
+        authorize(toPush);
       }
       step("Opening the pull request");
       const pr = await this.ensurePullRequest(card, this.board.listRuns(card.id)[0]?.output ?? "", slug, github, state === "on-origin" ? null : { sha: toPush, why: merged ? `work the operator approved in Topiary and merged into local main earlier, merged with ${merged} commit${merged === 1 ? "" : "s"} already on the branch, now published as a pull request` : "work the operator approved in Topiary and merged into local main earlier, now published as a pull request" }, content);
       // Back in Review, the card needs the worktree a finished card may have lost.
-      restoreWorktree(repo, this.dataDir, card.id);
+      await ensurePublishedWorktree(repo, this.dataDir, card.id);
       // The approval's attempt, which may be older than the card's latest.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, merge.runId, state === "on-origin" ? undefined : toPush);
-      this.board.lifecycle.end(op, { publish: { candidate, pr } });
+      this.board.lifecycle.end(op, { publish: { candidate, head: toPush, remoteUrl: repoBoard.remoteUrl, pr } });
       const cardAfter = this.board.getCard(card.id)!;
       return { card: cardAfter, main: await this.mainRecovery(repo) };
     }).finally(() => { this.board.lifecycle.end(op); });

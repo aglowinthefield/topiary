@@ -95,6 +95,7 @@ const cardPullRequest = {
   prError: z.string().nullable(),
   ciReworks: z.number(),
   ciReworkSha: z.string().nullable(),
+  prPushedHead: z.string().nullable(),
   prPushedSha: z.string().nullable(),
   autoMergeRefusal: z.string().nullable(),
   prPushedRunId: z.string().nullable(),
