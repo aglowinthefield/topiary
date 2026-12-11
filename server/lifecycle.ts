@@ -1,9 +1,8 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
 // stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
-// card creation and a person's moves (m1), and a run's claim, finish and restart recovery (m2); the other writers move
-// here card by card (m3 to m9).
+// card creation, a person's moves, run starts and ends, and review comments and local approvals (m1 to m3).
 import type { DatabaseSync } from "node:sqlite";
-import type { AutoReviewJob, CardRef } from "../shared/api.js";
+import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
 import type { CardStatus, ProviderFailureKind, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
 import type { Board, CiFeedbackSource, CloseReason, IntegrationMode } from "./board.js";
 import { redact } from "./secrets.js";
@@ -47,6 +46,8 @@ export type Facts = {
   job?: Pick<AutoReviewJob, "state" | "changes" | "handoff" | "requeued" | "retry"> & Partial<Pick<AutoReviewJob, "verdict" | "noVerdict">>;
   /** The card's `approvals` row: in progress (`merged=0`) or merged. */
   approval: "pending" | "merged" | null;
+  /** The run and candidate an in-progress approval authorized, for matching later checkpoints. */
+  pendingApproval?: { runId: string; candidate: string };
   externalIntegration: boolean;
   mergeFailure: boolean;
   feedback: CiFeedbackSource | null;
@@ -70,7 +71,7 @@ export type Facts = {
 /** What the agent review queue reads about a card's latest run. */
 export type ReviewFacts = Pick<Facts, "board" | "run" | "job" | "approval" | "mergeFailure" | "requestedChanges" | "draftComments" | "approvingPullRequest" | "hold">;
 
-/** Approve holds the card or has recorded its approval (`Board.approvalPending`). Board fills the hold from `Board.hold` until m3 moves Approve here. */
+/** Approve holds the card or has recorded its approval (`Board.approvalPending`). */
 const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.approval === "pending" || facts.hold === "approve";
 
 type FactsRow = {
@@ -78,7 +79,7 @@ type FactsRow = {
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
-  approval: number | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
+  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
 };
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
@@ -92,7 +93,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
       c.prState='MERGED' AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=c.id AND merged=1)
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id AND prNumber=c.prNumber) AS mergeUnsettled,
       j.state AS jobState, j.changes, j.handoff, j.requeued, j.retry, j.verdict, j.noVerdict,
-      (SELECT merged FROM approvals WHERE cardId=c.id) AS approval,
+      a.merged AS approval, a.runId AS approvalRunId, a.candidate AS approvalCandidate,
       EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id) AS externalIntegration,
       EXISTS (SELECT 1 FROM merge_failures WHERE cardId=c.id) AS mergeFailure,
       (SELECT source FROM ci_feedback WHERE cardId=c.id) AS feedback,
@@ -104,6 +105,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     LEFT JOIN boards b ON b.repo=c.repo AND b.archived=0
     LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE cardId=c.id ORDER BY attempt DESC LIMIT 1)
     LEFT JOIN auto_review_jobs j ON j.runId=r.id
+    LEFT JOIN approvals a ON a.cardId=c.id
     WHERE c.id=?`).get(cardId) as FactsRow | undefined;
   if (!row) return undefined;
   return {
@@ -114,6 +116,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     previousRun: row.previousRun, waitingOn: JSON.parse(row.waitingOn) as CardRef[], mergeUnsettled: !!row.mergeUnsettled,
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
+    pendingApproval: row.approval === 0 ? { runId: row.approvalRunId!, candidate: row.approvalCandidate! } : undefined,
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
@@ -211,14 +214,13 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
 
 /** The operations that hold a card's one slot while they await, or write Git state outside a transaction. See "Holds". */
 export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readiness" | "dependent-update";
-/**
- * The events `apply` takes: those the policy table names, m1's moves, and m2's run events (a claim, a run's end and a
- * restart cutting a run off). A person's `setStatus` is one of the three moves, or `reopen` from Done. m3 to m9 add each
- * moved writer's events, with their payloads.
- */
-const actions = new Set(["claim", "close", "move-to-ready", "move-to-triage", "mark-done", "comment", "request-changes", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off"] as const);
+/** Actions handled by `apply`, including the names used by the slot policy before their writers move here. */
+const actions = new Set([
+  "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
+  "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
+] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
-/** An operation's outcome, applied only by `end`. m3 to m9 split it into each kind's outcomes, with their payloads. */
+/** An operation's release event, applied only by `end`. */
 type Outcome = `${OperationKind}.end`;
 type EventType = Action | OperationKind | Outcome;
 /** A person's move; `reason` replaces the default text of the status row it writes. */
@@ -257,6 +259,15 @@ type Payloads = {
   finish: { run: RunRef; status: "review" | "failed"; error: string | null; failureKind: ProviderFailureKind | null; retryable: boolean; transferRepair: boolean };
   /** L15 to L17: a restart cut the run off. `alive`: its Pi process may still be running. */
   "cut-off": { run: RunRef; alive: boolean };
+  comment: { draft: Omit<ReviewComment, "cardId" | "createdAt" | "state"> };
+  "delete-comment": { id: string };
+  "request-changes": { runId: string; fingerprint: string };
+  "accept-findings": { runId: string; changedFiles: number };
+  "check-local-approval": { runId: string };
+  "record-approval": { runId: string; candidate: string };
+  "prepare-merge": { runId: string; candidate: string; preparedHead: string };
+  "cancel-approval": { runId: string; includePrepared: boolean };
+  "complete-approval": { runId: string; candidate: string };
 };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -265,13 +276,13 @@ type ActionEvent = { [T in Action]: EventOf<T> }[Action];
 /** What an event does while another operation holds the card: refused, waits for the release, or aborts the holder and waits. */
 type Policy = "refuse" | "wait" | "preempt";
 
-const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
+const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", "delete-comment": "refuse", "accept-findings": "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
 /**
  * The policy table of "Holds", as data so the model check reads the same rules. An event the row leaves out goes
  * ahead, except another operation: a card has one slot, so a start the row leaves out is refused (N3).
  */
 export const slotPolicy: Record<OperationKind, Partial<Record<EventType, Policy>>> = {
-  approve: { claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", comment: "refuse", "request-changes": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
+  approve: { claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", comment: "refuse", "delete-comment": "refuse", "request-changes": "refuse", "accept-findings": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
   push: pushRefuses,
   publish: pushRefuses,
   cleanup: { reopen: "refuse", claim: "refuse", publish: "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
@@ -314,13 +325,14 @@ type Transition = { [T in EventType]: Row<T> }[EventType];
 /** Any table `Lifecycle` runs. Row functions are methods, which compare their parameters both ways, so every typed row widens to this. */
 type Table = readonly Row<EventType>[];
 
-/** Refusals every person move shares: the cleanup and approve holds Board keeps in memory, and a recorded approval. */
+/** Refusals every person move shares: the cleanup and approve holds, and a recorded approval. */
 function personRefusal(facts: Facts): string | null {
   if (facts.hold === "cleanup") return "Topiary is removing this finished card's worktree; reopen it once that finishes";
   return approvalPending(facts) ? "Approval is in progress; retry Approve and merge into local main" : null;
 }
 /** P1: a person's move or Close also waits for the latest run's agent review (G1), as a claim does. */
-const moveGuard = (facts: Facts) => personRefusal(facts) ?? (facts.job?.state === "running" ? "Agent review is in progress; wait for its result" : null);
+const liveReviewRefusal = (facts: Facts) => facts.job?.state === "running" ? "Agent review is in progress; wait for its result" : null;
+const moveGuard = (facts: Facts) => personRefusal(facts) ?? liveReviewRefusal(facts);
 const hotspotToTriage = "A conflict hotspot card can't go back to Triage: its file list is fixed once it leaves, and new hotspots go on the next card";
 const unstartedToTriage = "Only unstarted Ready cards can move to Triage";
 const ranWork = "This card has run work, so Done needs Approve (to merge it) or Close without merging (`topiary close CARD_ID`), which keeps the work and can be reopened";
@@ -329,6 +341,25 @@ const moveTo = (status: CardStatus) => (db: DatabaseSync, cardId: string, facts:
 };
 /** A Done card whose latest run is still in Review and was never merged: the old status-only Close made these. */
 const unmergedReview = (facts: Facts) => facts.run?.status === "review" && facts.approval !== "merged" && !facts.externalIntegration;
+const latestReview = (facts: Facts, runId: string) => facts.status === "review" && facts.run?.id === runId && facts.run.status === "review";
+const sameApproval = (facts: Facts, event: { runId: string; candidate: string }) =>
+  facts.pendingApproval?.runId === event.runId && facts.pendingApproval?.candidate === event.candidate;
+const commentRefusal = "Only the latest unapproved review accepts comments";
+const requestRefusal = "Only the latest unapproved review can request changes";
+const findingsRefusal = "Card changed since review; refresh and try again";
+const approvalRefusal = "Only the latest reviewed run can be approved";
+const approvalChanged = "Approval state changed";
+const changesRequested = "Changes requested; review a new attempt before approving";
+const inspectRefusal = "Only a reviewed run can be inspected or approved";
+
+/** General comments have no path and use line 0. A file comment starts at line 1. */
+export const reviewCommentInput = (path: string, line: number, body: string) =>
+  !!body.trim() && body.length <= 1000 && path.length <= 1000 && Number.isSafeInteger(line) && (path ? line >= 1 : line === 0);
+
+function validDraft({ path, line, body, code, fileLine }: EventOf<"comment">["draft"]): boolean {
+  return reviewCommentInput(path, line, body) && code.length <= 10000 && (path !== "" || !code && fileLine === null) &&
+    (fileLine === null || Number.isSafeInteger(fileLine) && fileLine >= 1);
+}
 
 /** Why a start is refused while dependencies are unfinished, naming each one (runs/I1). */
 export function waitingOnText(waiting: readonly CardRef[]): string {
@@ -393,8 +424,7 @@ function autoRetry(facts: Facts, event: EventOf<"finish">): { at: string; retrie
 export const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
 
 /**
- * The rows m1 moved here, a person's moves (L1 to L6, L70, L71, L73 and L74), and m2's, a run's claim, end and restart
- * cut-off (L10 to L17). Creation (L0) has no card yet, so it is `Lifecycle.create`.
+ * The moved rows in docs/lifecycle.md. Creation (L0) has no card yet, so it is `Lifecycle.create`.
  */
 export const transitions: readonly Transition[] = [
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
@@ -482,6 +512,90 @@ export const transitions: readonly Transition[] = [
       : facts.previousRun === "interrupted" ? "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed"
         : restartRetryNote,
   },
+  {
+    id: "L28 add", from: stages, event: "comment",
+    guard: (facts, { draft }) => !validDraft(draft) ? "Invalid review comment"
+      : !latestReview(facts, draft.runId) || approvalPending(facts) ? commentRefusal
+        : liveReviewRefusal(facts) ?? (facts.requestedChanges ? "Changes already requested for this review; run Pi again to revise it" : null),
+    write: (db, cardId, facts, { draft }) => {
+      const { id, runId, fingerprint, path, line, fileLine, kind, code, body } = draft;
+      db.prepare("INSERT INTO review_comments(id,cardId,runId,fingerprint,path,line,fileLine,kind,code,body,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+        .run(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, redact(body.trim()), facts.now);
+    },
+  },
+  {
+    id: "L28 delete", from: stages, event: "delete-comment",
+    guard: facts => approvalPending(facts) ? "Approval is in progress; its review can no longer change" : liveReviewRefusal(facts),
+    write: (db, cardId, _facts, { id }) => {
+      if (!db.prepare("DELETE FROM review_comments WHERE id=? AND cardId=? AND state='draft'").run(id, cardId).changes)
+        throw new LifecycleRefusal("Only draft comments can be removed");
+    },
+  },
+  {
+    id: "L29", from: reviewStages, event: "request-changes",
+    guard: (facts, { runId }) => !latestReview(facts, runId) || approvalPending(facts) ? requestRefusal
+      : liveReviewRefusal(facts) ?? (facts.requestedChanges ? "Changes already requested for this review"
+        : !facts.draftComments ? "Add comments on the current diff before requesting changes" : null),
+    write: (db, cardId, facts, { runId, fingerprint }, board) => {
+      if (db.prepare("SELECT 1 FROM review_comments WHERE cardId=? AND runId=? AND fingerprint<>? AND state='draft'").get(cardId, runId, fingerprint))
+        throw new LifecycleRefusal("Remove draft comments on older diffs before requesting changes");
+      const { changes } = db.prepare("UPDATE review_comments SET state='requested' WHERE cardId=? AND runId=? AND fingerprint=? AND state='draft'").run(cardId, runId, fingerprint);
+      if (!changes) throw new LifecycleRefusal("Add comments on the current diff before requesting changes");
+      board.noteCard(cardId, `Changes requested on attempt ${facts.run!.attempt} (${changes} comment${changes === 1 ? "" : "s"}); they go to Pi in the next attempt`);
+    },
+  },
+  {
+    id: "L30", from: reviewStages, event: "accept-findings",
+    guard: (facts, { runId }) => !latestReview(facts, runId) ? findingsRefusal
+      : approvalPending(facts) ? "Approval is in progress; retry or withdraw it first" : liveReviewRefusal(facts),
+    write: moveTo("done"),
+    reason: (_facts, { changedFiles }) => changedFiles
+      ? `Findings accepted without merging; the run's ${changedFiles === 1 ? "changed file stays" : `${changedFiles} changed files stay`} unmerged on the card's branch and worktree`
+      : "Findings accepted; the run changed no files, so nothing was merged",
+  },
+  {
+    // The approve slot is already held. Integration checks the repository, worktree and fingerprint around this check.
+    id: "L31 check", from: reviewStages, event: "check-local-approval",
+    guard: (facts, { runId }) => !latestReview(facts, runId) ? inspectRefusal
+      : liveReviewRefusal(facts) ?? (facts.requestedChanges ? changesRequested : facts.draftComments ? "Submit or remove draft review comments before approving" : null),
+    write: () => undefined,
+  },
+  {
+    id: "L31 record", from: reviewStages, event: "record-approval",
+    guard: (facts, { runId }) => !latestReview(facts, runId) ? approvalRefusal
+      : facts.approval === "pending" ? "Approval already in progress"
+        : liveReviewRefusal(facts) ?? (facts.requestedChanges ? changesRequested : null),
+    write: (db, cardId, _facts, { runId, candidate }, board) => {
+      db.prepare("INSERT INTO approvals(cardId, runId, candidate, merged) VALUES (?, ?, ?, 0) ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, preparedHead=NULL, merged=0")
+        .run(cardId, runId, candidate);
+      board.clearMergeFailure(cardId);
+    },
+  },
+  {
+    id: "L33", from: reviewStages, event: "prepare-merge",
+    guard: (facts, event) => sameApproval(facts, event) ? null : approvalChanged,
+    write: (db, cardId, _facts, { preparedHead }) => {
+      db.prepare("UPDATE approvals SET preparedHead=? WHERE cardId=? AND merged=0").run(preparedHead, cardId);
+    },
+  },
+  {
+    id: "L34", from: reviewStages, event: "complete-approval",
+    guard: (facts, event) => latestReview(facts, event.runId) && sameApproval(facts, event) ? null : approvalChanged,
+    write: (db, cardId, facts, { runId }, board) => {
+      moveTo("done")(db, cardId, facts);
+      db.prepare("UPDATE auto_review_jobs SET retry='', requeued=0 WHERE runId=? AND retry<>''").run(runId);
+      db.prepare("UPDATE approvals SET merged=1 WHERE cardId=?").run(cardId);
+      board.clearMergeFailure(cardId);
+      db.prepare("DELETE FROM repair_merges WHERE cardId=?").run(cardId);
+    },
+    reason: facts => `Attempt ${facts.run!.attempt} approved and merged into local main`,
+  },
+  {
+    id: "L35, L36, L38", from: stages, event: "cancel-approval",
+    write: (db, cardId, _facts, { runId, includePrepared }) => {
+      db.prepare("DELETE FROM approvals WHERE cardId=? AND runId=? AND merged=0 AND (? OR preparedHead IS NULL)").run(cardId, runId, +includePrepared);
+    },
+  },
 ];
 
 /** Why a person's move has no row: a run to resolve, an archived card, or a hold or approval every move refuses. */
@@ -503,6 +617,12 @@ const noRow: Partial<Record<Action, (facts: Facts) => string | null>> = {
   archive: () => "Only Done cards can be archived",
   restore: () => "Only archived cards can be restored",
   resolve: () => "Card is not interrupted",
+  "request-changes": () => requestRefusal,
+  "accept-findings": () => findingsRefusal,
+  "check-local-approval": () => inspectRefusal,
+  "record-approval": () => approvalRefusal,
+  "prepare-merge": () => approvalChanged,
+  "complete-approval": () => approvalChanged,
 };
 
 /**
@@ -541,12 +661,12 @@ const undecidedSources = new Set(["api", "follow-up", "pr-comment", "sentinel", 
 type NewCard = { id: string; title: string; body: string; repo: string; source: string; idempotencyKey: string | null; createdAt: string; priority: number; unseen: boolean;
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
 /**
- * What a Lifecycle reads from state its callers still keep in memory: Board's approve and cleanup holds until m3 and
- * m5b, a person's PR Approve until m4a, and GitHub sync's merge of the card's PR.
+ * What a Lifecycle reads from state its callers still keep in memory: Board's cleanup hold until m5b,
+ * a person's PR Approve until m4a, and GitHub sync's merge of the card's PR.
  */
 type Memory = (cardId: string) => Partial<Pick<Facts, "hold" | "approvingPullRequest" | "merging">>;
 /** Board's writers the moved rows still call: conflict repairs and feedback (m6), merge failures (m6) and queued starts (m8). */
-type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart">;
+type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart" | "noteCard">;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };
@@ -560,10 +680,16 @@ export class Lifecycle {
   private nextToken = 1;
   constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory, private readonly writers?: Writers) {}
 
+  holdKind(cardId: string): OperationKind | null { return this.held.get(cardId)?.slot.kind ?? null; }
+
+  *holding(kind: OperationKind): Iterable<string> {
+    for (const [cardId, { slot }] of this.held) if (slot.kind === kind) yield cardId;
+  }
+
   /** The card's facts, with the operation holding its slot; undefined for an unknown card. */
   facts(cardId: string): Facts | undefined {
     const facts = readFacts(this.db, cardId), memory = facts && this.memory?.(cardId);
-    return facts && { ...facts, hold: this.held.get(cardId)?.slot.kind ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false, merging: memory?.merging ?? false };
+    return facts && { ...facts, hold: this.holdKind(cardId) ?? memory?.hold ?? null, approvingPullRequest: memory?.approvingPullRequest ?? false, merging: memory?.merging ?? false };
   }
 
   /**
@@ -601,7 +727,7 @@ export class Lifecycle {
     if (!operations.has(kind)) throw new LifecycleRefusal(`${kind} is not an operation; actions go through apply`);
     this.refuseInsideWrite(cardId, kind);
     const holder = this.held.get(cardId)?.slot, decision = slotDecision(holder, kind);
-    if (decision !== "free") throw new LifecycleRefusal(busy(holder!, kind, decision));
+    if (decision !== "free") throw new LifecycleRefusal(holder?.kind === "approve" && kind === "approve" ? "Approval is already in progress" : busy(holder!, kind, decision));
     const facts = transaction(this.db, () => {
       this.applyNow(cardId, { type: kind }, "operation");
       return readFacts(this.db, cardId);
@@ -677,7 +803,11 @@ export class Lifecycle {
     const holder = this.held.get(cardId)?.slot;
     if (source === "action" && holder) {
       const decision = slotDecision(holder, event.type);
-      if (decision !== "free") throw new LifecycleRefusal(busy(holder, event.type, decision));
+      if (decision !== "free") {
+        // Keep the approval-specific refusals from the guards, including any earlier refusal such as a dependency.
+        const refusal = holder.kind === "approve" ? decide(facts, event, this.table).refusal : undefined;
+        throw refusal instanceof LifecycleRefusal ? refusal : new LifecycleRefusal(refusal ?? busy(holder, event.type, decision));
+      }
     }
     const { stage, row, refusal } = decide(facts, event, this.table);
     if (refusal) throw typeof refusal === "string" ? new LifecycleRefusal(refusal) : refusal;

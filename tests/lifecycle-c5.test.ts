@@ -84,11 +84,12 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
     board.sqlite.prepare("UPDATE boards SET autoReviewEnabledAt=? WHERE id=?").run(cutoff, repoBoard.id);
   }
   if (facts.changedFiles !== null) board.recordChangedFiles(run.id, facts.changedFiles ?? 1);
-  if (facts.job) insertJob(card.id, run.id, facts.job);
   if (facts.comments) {
     board.addReviewComment(card.id, run.id, "fp", "README.md", 1, "add", "line", "Fix this");
     if (facts.comments === "requested") board.requestChanges(card.id, run.id, "fp");
   }
+  // The rerun override still reads this overlap from older databases, although neither writer now creates it.
+  if (facts.job) insertJob(card.id, run.id, facts.job);
   if (facts.override) board.setPullRequestOverride(card.id, url);
   if (facts.pr) board.recordPullRequest(card.id, { number: 1, url, ...facts.pr });
   if (facts.pushed) board.recordPullRequestPush(card.id, facts.pushed === "latest" ? run.id : "an-older-run", "pushed-commit");
@@ -105,9 +106,9 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   // The approval holds the card from its first synchronous step until `approve` settles, so it is held for the read below.
   let approved = () => {};
   const approving = facts.approvingPullRequest && board.withPullRequestApproval(card.id, () => new Promise<void>(resolve => { approved = resolve; }));
-  if (facts.held) board.hold(card.id);
+  const release = facts.held ? board.hold(card.id) : undefined;
   const current = board.getCard(card.id)!;
-  if (facts.held) board.release(card.id);
+  release?.();
   approved();
   if (approving) await approving;
   // Every card read lists the live boards, so retire this row's board to keep later rows from slowing down.

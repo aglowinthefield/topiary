@@ -121,11 +121,11 @@ test("Review again waits for the local approval hold, even before an approval is
   const item = fixture(t), { card, run } = item.reviewedCard();
   item.reply("no verdict");
   await item.auto.tick();
-  item.board.hold(card.id);
+  const release = item.board.hold(card.id);
   try {
     assert.equal(await item.offered(card.id), undefined);
     await assert.rejects(() => item.integration.reviewAgain(card), /stopped without a verdict/);
-  } finally { item.board.release(card.id); }
+  } finally { release(); }
   assert.equal(await item.offered(card.id), run.id);
 });
 

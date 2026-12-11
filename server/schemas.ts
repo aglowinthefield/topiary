@@ -274,7 +274,7 @@ export const discussionMessage = z.object({
 }).refine(input => input.message.trim() !== "" || input.attachmentIds.length > 0, discussionRule)
   .meta({ anyOf: [{ properties: { message: nonBlank } }, { required: ["attachmentIds"], properties: { attachmentIds: { minItems: 1 } } }] });
 const commentRule = rule("Invalid review comment");
-/** Board checks the path's length and a file comment's line (`reviewCommentInput`); the document carries both. */
+/** The lifecycle checks a draft's path length and line; the document carries both. */
 export const reviewComment = z.object({
   fingerprint: fingerprint("Invalid review comment"),
   path: z.string(commentRule).meta({ maxLength: 1000, description: `The file's path in the diff, or empty for a comment on the whole card. ${utf16Limit(1000)}` }),

@@ -106,9 +106,6 @@ export function checkIdempotencyKey(key: string | null): string | null {
 }
 /** A position in an agent review's list of human checks, before the list's length is known. */
 export const checkIndex = (index: number) => Number.isSafeInteger(index) && index >= 0;
-/** A review comment's own fields: text of 1 to 1000 code units, a path of at most 1000, and a file comment's line from 1. A card comment has no path and line 0. */
-export const reviewCommentInput = (path: string, line: number, body: string) =>
-  !!body.trim() && body.length <= 1000 && path.length <= 1000 && Number.isSafeInteger(line) && line >= (path ? 1 : 0) && (!!path || line === 0);
 const serverOnlySources = new Set(["manual", "plan", "sentinel", "pr-comment", "conflict-hotspot"]);
 const sourceRule = { error: "Source must be a lower-case name of up to 40 letters, digits, dots, dashes or underscores, such as hermes" };
 /** A source from an API caller: a lower-case name of up to 40 letters, digits, dots, dashes or underscores. Absent or null means none. */
@@ -288,12 +285,12 @@ export class Board {
   /** Cards whose pull request GitHub sync is merging right now. No run starts on one meanwhile (runs/I1). */
   private merging = new Set<string>();
   private readonly approvingPullRequests = new Set<string>();
-  /** The lifecycle owner (server/lifecycle.ts), reading the holds Board still keeps in memory. */
+  /** The lifecycle owner reads the cleanup hold and PR operations Board still keeps in memory. */
   private readonly lifecycle: Lifecycle;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({
-      hold: this.holds.has(cardId) ? "approve" : this.cleaningUp.has(cardId) ? "cleanup" : null,
+      hold: this.cleaningUp.has(cardId) ? "cleanup" : null,
       approvingPullRequest: this.approvingPullRequests.has(cardId), merging: this.merging.has(cardId),
     }), this);
     this.db.exec("PRAGMA journal_mode = WAL");
@@ -720,7 +717,7 @@ export class Board {
    */
   beginFinishedCleanup(cardId: string): boolean {
     const status = this.getCard(cardId)?.status;
-    if (this.cleaningUp.has(cardId) || this.holds.has(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
+    if (this.cleaningUp.has(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
     this.cleaningUp.add(cardId);
     return true;
   }
@@ -755,7 +752,7 @@ export class Board {
   /** A PR closed without merging needs the operator: the card fails with the reason. */
   closePullRequestUnmerged(cardId: string, text: string): Card {
     // A local Approve of the card is under way (a board switched from pull requests); the next sync looks again.
-    if (this.holds.has(cardId)) return this.getCard(cardId)!;
+    if (this.held(cardId)) return this.getCard(cardId)!;
     const reason = redact(text);
     const result = this.db.prepare("UPDATE cards SET status='failed', prState='CLOSED', prError=?, updatedAt=? WHERE id=? AND status='review'").run(reason, now(), cardId);
     if (result.changes) this.explain(cardId, `Pull request closed without merging: ${reason}`);
@@ -1202,7 +1199,7 @@ export class Board {
     return {
       board: repoBoard, run, job: this.getAutoReviewJob(run.id), approval: this.getApproval(cardId) ? "pending" : null, mergeFailure: !!this.getMergeFailure(cardId),
       requestedChanges: this.hasRequestedChanges(cardId, run.id), draftComments: this.hasDraftReviewComments(cardId, run.id), approvingPullRequest: this.approvingPullRequests.has(cardId),
-      hold: this.holds.has(cardId) ? "approve" : null,
+      hold: this.lifecycle.holdKind(cardId),
     };
   }
   /** Records how many files a run changes; see `Run.changedFiles`. */
@@ -1881,23 +1878,12 @@ export class Board {
   }
   /** A comment with an empty `path` is general: it belongs to the review, not to a line (line 0, no code). */
   addReviewComment(cardId: string, runId: string, fingerprint: string, path: string, line: number, kind: ReviewComment["kind"], code: string, body: string, fileLine: number | null = null): ReviewComment {
-    if (!reviewCommentInput(path, line, body) || code.length > 10000 || (!path && (code || fileLine !== null)) || (fileLine !== null && (!Number.isSafeInteger(fileLine) || fileLine < 1))) throw new Error("Invalid review comment");
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if (card?.status !== "review" || run?.id !== runId || run.status !== "review" || this.approvalPending(cardId)) throw new Error("Only the latest unapproved review accepts comments");
-      if (this.hasRequestedChanges(cardId, runId)) throw new Error("Changes already requested for this review; run Pi again to revise it");
-      const id = randomUUID();
-      this.db.prepare("INSERT INTO review_comments(id,cardId,runId,fingerprint,path,line,fileLine,kind,code,body,createdAt) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
-        .run(id, cardId, runId, fingerprint, path, line, fileLine, kind, code, redact(body.trim()), now());
-      this.db.exec("COMMIT");
-      return this.db.prepare("SELECT * FROM review_comments WHERE id=?").get(id) as ReviewComment;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    const id = randomUUID();
+    this.lifecycle.apply(cardId, { type: "comment", draft: { id, runId, fingerprint, path, line, fileLine, kind, code, body } });
+    return this.db.prepare("SELECT * FROM review_comments WHERE id=?").get(id) as ReviewComment;
   }
   deleteReviewComment(cardId: string, id: string): void {
-    if (this.approvalPending(cardId)) throw new Error("Approval is in progress; its review can no longer change");
-    const result = this.db.prepare("DELETE FROM review_comments WHERE id=? AND cardId=? AND state='draft'").run(id, cardId);
-    if (!result.changes) throw new Error("Only draft comments can be removed");
+    this.lifecycle.apply(cardId, { type: "delete-comment", id });
   }
   hasRequestedChanges(cardId: string, runId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM review_comments WHERE cardId=? AND runId=? AND state='requested' LIMIT 1").get(cardId, runId);
@@ -1906,18 +1892,8 @@ export class Board {
     return !!this.db.prepare("SELECT 1 FROM review_comments WHERE cardId=? AND runId=? AND state='draft' LIMIT 1").get(cardId, runId);
   }
   requestChanges(cardId: string, runId: string, fingerprint: string): ReviewComment[] {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if (card?.status !== "review" || run?.id !== runId || run.status !== "review" || this.approvalPending(cardId)) throw new Error("Only the latest unapproved review can request changes");
-      if (this.hasRequestedChanges(cardId, runId)) throw new Error("Changes already requested for this review");
-      if (this.db.prepare("SELECT 1 FROM review_comments WHERE cardId=? AND runId=? AND fingerprint<>? AND state='draft'").get(cardId, runId, fingerprint)) throw new Error("Remove draft comments on older diffs before requesting changes");
-      const result = this.db.prepare("UPDATE review_comments SET state='requested' WHERE cardId=? AND runId=? AND fingerprint=? AND state='draft'").run(cardId, runId, fingerprint);
-      if (!result.changes) throw new Error("Add comments on the current diff before requesting changes");
-      this.noteCard(cardId, `Changes requested on attempt ${run.attempt} (${result.changes} comment${result.changes === 1 ? "" : "s"}); they go to Pi in the next attempt`);
-      this.db.exec("COMMIT");
-      return this.listReviewComments(cardId);
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(cardId, { type: "request-changes", runId, fingerprint });
+    return this.listReviewComments(cardId);
   }
   getFeedbackForRun(cardId: string): ReviewComment[] {
     return this.db.prepare(`SELECT review_comments.* FROM review_comments JOIN runs ON runs.id=review_comments.runId
@@ -2062,11 +2038,6 @@ export class Board {
     return (this.db.prepare("SELECT cardId FROM conflict_checks ORDER BY deferredAt, rowid").all() as { cardId: string }[]).map(row => row.cardId);
   }
   clearDeferredConflictCheck(cardId: string): void { this.db.prepare("DELETE FROM conflict_checks WHERE cardId=?").run(cardId); }
-  /**
-   * Cards Approve holds while it awaits Git, from before its first Git call until it finishes, kept in memory (one
-   * server owns the data directory). The approval row is written only after the reviewed work is committed, so until
-   * then the hold is what stops a run, a close, comments or an agent review from changing the card under it.
-   */
   private settlingPullRequests = new Set<string>();
   /** Do not let local Approve start between a PR sync's GitHub lookup and its settlement writes. */
   async settlingPullRequest(cardId: string, settle: () => Promise<void>): Promise<void> {
@@ -2074,16 +2045,18 @@ export class Board {
     this.settlingPullRequests.add(cardId);
     try { await settle(); } finally { this.settlingPullRequests.delete(cardId); }
   }
-  private holds = new Set<string>();
-  hold(cardId: string): void {
+  /** Holds the card before Approve's first Git call, and returns the release for this operation only. */
+  hold(cardId: string): () => void {
     if (this.settlingPullRequests.has(cardId)) throw new Error("Topiary is checking the card's pull request; wait for it to finish");
-    if (this.holds.has(cardId)) throw new Error("Approval is already in progress");
-    this.holds.add(cardId);
+    const op = this.lifecycle.begin(cardId, "approve");
+    return () => { this.lifecycle.end(op); };
   }
-  release(cardId: string): void { this.holds.delete(cardId); }
-  held(cardId: string): boolean { return this.holds.has(cardId); }
+  held(cardId: string): boolean { return this.lifecycle.holdKind(cardId) === "approve"; }
   /** Whether Approve holds a card on `repo`'s board. */
-  private approveRunningOn(repo: string): boolean { return [...this.holds].some(cardId => this.getCard(cardId)?.repo === repo); }
+  private approveRunningOn(repo: string): boolean {
+    for (const cardId of this.lifecycle.holding("approve")) if (this.getCard(cardId)?.repo === repo) return true;
+    return false;
+  }
   /**
    * Refuses while Approve holds a card on the board: its integration mode, remote and push setting decide whether and
    * how Approve merges and pushes, and Approve reads them before each write.
@@ -2093,7 +2066,7 @@ export class Board {
     if (board && this.approveRunningOn(board.repo)) throw new Error("Approve is merging a card on this board; try again once it finishes");
   }
   /** Approve holds the card or has recorded its approval. Every guard that refuses during an approval reads this. */
-  approvalPending(cardId: string): boolean { return this.holds.has(cardId) || !!this.getApproval(cardId); }
+  approvalPending(cardId: string): boolean { return this.held(cardId) || !!this.getApproval(cardId); }
   getApproval(cardId: string): Approval | undefined {
     return this.db.prepare("SELECT * FROM approvals WHERE cardId=? AND merged=0").get(cardId) as Approval | undefined;
   }
@@ -2136,37 +2109,22 @@ export class Board {
       return this.getCard(cardId)!;
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
+  checkLocalApproval(cardId: string, runId: string): void {
+    this.lifecycle.apply(cardId, { type: "check-local-approval", runId });
+  }
   recordApproval(cardId: string, runId: string, candidate: string): Approval {
-    const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-    if (card?.status !== "review" || run?.id !== runId || run.status !== "review") throw new Error("Only the latest reviewed run can be approved");
-    if (this.getApproval(cardId)) throw new Error("Approval already in progress");
-    if (this.hasRequestedChanges(cardId, runId)) throw new Error("Changes requested; review a new attempt before approving");
-    this.db.prepare("INSERT INTO approvals(cardId, runId, candidate, merged) VALUES (?, ?, ?, 0) ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, preparedHead=NULL, merged=0").run(cardId, runId, candidate);
-    this.clearMergeFailure(cardId);
+    this.lifecycle.apply(cardId, { type: "record-approval", runId, candidate });
     return this.getApproval(cardId)!;
   }
   cancelApproval(cardId: string, runId: string, includePrepared = false): void {
-    this.db.prepare(`DELETE FROM approvals WHERE cardId=? AND runId=? AND merged=0 ${includePrepared ? "" : "AND preparedHead IS NULL"}`).run(cardId, runId);
+    this.lifecycle.apply(cardId, { type: "cancel-approval", runId, includePrepared });
   }
   recordPreparedMerge(cardId: string, runId: string, candidate: string, preparedHead: string): void {
-    const approval = this.getApproval(cardId);
-    if (approval?.runId !== runId || approval.candidate !== candidate || this.getCard(cardId)?.status !== "review") throw new Error("Approval state changed");
-    this.db.prepare("UPDATE approvals SET preparedHead=? WHERE cardId=? AND merged=0").run(preparedHead, cardId);
+    this.lifecycle.apply(cardId, { type: "prepare-merge", runId, candidate, preparedHead });
   }
   completeApproval(cardId: string, runId: string, candidate: string): Card {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0], approval = this.getApproval(cardId);
-      if (card?.status !== "review" || run?.id !== runId || run.status !== "review" || approval?.candidate !== candidate || approval.runId !== runId) throw new Error("Approval state changed");
-      this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, `Attempt ${run.attempt} approved and merged into local main`);
-      this.db.prepare("UPDATE auto_review_jobs SET retry='', requeued=0 WHERE runId=? AND retry<>''").run(runId);
-      this.db.prepare("UPDATE approvals SET merged=1 WHERE cardId=?").run(cardId);
-      this.clearMergeFailure(cardId);
-      this.db.prepare("DELETE FROM repair_merges WHERE cardId=?").run(cardId);
-      this.db.exec("COMMIT");
-      return this.getCard(cardId)!;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(cardId, { type: "complete-approval", runId, candidate });
+    return this.getCard(cardId)!;
   }
   /** Releases an Interrupted card to Failed once its run's process is gone (lifecycle row L6). */
   resolveInterrupted(id: string): Card {
@@ -2256,18 +2214,8 @@ export class Board {
   }
   /** Closes a reviewed card as Done without merging. `changedFiles` is how many files its run changed; they stay unmerged. */
   acceptFindings(cardId: string, runId: string, changedFiles: number): Card {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if (card?.status !== "review" || run?.id !== runId || run.status !== "review") throw new Error("Card changed since review; refresh and try again");
-      if (this.approvalPending(cardId)) throw new Error("Approval is in progress; retry or withdraw it first");
-      this.db.prepare("UPDATE cards SET status='done', updatedAt=? WHERE id=?").run(now(), cardId);
-      this.explain(cardId, changedFiles
-        ? `Findings accepted without merging; the run's ${changedFiles === 1 ? "changed file stays" : `${changedFiles} changed files stay`} unmerged on the card's branch and worktree`
-        : "Findings accepted; the run changed no files, so nothing was merged");
-      this.db.exec("COMMIT");
-      return this.getCard(cardId)!;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(cardId, { type: "accept-findings", runId, changedFiles });
+    return this.getCard(cardId)!;
   }
   /** Flags a running run as maybe stuck with the reason, or clears the flag with null. */
   markStuck(id: string, reason: string | null) { this.db.prepare("UPDATE runs SET stuck=? WHERE id=? AND status='running'").run(reason && redact(reason), id); }

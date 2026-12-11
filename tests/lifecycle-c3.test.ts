@@ -204,6 +204,18 @@ test("L32: Approve again completes a prepared merge already on main, and refuses
   } finally { await f.close(); }
 });
 
+test("L31: recording an approval refuses while the agent reviews that run", async t => {
+  const f = fixture(t, { autoReview: true });
+  try {
+    const card = f.reviewed();
+    const candidate = commitWork(card.worktree);
+    f.board.beginAutoReview(card.id, card.run.id);
+    assert.throws(() => f.board.recordApproval(card.id, card.run.id, candidate), /Agent review is in progress/);
+    assert.equal(f.board.getApproval(card.id), undefined);
+    assert.equal(f.board.getAutoReviewJob(card.run.id)?.state, "running");
+  } finally { await f.close(); }
+});
+
 test("L33: recordPreparedMerge needs the same approval, run and candidate on a Review card", async t => {
   const f = fixture(t);
   try {
@@ -227,9 +239,16 @@ test("L34: completeApproval needs the same approval, run and candidate, and clea
     assert.equal(f.fresh(card.id).status, "review");
     f.board.recordMergeFailure(card.id, ["README.md"], "conflict");
     f.board.recordRepairMerge(card.id, candidate, ["README.md"]);
-    assert.equal(f.board.completeApproval(card.id, card.run.id, candidate).status, "done");
-    assert.deepEqual(facts(f, card.id), { status: "done", approval: null, mergeFailure: null, integrated: true, reviewWait: null, reviewAction: null });
-    assert.equal(f.board.takeRepairMerge(card.id), undefined);
+    const release = f.board.hold(card.id);
+    try {
+      assert.equal(f.board.completeApproval(card.id, card.run.id, candidate).status, "done");
+      assert.deepEqual(facts(f, card.id), { status: "done", approval: null, mergeFailure: null, integrated: true, reviewWait: null, reviewAction: null });
+      assert.equal(f.board.takeRepairMerge(card.id), undefined);
+      // The optional push still holds the card after it reached Done. Archive and restore do not reopen it.
+      assert.equal(f.board.setArchived(f.repo, [card.id], true)[0].status, "archived");
+      assert.equal(f.board.setArchived(f.repo, [card.id], false)[0].status, "done");
+      assert.throws(() => f.board.setStatus(card.id, "ready"), /Approval is in progress/);
+    } finally { release(); }
   } finally { await f.close(); }
 });
 
