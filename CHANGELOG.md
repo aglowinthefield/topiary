@@ -2,6 +2,17 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.6 - 2026-12-11
+
+- An agent-approved card whose pull request is already open is no longer held for a person when its title fails the repository's title check. The open pull request keeps its own title and body, so the check now applies only when Topiary opens a new one.
+
+## 0.2.5 - 2026-12-11
+
+- The server no longer stalls at every turn end of a run while Git checks the run's worktree for changes. On a busy server those checks held it for 45 seconds in 10 hours. `/metrics` now times them in a new `topiary_async_call_duration_seconds` histogram.
+- An agent review no longer fails when one of its known gaps is missing a field, such as its path. The verdict stands, and the gap shows on the card and in the pull request as plain text. The reviewer prompt now lists every field a known gap needs.
+- While the agent reviewer is reviewing a card's latest attempt, Close, Move to Ready, Reopen, Mark done and a move back to Triage are refused until it gives its verdict, from the board, the CLI and the API, as Run again already was. **Close without merging** is disabled meanwhile. The refusal reads "Agent review is in progress; wait for its result".
+- While the agent reviewer is reviewing a card's latest attempt, Close, Move to Ready, Reopen, Mark done and a move back to Triage are refused until it gives its verdict, from the board, the CLI and the API, as Run again already was. **Close without merging** is disabled meanwhile. The refusal reads "Agent review is in progress; wait for its result".
+
 ## 0.2.4 - 2026-12-10
 
 - Topiary no longer opens a second pull request for a card whose pull request was just squash-merged on GitHub. When Approve, an agent approval, a CI fix, an automatic PR or Publish as PR finds the branch's pull request already merged and not yet recorded, it pushes nothing, links the card to that merge, and GitHub sync marks it Done. A card reopened after its pull request merged now goes Done again when its next pull request merges, instead of staying in Review.

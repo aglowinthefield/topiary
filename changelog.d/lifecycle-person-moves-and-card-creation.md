@@ -1,1 +1,0 @@
-- While the agent reviewer is reviewing a card's latest attempt, Close, Move to Ready, Reopen, Mark done and a move back to Triage are refused until it gives its verdict, from the board, the CLI and the API, as Run again already was. **Close without merging** is disabled meanwhile. The refusal reads "Agent review is in progress; wait for its result".

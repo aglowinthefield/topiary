@@ -140,7 +140,7 @@ void (async () => {
 async function draftForPullRequest(card: Card, fingerprint: string, lead: string): Promise<{ title: string; body: string }> {
   const run = board.listRuns(card.id)[0];
   if (!run?.worktree || integration.reviewFingerprint(card) !== fingerprint) throw new Error("Work changed before the pull request could be drafted");
-  const draft = await readiness.draft(card);
+  const draft = await readiness.pushDraft(card);
   if (draft.problem) throw new Error(`${lead}: ${draft.problem}. Use Approve and open PR`);
   return draft;
 }
