@@ -1,1 +1,0 @@
-- An agent-approved card whose pull request is already open is no longer held for a person when its title fails the repository's title check. The open pull request keeps its own title and body, so the check now applies only when Topiary opens a new one.

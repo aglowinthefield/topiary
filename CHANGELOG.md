@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.6 - 2026-12-11
+
+- An agent-approved card whose pull request is already open is no longer held for a person when its title fails the repository's title check. The open pull request keeps its own title and body, so the check now applies only when Topiary opens a new one.
+
 ## 0.2.5 - 2026-12-11
 
 - The server no longer stalls at every turn end of a run while Git checks the run's worktree for changes. On a busy server those checks held it for 45 seconds in 10 hours. `/metrics` now times them in a new `topiary_async_call_duration_seconds` histogram.
