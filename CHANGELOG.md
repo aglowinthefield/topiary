@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.7 - 2026-12-11
+
+- The running view includes Ready and Triage cards so the Herdr sidebar can show both lanes without another poll.
+
 ## 0.2.6 - 2026-12-11
 
 - An agent-approved card whose pull request is already open is no longer held for a person when its title fails the repository's title check. The open pull request keeps its own title and body, so the check now applies only when Topiary opens a new one.
