@@ -10,6 +10,7 @@ import { redact } from "./secrets.js";
 import { handoffAction } from "../shared/card-state.js";
 import { isProviderFailureKind } from "./provider-failure.js";
 import { loopGuards } from "./repo-limits.js";
+import { githubRepo, parsePullRequestUrl } from "./github-url.js";
 
 const stages = [
   "triage", "ready", "ready.backoff", "running", "interrupted", "failed",
@@ -31,10 +32,16 @@ export type Facts = {
   autoRetryAt: string | null;
   /** Automatic retries since the card's last run reached Review (L12). */
   autoRetries: number;
-  /** `threads`: unresolved review threads that alone block the open PR's merge (`prUnresolvedThreads`). */
-  pr: { state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null; threads: number };
+  /**
+   * `threads`: unresolved review threads that alone block the open PR's merge (`prUnresolvedThreads`). `closedNumber`
+   * is the closed PR the card ran again past, and `generation` moves on with every change to the link (P5).
+   */
+  pr: {
+    state: "OPEN" | "CLOSED" | "MERGED" | null; checks: string | null; ciPending: boolean; pushedRunId: string | null; overrideUrl: string | null; threads: number;
+    number: number | null; closedNumber: number | null; pushedHead: string | null; generation: number;
+  };
   /** The card's live board; undefined once the board is archived. */
-  board?: { integration: IntegrationMode; autoReviewEnabled: boolean; autoReviewEnabledAt: string | null };
+  board?: { integration: IntegrationMode; autoReviewEnabled: boolean; autoReviewEnabledAt: string | null; remoteUrl: string | null };
   /** The latest run, the one with the highest attempt. */
   run?: Pick<Run, "id" | "status" | "finishedAt" | "changedFiles" | "attempt" | "startedBy">;
   /** The status of the attempt before the latest, or null: a second restart cut-off in a row is not retried (L16). */
@@ -72,7 +79,8 @@ const approvalPending = (facts: Pick<Facts, "approval" | "hold">) => facts.appro
 
 type FactsRow = {
   status: CardStatus; autoRetryAt: string | null; autoRetries: number; attempt: number | null; startedBy: Run["startedBy"] | null; previousRun: Run["status"] | null; waitingOn: string; mergeUnsettled: number; prState: Facts["pr"]["state"]; prChecks: string | null; prCiPending: number; prPushedRunId: string | null; prOverrideUrl: string | null; prUnresolvedThreads: number;
-  integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null;
+  prNumber: number | null; prClosedNumber: number | null; prPushedHead: string | null; linkGeneration: number;
+  integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null; remoteUrl: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
   approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
@@ -81,7 +89,8 @@ type FactsRow = {
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
 export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toISOString()): Facts | undefined {
   const row = db.prepare(`SELECT c.status, c.autoRetryAt, c.autoRetries, c.prState, c.prChecks, c.prCiPending, c.prPushedRunId, c.prOverrideUrl, c.prUnresolvedThreads,
-      b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt,
+      c.prNumber, c.prClosedNumber, c.prPushedHead, c.linkGeneration,
+      b.integration, b.autoReviewEnabled, b.autoReviewEnabledAt, b.remoteUrl,
       r.id AS runId, r.status AS runStatus, r.finishedAt, r.changedFiles, r.attempt, r.startedBy,
       (SELECT status FROM runs WHERE cardId=c.id ORDER BY attempt DESC LIMIT 1 OFFSET 1) AS previousRun,
       (SELECT json_group_array(json_object('id', p.id, 'title', p.title, 'status', p.status)) FROM (SELECT parent.id, parent.title, parent.status FROM card_dependencies d
@@ -106,8 +115,11 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
   if (!row) return undefined;
   return {
     now, status: row.status, autoRetryAt: row.autoRetryAt, autoRetries: row.autoRetries,
-    pr: { state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl, threads: row.prUnresolvedThreads },
-    board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt },
+    pr: {
+      state: row.prState, checks: row.prChecks, ciPending: !!row.prCiPending, pushedRunId: row.prPushedRunId, overrideUrl: row.prOverrideUrl, threads: row.prUnresolvedThreads,
+      number: row.prNumber, closedNumber: row.prClosedNumber, pushedHead: row.prPushedHead, generation: row.linkGeneration,
+    },
+    board: row.integration === null ? undefined : { integration: row.integration, autoReviewEnabled: !!row.autoReviewEnabled, autoReviewEnabledAt: row.autoReviewEnabledAt, remoteUrl: row.remoteUrl },
     run: row.runId === null ? undefined : { id: row.runId, status: row.runStatus!, finishedAt: row.finishedAt, changedFiles: row.changedFiles, attempt: row.attempt!, startedBy: row.startedBy! },
     previousRun: row.previousRun, waitingOn: JSON.parse(row.waitingOn) as CardRef[], mergeUnsettled: !!row.mergeUnsettled,
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
@@ -214,7 +226,7 @@ export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readin
 const actions = new Set([
   "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
-  "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push",
+  "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -253,9 +265,17 @@ export type PushIntent = Omit<PushAuthorization, "approvalCandidate" | "failedRe
   remoteHead: string | null; moved: number; failedRepair: number | null; previousClosedPr: number | null; note: string | null;
 };
 type PushObservation = { kind: "linked"; pr: PrLink } | { kind: "park"; note: string } | { kind: "discard"; note: string };
+/**
+ * What a GitHub sync read about the card's link before it awaited GitHub (P5). An observation applies only while all of
+ * it is unchanged: the same PR number gets new heads, so the run and push generation count as much as the link.
+ */
+export type LinkRead = { generation: number; overrideUrl: string | null; number: number | null; closedNumber: number | null; runId: string | null; pushedRunId: string | null; pushedHead: string | null };
+/** What GitHub said about the PR: its URL names the repository. `error` is already redacted or is redacted on write. */
+export type PrObservation = PrLink & { state: "OPEN" | "CLOSED" | "MERGED"; headRefOid?: string; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number };
 export type HookRefusal = { source: "push" | "commit"; sha: string; output: string; pushedBy?: PushSource };
 type HookResult = HookRefusal & { claim?: EventOf<"claim"> };
-type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult };
+/** `merged`: the push found the card's branch PR merged and unsettled, so it pushed nothing and links the card to it. */
+type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult } | { merged: PrLink };
 type OperationInput = { runId?: string; source?: PushSource };
 /** What each event carries beyond its type. */
 type Payloads = {
@@ -287,6 +307,8 @@ type Payloads = {
   "hook-refused": Pick<HookRefusal, "source" | "sha" | "output">;
   "claim-auto-pr": { runId: string };
   "recover-push": { intentId: string; observation: PushObservation };
+  /** L63 and L64: a sync result, with what the sync read about the card before it awaited GitHub. */
+  "observe-pr": { read: LinkRead; pr: PrObservation };
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -295,13 +317,14 @@ type ActionEvent = { [T in Action]: EventOf<T> }[Action];
 /** What an event does while another operation holds the card: refused, waits for the release, or aborts the holder and waits. */
 type Policy = "refuse" | "wait" | "preempt";
 
-const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", "delete-comment": "refuse", "accept-findings": "refuse", "request-changes": "refuse", "record-pr-push": "refuse", "hook-refused": "refuse", "claim-auto-pr": "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
+// A sync observation during a push or publish is dropped: the next sync reads the card the operation left (P5).
+const pushRefuses = { push: "refuse", publish: "refuse", claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", override: "refuse", comment: "refuse", "delete-comment": "refuse", "accept-findings": "refuse", "request-changes": "refuse", "record-pr-push": "refuse", "hook-refused": "refuse", "claim-auto-pr": "refuse", "observe-pr": "refuse", archive: "refuse", reopen: "refuse", readiness: "refuse", "dependent-update": "refuse" } as const;
 /**
  * The policy table of "Holds", as data so the model check reads the same rules. An event the row leaves out goes
  * ahead, except another operation: a card has one slot, so a start the row leaves out is refused (N3).
  */
 export const slotPolicy: Record<OperationKind, Partial<Record<EventType, Policy>>> = {
-  approve: { claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", comment: "refuse", "delete-comment": "refuse", "request-changes": "refuse", "accept-findings": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
+  approve: { claim: "refuse", close: "refuse", "move-to-ready": "refuse", "move-to-triage": "refuse", "mark-done": "refuse", comment: "refuse", "delete-comment": "refuse", "request-changes": "refuse", "accept-findings": "refuse", "observe-pr": "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
   push: pushRefuses,
   publish: pushRefuses,
   cleanup: { reopen: "refuse", claim: "refuse", publish: "refuse", readiness: "refuse", "dependent-update": "refuse", approve: "refuse" },
@@ -457,6 +480,37 @@ function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushR
   if (result.failed !== null) board.settleConflictRepair(cardId, result.runId, result.failed);
 }
 
+/** What `observe-pr` compares, read from the card's facts. */
+function linkRead(facts: Facts): LinkRead {
+  const { pr } = facts;
+  return { generation: pr.generation, overrideUrl: pr.overrideUrl, number: pr.number, closedNumber: pr.closedNumber, runId: facts.run?.id ?? null, pushedRunId: pr.pushedRunId, pushedHead: pr.pushedHead };
+}
+const staleObservation = "The card's pull request link, run or push changed since GitHub sync read it; the next sync reads it again";
+/**
+ * P5: an observation applies only to the card as the sync read it, and to a PR in the repository the card links to now.
+ * A push recorded since at exactly the head GitHub reported (an unchanged CI fix the same sync counted as pushed) agrees
+ * with what was observed, so it does not make the observation stale.
+ */
+function observationRefusal(facts: Facts, { read, pr }: EventOf<"observe-pr">): string | null {
+  const now = linkRead(facts), pushedAtObserved = !!pr.headRefOid && now.pushedHead === pr.headRefOid;
+  const changed = (Object.keys(now) as (keyof LinkRead)[]).filter(key => now[key] !== read[key]);
+  if (changed.some(key => !(pushedAtObserved && (key === "pushedRunId" || key === "pushedHead")))) return staleObservation;
+  const expected = (facts.pr.overrideUrl && parsePullRequestUrl(facts.pr.overrideUrl)?.repo) || githubRepo(facts.board?.remoteUrl);
+  const observed = parsePullRequestUrl(pr.url)?.repo;
+  return expected && observed && expected.toLowerCase() !== observed.toLowerCase() ? staleObservation : null;
+}
+const closedText = (number: number) => `Pull request #${number} was closed without merging. Reopen it on GitHub, or run the card again and approve to open a new one.`;
+/** L63, and L64 for a closed PR: records what GitHub said, and fails a Review card whose PR closed. */
+function writeObservation(db: DatabaseSync, cardId: string, facts: Facts, pr: PrObservation): undefined {
+  // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
+  const { changes } = db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
+    AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
+    .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
+  // A Failed card's closed PR is recorded and the card keeps its stage.
+  if (changes && pr.state === "CLOSED" && facts.status === "review")
+    db.prepare("UPDATE cards SET status='failed', prError=?, updatedAt=? WHERE id=?").run(closedText(pr.number), facts.now, cardId);
+}
+
 function mergedApproval(db: DatabaseSync, cardId: string): { candidate: string; runId: string } | undefined {
   return db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
 }
@@ -581,6 +635,7 @@ export const transitions: readonly Transition[] = [
   { id: "L55 to L57", from: stages, event: "push.end",
     write: (db, id, facts, { result }, board) => {
       if (result && "push" in result) writePush(db, id, facts, result.push, board);
+      if (result && "merged" in result && (facts.status === "review" || facts.status === "failed")) writeObservation(db, id, facts, { ...result.merged, state: "MERGED" });
       if (result && "hook" in result && facts.status === "review") {
         db.prepare("DELETE FROM push_intents WHERE cardId=?").run(id);
         writeHookRefusal(db, id, facts, result.hook, board);
@@ -603,6 +658,8 @@ export const transitions: readonly Transition[] = [
     if (result && "publish" in result) writePublish(db, id, facts, result.publish, board);
   }, reason: (_, { result }) => result && "publish" in result ? publishReason(result.publish.pr) : "" },
   { id: "P9", from: stages, event: "recover-push", write: recoverPush },
+  { id: "L63, L64", from: stages, event: "observe-pr", guard: observationRefusal, write: (db, id, facts, { pr }) => writeObservation(db, id, facts, pr),
+    reason: (_, { pr }) => `Pull request closed without merging: ${closedText(pr.number)}` },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -856,6 +913,12 @@ export class Lifecycle {
   constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory, private readonly writers?: Writers) {}
 
   holdKind(cardId: string): OperationKind | null { return this.held.get(cardId)?.slot.kind ?? null; }
+
+  /** What a GitHub sync reads about the card's link before it awaits GitHub, for `observe-pr` (P5). */
+  linkRead(cardId: string): LinkRead | undefined {
+    const facts = this.facts(cardId);
+    return facts && linkRead(facts);
+  }
 
   hasPushIntent(cardId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM push_intents WHERE cardId=?").get(cardId);

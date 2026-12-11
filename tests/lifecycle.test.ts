@@ -15,8 +15,8 @@ const kinds = Object.keys(slotPolicy) as OperationKind[];
 
 const review: Facts = {
   now: "2026-01-01T00:00:00.000Z", status: "review", autoRetryAt: null,
-  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0 },
-  board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null },
+  pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0, number: null, closedNumber: null, pushedHead: null, generation: 0 },
+  board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null, remoteUrl: null },
   run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1, attempt: 1, startedBy: "manual" },
   approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, queued: null, hold: null,
   autoRetries: 0, previousRun: null, waitingOn: [], mergeUnsettled: false, merging: false,
@@ -44,7 +44,7 @@ test("deriveStage: the top-level stage comes from the card status alone", () => 
 });
 
 test("deriveStage: review sub-stages and the refinements of no wait", () => {
-  const enabled = { integration: "local" as const, autoReviewEnabled: true, autoReviewEnabledAt: "2025-01-01T00:00:00.000Z" };
+  const enabled = { integration: "local" as const, autoReviewEnabled: true, autoReviewEnabledAt: "2025-01-01T00:00:00.000Z", remoteUrl: null };
   const rows: [Partial<Facts>, string][] = [
     [{ job: { state: "running", changes: "", handoff: "", requeued: 0, retry: "" } }, "review.agent_reviewing"],
     [{ board: enabled }, "review.agent_review_queued"],
@@ -480,6 +480,8 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L34: card => ({ ...card, status: "done", pending: false, merged: "local" }),
   "L35, L36, L38": card => ({ ...card, pending: false }),
   L66: card => card, // This model does not track the PR link.
+  // GitHub closing the PR fails a Review card, even one an agent reviews: it is not a person's move.
+  "L63, L64": (card, event) => event.type === "observe-pr" && event.pr.state === "CLOSED" && card.status === "review" ? { ...card, status: "failed" } : card,
   "L50 to L53": card => card,
   L52: card => card, // A drafting reservation does not change the card.
   L54: card => card, // The pushed run changes, not the status.
@@ -530,6 +532,9 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "recover-push": [{ type: "recover-push", intentId: "pending-push",
     observation: { kind: "linked", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } }],
   "hook-refused": [{ type: "hook-refused", source: "push", sha: "", output: "refused" }],
+  // A read that matches the model's card, so the row applies whenever the slot lets it (P5 is tested in lifecycle-m5a).
+  "observe-pr": (["OPEN", "CLOSED"] as const).map(state => ({ type: "observe-pr", pr: { number: 1, url: "https://github.com/acme/test/pull/1", state },
+    read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } })),
   resolve: [{ type: "resolve", livePid: null }, { type: "resolve", livePid: 1 }],
   claim: [claim],
   finish: (["review", "failed"] as const).map(status => ({ type: "finish", run, status, error: null, failureKind: null, retryable: true, transferRepair: false })),
@@ -537,7 +542,7 @@ const payloads: Record<string, LifecycleEvent[]> = {
 };
 const events = actionTypes.flatMap(type => payloads[type] ?? [{ type }]) as LifecycleEvent[];
 const labelOf = (event: LifecycleEvent) => event.type === "resolve" && event.livePid !== null ? "resolve-alive"
-  : event.type === "finish" ? `finish-${event.status}` : event.type === "cut-off" ? `cut-off-${event.alive ? "alive" : "gone"}` : event.type;
+  : event.type === "finish" ? `finish-${event.status}` : event.type === "observe-pr" ? `observe-${event.pr.state.toLowerCase()}` : event.type === "cut-off" ? `cut-off-${event.alive ? "alive" : "gone"}` : event.type;
 /** Run ends follow live runs; Integration sends merge checkpoints only from a local Approve. */
 const sent = (state: SlotState, event: LifecycleEvent) => {
   switch (event.type) {
@@ -663,9 +668,9 @@ test("model check: on the current table, holds never overlap (N3), held cards st
     assert.deepEqual(graph.edges.flatMap((edges, at) => edges.filter(edge => !n5(graph.states[at], graph.states[edge.to], edge.label)).map(edge => `${graph.keys[at]} ${edge.label}`)), [], name);
     assert.deepEqual(liveness(graph, e4), [], name);
     const statuses = new Set(graph.states.map(state => state.card.status));
-    // A reviewed card waits for the verdict (P1): no person's move takes it. Every other card reaches Done, a running
-    // one once its run ends or a restart cuts it off.
-    if (name === "reviewing") assert.deepEqual([...statuses], [initial.status], name);
+    // A reviewed card waits for the verdict (P1): no person's move takes it, and only GitHub closing its PR fails it
+    // (L64). Every other card reaches Done, a running one once its run ends or a restart cuts it off.
+    if (name === "reviewing") assert.deepEqual([...statuses], [initial.status, "failed"], name);
     else assert.ok(statuses.has("done"), `${name} reaches Done through a person's moves`);
     if (name === "review") {
       // The policy table drove the search: a claim aborted a readiness check, a push waited on one, and a late outcome arrived beside a newer hold.

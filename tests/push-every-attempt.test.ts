@@ -55,7 +55,7 @@ test("each attempt after a push is a candidate, and the push cap counts only att
     };
     const candidates = () => f.board.listAutoPullRequestCandidates().map(item => item.run.id);
     const first = attempt();
-    f.board.recordPullRequest(card.id, { number: 100, url: "https://github.com/example/repo/pull/100", state: "OPEN" });
+    f.board.recordPullRequest(card.id, { number: 100, url: "https://github.com/acme/widgets/pull/100", state: "OPEN" });
     f.board.recordPullRequestPush(card.id, first.id, null);
     assert.deepEqual(candidates(), [], "the pushed attempt is on its pull request");
 
@@ -71,7 +71,7 @@ test("each attempt after a push is a candidate, and the push cap counts only att
     latest = attempt();
     assert.deepEqual(candidates(), [latest.id], "a push starts the count again");
 
-    f.board.recordPullRequest(card.id, { number: 100, url: "https://github.com/example/repo/pull/100", state: "MERGED" });
+    f.board.recordPullRequest(card.id, { number: 100, url: "https://github.com/acme/widgets/pull/100", state: "MERGED" });
     assert.deepEqual(candidates(), [], "a merged pull request takes no more pushes");
   } finally { f.cleanup(); }
 });

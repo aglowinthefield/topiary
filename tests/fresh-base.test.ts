@@ -235,7 +235,7 @@ test("a card that leaves Review while its review fetches origin keeps its worktr
     await waitFor(() => existsSync(started));
     // A person's Close waits for the review (P1), but GitHub can still close the pull request meanwhile.
     assert.throws(() => f.board.closeReview(card.id), /Agent review is in progress/);
-    f.board.closePullRequestUnmerged(card.id, "Pull request #1 was closed without merging.");
+    f.board.recordPullRequest(card.id, { number: 1, url: "https://github.com/acme/widgets/pull/1", state: "CLOSED" });
     writeFileSync(gate, "");
     await ticking;
     assert.equal(existsSync(ran), false, "no reviewer started on a card that left Review");
