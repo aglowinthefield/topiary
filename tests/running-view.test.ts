@@ -63,7 +63,11 @@ test("the server's running view is the one the CLI built from the three lists", 
       step();
       seed.setStatus(card(picked, "Next for pickup"), "ready");
       seed.setStatus(card(quiet, "Ready, pickup off"), "ready");
-      seed.setStatus(card(quiet, "Someday"), "triage");
+      const someday = card(quiet, "Someday");
+      seed.setStatus(someday, "triage");
+      const after = card(quiet, "Wait for Someday");
+      seed.setStatus(after, "ready");
+      seed.addDependency(after, someday);
     } finally { seed.close(); t.mock.timers.reset(); }
 
     // A Pi that cannot start, so a run started by mistake fails and changes the view instead of passing unnoticed.
@@ -82,6 +86,12 @@ test("the server's running view is the one the CLI built from the three lists", 
     assert.deepEqual(view.waiting.map((item: { title: string }) => item.title), ["Your turn to review", "Spent the daily start", "Also failed"]);
     assert.ok(view.waiting[1].updatedAt < view.waiting[2].updatedAt, "the Failed cards are ordered by distinct times, not a tie");
     assert.deepEqual(view.queued, { total: 1, runs: 1, reviews: 0, drafts: 0, prs: 0 });
+    const lane = (titles: string[]) => titles.map(title => {
+      const { id, repo, blocked } = cards.find((other: { title: string }) => other.title === title);
+      return { id, title, repo, blocked };
+    });
+    assert.deepEqual(view.ready, lane(["Wait for Someday", "Ready, pickup off", "Next for pickup"]));
+    assert.deepEqual(view.triage, lane(["Someday"]));
     // Each waiting card keeps the eleven fields a pane shows, with the values the full card has.
     for (const item of view.waiting) {
       const full = cards.find((other: { id: string }) => other.id === item.id);
