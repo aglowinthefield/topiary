@@ -576,7 +576,10 @@ test("c4 L63: recordPullRequest overwrites the PR fields on any card, and sync s
     f.board.recordPullRequest(card.id, { number: 5, url: "https://github.com/acme/widgets/pull/5", state: "OPEN", checks: "failing", error: "x", ciPending: true });
     f.board.recordPullRequest(card.id, { number: 4, url: "https://github.com/acme/widgets/pull/4", state: "CLOSED" });
     const after = f.board.getCard(card.id)!;
-    assert.deepEqual([after.prNumber, after.prState, after.prChecks, after.prError, after.prCiPending, after.status], [4, "CLOSED", null, null, 0, "review"], "an older observation replaces a newer one, and the status stays");
+    // Observed now, with no earlier read, an older PR still replaces a newer one; m5a (P5) drops a stale sync read.
+    // A closed PR now fails the Review card in the same write (L64).
+    assert.deepEqual([after.prNumber, after.prState, after.prChecks, after.prCiPending, after.status], [4, "CLOSED", null, 0, "failed"], "an older observation replaces a newer one");
+    f.board.sqlite.prepare("UPDATE cards SET status='review' WHERE id=?").run(card.id);
 
     const ready = f.board.createCard({ title: "Never ran", body: "", repo: f.repo });
     f.board.recordPullRequest(ready.id, { number: 6, url: "https://github.com/acme/widgets/pull/6", state: "MERGED" });
@@ -602,20 +605,22 @@ test("c4 L64: a closed PR fails only a Review card; a Failed card keeps its stag
   try {
     const { card } = boardOnlyCard(f);
     f.board.recordPullRequest(card.id, { number: 5, url: "https://github.com/acme/widgets/pull/5", state: "OPEN" });
-    f.board.closePullRequestUnmerged(card.id, "Pull request #5 was closed without merging.");
+    // m5a: one observation records the closed PR and fails the Review card (closePullRequestUnmerged is gone).
+    f.board.recordPullRequest(card.id, { number: 5, url: "https://github.com/acme/widgets/pull/5", state: "CLOSED" });
     let after = f.board.getCard(card.id)!;
     assert.equal(after.status, "failed");
     assert.equal(after.prState, "CLOSED");
+    assert.match(after.prError ?? "", /^Pull request #5 was closed without merging/);
     assert.match(f.board.listCardEvents(card.id).at(-1)!.reason, /^Pull request closed without merging: Pull request #5/);
 
-    // Called on a card that is no longer in Review, it writes nothing at all, not even the PR state.
+    // On a card that is no longer in Review it records the PR state only, with no event.
     const failed = boardOnlyCard(f, "Failed");
     f.board.recordPullRequest(failed.card.id, { number: 6, url: "https://github.com/acme/widgets/pull/6", state: "OPEN" });
     f.board.sqlite.prepare("UPDATE cards SET status='failed' WHERE id=?").run(failed.card.id);
     const events = eventCount(f, failed.card.id);
-    f.board.closePullRequestUnmerged(failed.card.id, "closed");
+    f.board.recordPullRequest(failed.card.id, { number: 6, url: "https://github.com/acme/widgets/pull/6", state: "CLOSED" });
     after = f.board.getCard(failed.card.id)!;
-    assert.deepEqual([after.status, after.prState, after.prError], ["failed", "OPEN", null]);
+    assert.deepEqual([after.status, after.prState, after.prError], ["failed", "CLOSED", null]);
     assert.equal(eventCount(f, failed.card.id), events);
   } finally { f.cleanup(); }
 });

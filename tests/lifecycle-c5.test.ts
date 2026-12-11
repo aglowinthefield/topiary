@@ -94,7 +94,12 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   // The rerun override still reads this overlap from older databases, although neither writer now creates it.
   if (facts.job) insertJob(card.id, run.id, facts.job);
   if (facts.override) board.setPullRequestOverride(card.id, url);
-  if (facts.pr) board.recordPullRequest(card.id, { number: 1, url, ...facts.pr });
+  if (facts.pr) {
+    const before = board.getCard(card.id)!.status;
+    board.recordPullRequest(card.id, { number: 1, url, ...facts.pr });
+    // Since m5a a closed PR fails a Review card in the same write (L64); these rows read a closed PR on the card's stage as it was.
+    if (facts.pr.state === "CLOSED") board.sqlite.prepare("UPDATE cards SET status=?, prError=? WHERE id=?").run(before, null, card.id);
+  }
   if (facts.pushed === "latest") board.recordPullRequestPush(card.id, run.id, "pushed-commit");
   if (facts.feedback === "ci") board.recordCiFailure(card.id, "sha", "test failed");
   if (facts.feedback === "push" || facts.feedback === "commit") board.recordPushFailure(card.id, "sha", "hook refused", facts.feedback);

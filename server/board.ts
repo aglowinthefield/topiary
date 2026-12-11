@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Operation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -123,7 +123,7 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; linkGeneration: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
@@ -494,12 +494,16 @@ export class Board {
     this.lifecycle.apply(cardId, { type: "override", url: value || null, number: pr?.number ?? null });
     return this.getCard(cardId)!;
   }
-  /** `threads` is the count of unresolved review threads when they alone block the merge (`prUnresolvedThreads`). */
-  recordPullRequest(cardId: string, pr: { number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number }): void {
-    // GitHub has confirmed this merge. Neither a stale OPEN poll nor a push in flight can replace it before settlement.
-    this.db.prepare(`UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=?, prError=?, prCiPending=?, prUnresolvedThreads=? WHERE id=?
-      AND (prState IS NOT 'MERGED' OR (?='MERGED' AND prNumber=?) OR EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber))`)
-      .run(pr.number, pr.url, pr.state, pr.checks ?? null, pr.error ? redact(pr.error) : null, pr.ciPending ? 1 : 0, pr.state === "OPEN" ? pr.threads ?? 0 : 0, cardId, pr.state, pr.number);
+  /**
+   * Records what GitHub said about the card's PR (L63); a closed PR fails a Review card (L64). `read` is what GitHub
+   * sync read about the card before it awaited GitHub, and the observation is dropped when the link, the latest run or
+   * the push changed since, or while an approve, push or publish holds the card (P5). Without `read` it observes now.
+   * `threads` is the count of unresolved review threads when they alone block the merge (`prUnresolvedThreads`).
+   */
+  recordPullRequest(cardId: string, pr: PrObservation, read = this.lifecycle.linkRead(cardId)): void {
+    if (!read) return;
+    try { this.lifecycle.apply(cardId, { type: "observe-pr", read, pr }); }
+    catch (error) { if (!(error instanceof LifecycleRefusal)) throw error; }
   }
   /**
    * Topiary pushed `runId`'s work to the card's PR. `sha` is the commit it pushed, or null when the PR head is not a
@@ -731,15 +735,6 @@ export class Board {
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE external_integrations.cardId=cards.id)
       ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string; runId: string }[];
     return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate, runId: row.runId }));
-  }
-  /** A PR closed without merging needs the operator: the card fails with the reason. */
-  closePullRequestUnmerged(cardId: string, text: string): Card {
-    // A local Approve of the card is under way (a board switched from pull requests); the next sync looks again.
-    if (this.held(cardId)) return this.getCard(cardId)!;
-    const reason = redact(text);
-    const result = this.db.prepare("UPDATE cards SET status='failed', prState='CLOSED', prError=?, updatedAt=? WHERE id=? AND status='review'").run(reason, now(), cardId);
-    if (result.changes) this.explain(cardId, `Pull request closed without merging: ${reason}`);
-    return this.getCard(cardId)!;
   }
   setAgentModels(id: string, agentModels: unknown): RepoBoard {
     if (!this.getBoard(id)) throw new Error("Board not found");
@@ -1204,7 +1199,8 @@ export class Board {
     };
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
-      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, ...fields } = row;
+      // The link generation is the lifecycle's (P5); the API has no use for it.
+      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, linkGeneration: _generation, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
       const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };

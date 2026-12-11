@@ -76,7 +76,6 @@ test("running a card again after its pull request closed waits for Approve, whoe
     assert.deepEqual(item.opened, [card.id], "the first PR opens automatically");
     for (const [id, number] of [[card.id, 7], [external.id, 9]] as const) {
       item.board.recordPullRequest(id, { number, url: `https://github.com/example/repo/pull/${number}`, state: "CLOSED" });
-      item.board.closePullRequestUnmerged(id, `Pull request #${number} was closed without merging.`);
     }
     t.mock.timers.tick(1000);
     for (const id of [card.id, external.id]) {

@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { approvalInProgress, Board, RunLimitError, type AutoReviewJob, type Card } from "./board.js";
-import type { HookRefusal, Operation, PushSource } from "./lifecycle.js";
+import { LifecycleRefusal, type HookRefusal, type Operation, type PushSource } from "./lifecycle.js";
 import { loopGuards } from "./repo-limits.js";
 import { mergesLocally } from "../shared/card-state.js";
 import { boardGithubRepo, changedPaths, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, type PullRequest, postPullRequestComment, updatePullRequestStatus } from "./github.js";
@@ -1039,7 +1039,7 @@ export class Integration {
       // An open PR keeps its title and body; only a new one must pass the repository's title check.
       const existing = await github.findByBranch(slug, branch);
       const hasOpenPr = existing?.state === "OPEN";
-      const merged = this.unsettledMerge(card.id, existing);
+      const merged = this.unsettledMerge(op, existing);
       if (merged) throw new Error(`Pull request #${merged} has merged, so Topiary pushed nothing and opened no other; GitHub sync settles the card`);
       // Only Approve replaces a pull request that closed, which sync may not have recorded yet (a run was going).
       if (pushedBy === "auto-pull-request" && existing && !hasOpenPr) throw new Error(`Pull request #${existing.number} is ${existing.state.toLowerCase()}, so Topiary did not open another on its own`);
@@ -1095,7 +1095,7 @@ export class Integration {
       step(hasOpenPr ? "Updating the pull request" : "Opening the pull request");
       const why = { "operator": "changes the operator reviewed and approved in Topiary", "ci-fix": "a fix for the failing CI, pushed automatically without human review", "agent-review": "changes Topiary's agent reviewer approved, pushed automatically without human review", "auto-pull-request": "changes pushed automatically when the run reached Review, without human review" }[pushedBy];
       const pushed = updated ? { sha: candidate, why } : null;
-      const pr = await this.ensurePullRequest(card, run.output, slug, github, pushed, hasOpenPr ? null : { title, body: draft ? draft.body : card.body }, handoff, pushedBy === "auto-pull-request");
+      const pr = await this.ensurePullRequest(op, card, run.output, slug, github, pushed, hasOpenPr ? null : { title, body: draft ? draft.body : card.body }, handoff, pushedBy === "auto-pull-request");
       // A failed findings comment is kept and retried by the GitHub sync rather than lost.
       if (handoff && !pr.handoffPosted) this.board.setHandoffPending(run.id, true);
       // Unapproved attempts go up as drafts. A person's Approve makes the PR ready and settles any hand-off, unless origin
@@ -1222,7 +1222,7 @@ export class Integration {
    * The open PR from `topiary/<id>`, or a new one with `content` (default: the card title and body) plus the footer and
    * run summary. `pushed` is what Topiary just pushed, added to an open PR's status comment; null when nothing was pushed.
    */
-  private async ensurePullRequest(card: Card, output: string, slug: string, github: GitHub, pushed: { sha: string; why: string } | null, content: { title: string; body: string } | null, handoff?: string, draft = false): Promise<{ number: number; url: string; isDraft: boolean; handoffPosted: boolean; opened: boolean }> {
+  private async ensurePullRequest(op: Operation, card: Card, output: string, slug: string, github: GitHub, pushed: { sha: string; why: string } | null, content: { title: string; body: string } | null, handoff?: string, draft = false): Promise<{ number: number; url: string; isDraft: boolean; handoffPosted: boolean; opened: boolean }> {
     const branch = `topiary/${card.id}`;
     const existing = await github.findByBranch(slug, branch);
     let url = existing?.state === "OPEN" ? existing.url : "";
@@ -1237,7 +1237,7 @@ export class Integration {
     if (!url) {
       // Put the findings in the body so the first reviewer sees them even if comments fail.
       // Null content means the caller found the PR open and checked no title, so a PR that closed since gets none.
-      const merged = this.unsettledMerge(card.id, existing);
+      const merged = this.unsettledMerge(op, existing);
       if (merged) throw new Error(`Pull request #${merged} merged while Topiary was pushing, so no other was opened; GitHub sync settles the card`);
       if (!content) throw new Error(`The pull request for ${branch} closed while Topiary was pushing, so no new one was opened with an unchecked title. ${pushed ? `${branch} is pushed. ` : ""}Try again to open a new pull request`);
       const pending = this.board.knownGapsPending(card.id), body = pullRequestBody(content.body, current, { output });
@@ -1256,13 +1256,14 @@ export class Integration {
   /**
    * The number of `pr`, found by the card's branch, when it merged without a settlement of that exact PR, else null. Before every push and PR
    * creation: a squash merge leaves the branch outside origin/main, so only the PR says the work landed, and a new PR
-   * would duplicate it. A Review or Failed card is linked to the merge so GitHub sync settles it Done. Only a card
-   * reopened after sync settled this very PR may open another from the branch.
+   * would duplicate it. The operation ends there, and its outcome links a Review or Failed card to the merge so GitHub
+   * sync settles it Done. Only a card reopened after sync settled this very PR may open another from the branch.
    */
-  private unsettledMerge(cardId: string, pr: PullRequest | undefined): number | null {
-    if (pr?.state !== "MERGED" || this.board.settledPullRequest(cardId) === pr.number) return null;
-    const status = this.board.getCard(cardId)?.status;
-    if (status === "review" || status === "failed") this.board.recordPullRequest(cardId, { number: pr.number, url: pr.url, state: "MERGED" });
+  private unsettledMerge(op: Operation, pr: PullRequest | undefined): number | null {
+    if (pr?.state !== "MERGED" || this.board.settledPullRequest(op.cardId) === pr.number) return null;
+    // A run that changed meanwhile refuses the outcome; the merged PR still stops this push, and sync links it.
+    try { this.board.lifecycle.end(op, { merged: { number: pr.number, url: pr.url } }); }
+    catch (error) { if (!(error instanceof LifecycleRefusal)) throw error; }
     return pr.number;
   }
 
@@ -1364,7 +1365,7 @@ export class Integration {
         authorize(toPush);
       }
       step("Opening the pull request");
-      const pr = await this.ensurePullRequest(card, this.board.listRuns(card.id)[0]?.output ?? "", slug, github, state === "on-origin" ? null : { sha: toPush, why: merged ? `work the operator approved in Topiary and merged into local main earlier, merged with ${merged} commit${merged === 1 ? "" : "s"} already on the branch, now published as a pull request` : "work the operator approved in Topiary and merged into local main earlier, now published as a pull request" }, content);
+      const pr = await this.ensurePullRequest(op, card, this.board.listRuns(card.id)[0]?.output ?? "", slug, github, state === "on-origin" ? null : { sha: toPush, why: merged ? `work the operator approved in Topiary and merged into local main earlier, merged with ${merged} commit${merged === 1 ? "" : "s"} already on the branch, now published as a pull request` : "work the operator approved in Topiary and merged into local main earlier, now published as a pull request" }, content);
       // Back in Review, the card needs the worktree a finished card may have lost.
       await ensurePublishedWorktree(repo, this.dataDir, card.id);
       // The approval's attempt, which may be older than the card's latest.
