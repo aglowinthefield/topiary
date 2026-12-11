@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.11 - 2026-12-11
+
+- GitHub sync no longer writes a pull request result over a card whose link, run or push changed while it waited for GitHub, so an older head's checks or a relinked PR's state can't replace newer ones.
+
 ## 0.2.10 - 2026-12-11
 
 - Recover interrupted pull request pushes and publication of local merges without repeating a push or opening a duplicate pull request.

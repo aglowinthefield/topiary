@@ -1,1 +1,0 @@
-- GitHub sync no longer writes a pull request result over a card whose link, run or push changed while it waited for GitHub, so an older head's checks or a relinked PR's state can't replace newer ones.
