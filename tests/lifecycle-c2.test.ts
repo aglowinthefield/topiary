@@ -4,8 +4,8 @@
 // waits on GitHub keeps the comments and starts nothing, even during a drain", and "comments and requested changes on a
 // stale snapshot are refused and change nothing, whether the work or its base moved (delivery/I2)". Existing suites own
 // L20 capacity, L21 hand-off reuse and manual retries, L22 send-backs, L24 approval as advice, L25-L26 restart recovery,
-// L27 ordinary and pre-existing busy updates, L29 stale drafts and GitHub no-start, and L30 no-diff acceptance (including
-// `wasIntegrated`) and changed-file refusal; see auto-review, dependent-update, board, integration and api tests.
+// L27 ordinary and pre-existing busy updates, L29 stale drafts and GitHub no-start, and L30 acceptance with or without
+// changed files; see auto-review, dependent-update, board, integration and api tests.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -145,7 +145,10 @@ test("L20: a queued agent review begins only for a current candidate, and a revi
 test("L20, L25: visible stage is derived separately when a pushed PR's review begins and restart recovery requeues its job", () => {
   const f = fixture({ pullRequests: true });
   try {
-    const { card, run } = f.reviewedCard();
+    const { card, worktree } = f.reviewedCard();
+    const first = f.board.listRuns(card.id)[0];
+    const draft = f.board.addReviewComment(card.id, first.id, "fp", "", 0, "context", "", "on the earlier attempt");
+    const run = f.attempt(card.id, worktree);
     f.board.recordPullRequest(card.id, { number: 7, url: "https://github.com/example/repo/pull/7", state: "OPEN" });
     f.board.recordPullRequestPush(card.id, run.id, null);
     assert.deepEqual(f.stage(card.id), { status: "review", wait: "github", action: null });
@@ -153,7 +156,12 @@ test("L20, L25: visible stage is derived separately when a pushed PR's review be
     f.board.beginAutoReview(card.id, run.id);
     assert.equal(f.board.getAutoReviewJob(run.id)?.state, "running");
     assert.equal(f.stage(card.id).wait, "github", "the running job does not rename the pushed PR's stage");
+    assert.throws(() => f.board.deleteReviewComment(card.id, draft.id), /Agent review is in progress/);
+    assert.throws(() => f.board.requestChanges(card.id, run.id, "fp"), /Agent review is in progress/);
+    assert.deepEqual(f.board.listReviewComments(card.id), [draft]);
     f.board.recoverAutoReviews();
+    f.board.deleteReviewComment(card.id, draft.id);
+    assert.deepEqual(f.board.listReviewComments(card.id), []);
     assert.deepEqual({ state: f.board.getAutoReviewJob(run.id)?.state, requeued: f.board.getAutoReviewJob(run.id)?.requeued }, { state: "needs_human", requeued: 1 });
     assert.equal(f.stage(card.id).wait, null, "recovery requeues the job without showing review.agent_review_queued");
   } finally { f.close(); }
@@ -331,11 +339,10 @@ test("L28: a draft comment hands a queued review to the person and deleting it g
     for (let index = 0; index < 30; index++) f.board.addReviewComment(card.id, run.id, "fp", "", 0, "context", "", `note ${index}`);
     assert.equal(f.board.listReviewComments(card.id).length, 30);
 
-    // P2 (m3) flips this: a comment is stored while the agent review runs.
     const reviewing = f.reviewedCard();
     f.board.beginAutoReview(reviewing.card.id, reviewing.run.id);
-    f.board.addReviewComment(reviewing.card.id, reviewing.run.id, "fp", "", 0, "context", "", "during the review");
-    assert.deepEqual(f.board.listReviewComments(reviewing.card.id).map(item => `${item.state}:${item.body}`), ["draft:during the review"]);
+    assert.throws(() => f.board.addReviewComment(reviewing.card.id, reviewing.run.id, "fp", "", 0, "context", "", "during the review"), /Agent review is in progress/);
+    assert.deepEqual(f.board.listReviewComments(reviewing.card.id), []);
     assert.equal(f.board.getAutoReviewJob(reviewing.run.id)?.state, "running");
   } finally { f.close(); }
 });
@@ -395,17 +402,10 @@ test("L29: requesting changes records the drafts on the current diff as requeste
     f.board.recordApproval(card.id, latest.id, "candidate");
     assert.throws(() => f.board.requestChanges(card.id, latest.id, "fp"), /Only the latest unapproved review can request changes/);
 
-    // P2 (m3) flips this: changes are requested while the agent review runs.
-    const reviewing = f.reviewedCard();
-    f.board.beginAutoReview(reviewing.card.id, reviewing.run.id);
-    f.board.addReviewComment(reviewing.card.id, reviewing.run.id, "fp", "", 0, "context", "", "during the review");
-    f.board.requestChanges(reviewing.card.id, reviewing.run.id, "fp");
-    assert.deepEqual(f.board.listReviewComments(reviewing.card.id).map(item => `${item.state}:${item.body}`), ["requested:during the review"]);
-    assert.equal(f.board.getAutoReviewJob(reviewing.run.id)?.state, "running");
   } finally { f.close(); }
 });
 
-test("L30: Integration refuses to accept findings during an agent review, and Board does not check (P2, m3); a queued review does not stop it", () => {
+test("L30: accepting findings refuses during a running agent review, but a queued review does not stop it", () => {
   const f = fixture();
   try {
     // Neither method reads the review sub-stage: a card whose agent review is only queued is closed too.
@@ -417,7 +417,7 @@ test("L30: Integration refuses to accept findings during an agent review, and Bo
     const { card, run } = f.reviewedCard({ change: false });
     f.board.beginAutoReview(card.id, run.id);
     assert.throws(() => f.integration.acceptFindings(f.board.getCard(card.id)!, f.integration.reviewFingerprint(f.board.getCard(card.id)!)), /Agent review is in progress/);
-    f.board.acceptFindings(card.id, run.id, 0);
-    assert.equal(f.board.getCard(card.id)?.status, "done");
+    assert.throws(() => f.board.acceptFindings(card.id, run.id, 0), /Agent review is in progress/);
+    assert.equal(f.board.getCard(card.id)?.status, "review");
   } finally { f.close(); }
 });

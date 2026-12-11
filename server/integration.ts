@@ -1534,11 +1534,11 @@ export class Integration {
    * close, comment or agent review can change the card while Approve awaits Git. Refused while Topiary pushes or checks
    * the card's pull request, which a board switched from pull requests may still be doing.
    */
-  private async holding<T>(cardId: string, work: () => Promise<T>): Promise<T> {
+  private async holding<T>(cardId: string, work: (release: () => void) => Promise<T>): Promise<T> {
     if (this.hookChecks.has(cardId) || this.pullRequestWork.has(cardId)) throw new Error("Topiary is still pushing or checking this card's pull request; wait for it to finish");
-    this.board.hold(cardId);
-    try { return await work(); }
-    finally { this.board.release(cardId); }
+    const release = this.board.hold(cardId);
+    try { return await work(release); }
+    finally { release(); }
   }
   /**
    * Git's hooks, filters and the push run off the event loop. Approves on one repository take turns (see `inTurn`), and
@@ -1549,17 +1549,14 @@ export class Integration {
       // Read again: the card can change while Approve waits for its turn.
       const fresh = this.board.getCard(card.id);
       if (!fresh) throw new Error("Card not found");
-      return this.holding(card.id, () => this.mergeLocally(fresh, reviewedFingerprint, unattended));
+      return this.holding(card.id, release => this.mergeLocally(fresh, reviewedFingerprint, release, unattended));
     });
   }
   /** Approve's checks, commit, merge and push, with the card held; see `approve`. */
-  private async mergeLocally(card: Card, reviewedFingerprint: string, unattended?: Unattended): Promise<Card> {
+  private async mergeLocally(card: Card, reviewedFingerprint: string, release: () => void, unattended?: Unattended): Promise<Card> {
     this.requireLocal(card.repo);
     const { repo, worktree, run } = await this.locationAsync(card);
-    const job = this.board.getAutoReviewJob(run.id);
-    if (job?.state === "running") throw new Error("Agent review is in progress; wait for its result");
-    if (this.board.hasRequestedChanges(card.id, run.id)) throw new Error("Changes requested; review a new attempt before approving");
-    if (this.board.hasDraftReviewComments(card.id, run.id)) throw new Error("Submit or remove draft review comments before approving");
+    this.board.checkLocalApproval(card.id, run.id);
     if (rootBranch(repo) !== "main") throw new Error("Check out main at the repository root before approving");
     const allowed = () => {
       this.requireLocal(repo);
@@ -1621,7 +1618,7 @@ export class Integration {
       if (!outcome.files.length) throw outcome.error;
       const details = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
       // Approve is over for this card, and the repair run `recordConflict` starts must be able to claim it.
-      this.board.release(card.id);
+      release();
       this.recordConflict(card, { candidate, key: inspected.tree, files: outcome.files, details });
       throw new IntegrationConflictError(card.id, outcome.files, details);
     }
@@ -1659,12 +1656,12 @@ export class Integration {
       if (!card || card.reviewAction !== "agent_approved") throw new Error(notApproved);
       const { run } = this.reviewedRun(card, false), job = this.board.getAutoReviewJob(run.id);
       if (job?.state !== "approved") throw new Error(notApproved);
-      return this.holding(cardId, async () => {
+      return this.holding(cardId, async release => {
         const now = await this.workState(card);
         if (job.work ? job.work !== now.work : !this.reviewedOnEarlierMain(card.repo, job.fingerprint, now.work))
           throw new Error(job.work ? "The work or its diff base changed since the agent reviewed it; review the diff and approve it yourself"
             : "The agent review is from an older version of Topiary and its work cannot be matched any more. Run the agent review again, or review the diff and approve it yourself");
-        return this.mergeLocally(card, now.fingerprint);
+        return this.mergeLocally(card, now.fingerprint, release);
       });
     });
   }
