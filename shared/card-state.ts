@@ -274,6 +274,13 @@ const waitingCard = (card: Card) => ({
   prChecks: card.prChecks,
 });
 
+const laneCard = ({ id, title, repo, blocked }: Card) => ({
+  id,
+  title,
+  repo,
+  blocked,
+});
+
 /**
  * Every board at once, for `topiary running` and `GET /api/running/view`. `work` is `/api/running`, the server's
  * scheduler state: the runs, agent reviews, PR drafts and automatic PR openings going now, shown longest first, and
@@ -282,7 +289,8 @@ const waitingCard = (card: Card) => ({
  * (`continues`: all of `work` but a PR draft written at Review for the Approve dialog) and cards whose start is queued;
  * and how many will start without you: those queued items, Ready cards pickup will choose (on boards with pickup on and
  * no integration error, not waiting on a dependency), queued starts and agent reviews in line. A card counts once per
- * kind, so a draft still running from an earlier attempt does not hide its queued run or review.
+ * kind, so a draft still running from an earlier attempt does not hide its queued run or review. Ready and Triage
+ * cards keep the input's board order for sidebars that show those lanes.
  */
 export function runningView(
   work: RunningItem[],
@@ -342,6 +350,8 @@ export function runningView(
       .filter((item) => !item.queued)
       .sort((a, b) => (a.startedAt ?? "").localeCompare(b.startedAt ?? "")),
     waiting,
+    ready: cards.filter((card) => card.status === "ready").map(laneCard),
+    triage: cards.filter((card) => card.status === "triage").map(laneCard),
     queued: {
       total: runs + reviews + drafts + prs,
       runs,

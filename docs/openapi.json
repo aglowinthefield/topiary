@@ -1877,6 +1877,60 @@
                         "additionalProperties": false
                       }
                     },
+                    "ready": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "blocked": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "repo",
+                          "blocked"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "triage": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "repo": {
+                            "type": "string"
+                          },
+                          "blocked": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "title",
+                          "repo",
+                          "blocked"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "queued": {
                       "type": "object",
                       "properties": {
@@ -1909,6 +1963,8 @@
                   "required": [
                     "active",
                     "waiting",
+                    "ready",
+                    "triage",
                     "queued"
                   ],
                   "additionalProperties": false

@@ -614,6 +614,13 @@ export const runningItem = z.strictObject({
   continues: z.boolean(),
 });
 export type RunningItem = z.infer<typeof runningItem>;
+const laneCard = card.pick({
+  id: true,
+  title: true,
+  repo: true,
+  blocked: true,
+});
+
 /** Every board's running view (`runningView` in shared/card-state.ts), for `topiary running` and the Herdr sidebar. */
 export const runningView = z.strictObject({
   active: z.array(runningItem),
@@ -633,6 +640,9 @@ export const runningView = z.strictObject({
       prChecks: true,
     }),
   ),
+  /** Ready and Triage cards in board order, trimmed to what a sidebar shows. */
+  ready: z.array(laneCard),
+  triage: z.array(laneCard),
   /** How many will start without you, by kind. */
   queued: z.strictObject({
     total: z.number(),

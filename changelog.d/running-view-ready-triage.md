@@ -1,0 +1,1 @@
+- The running view includes Ready and Triage cards so the Herdr sidebar can show both lanes without another poll.

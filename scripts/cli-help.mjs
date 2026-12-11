@@ -104,7 +104,7 @@ export const COMMANDS = [
     name: "running", group: "Runs", summary: "what agents are doing on every board, and what waits for you",
     full: "[--watch] [--json]",
     details: "Lists the runs, agent reviews, PR drafts and automatic PR openings going now (card, repository, kind, time so far, current tool), then the cards waiting for you, then how many will start without you. Sized for a terminal pane about 40 columns wide; --watch keeps it open, as the Herdr plugin does (docs/reference.md). In a short pane the counts stay at the top and j/k scroll the list.\nPiped, each item is one tab-separated line led by running, waiting or queued.",
-    options: [["--watch", "redraw every 2 seconds until q (terminal only)"], ["--json", "print { active, waiting, queued }"]],
+    options: [["--watch", "redraw every 2 seconds until q (terminal only)"], ["--json", "print { active, waiting, ready, triage, queued }"]],
   },
   {
     name: "runs", group: "Runs", args: "CARD_ID", summary: "a card's attempts, tokens and cost",
