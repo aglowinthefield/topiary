@@ -1,1 +1,0 @@
-- Draft comments, requests for changes, and Accept findings now wait for the running agent review to finish, even when the card shows a GitHub wait.

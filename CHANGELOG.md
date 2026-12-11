@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.8 - 2026-12-11
+
+- Draft comments, requests for changes, and Accept findings now wait for the running agent review to finish, even when the card shows a GitHub wait.
+
 ## 0.2.7 - 2026-12-11
 
 - The running view includes Ready and Triage cards so the Herdr sidebar can show both lanes without another poll.
