@@ -1,0 +1,1 @@
+- A CI fix, conflict repair or `/topiary` request that waited for a free run now starts only if the pull request, the card's latest attempt and its worktree are as they were when it was sent back. Otherwise Topiary drops it with a note on the card, and the next sync decides again.

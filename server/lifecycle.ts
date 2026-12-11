@@ -1,7 +1,7 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
 // stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
 // card creation, a person's moves, run starts and ends, review comments and local approvals (m1 to m3), PR pushes and
-// observations (m4, m5a), and merge settlement and cleanup (m5b).
+// observations (m4, m5a), merge settlement and cleanup (m5b), and automatic PR feedback with its cursors (m6).
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
@@ -64,6 +64,8 @@ export type Facts = {
   externalIntegration: boolean;
   mergeFailure: boolean;
   feedback: CiFeedbackSource | null;
+  /** The stored feedback row itself, which a rework claim must still find (P11). */
+  feedbackRef?: FeedbackRef;
   /** Review comments on the latest run. */
   requestedChanges: boolean;
   draftComments: boolean;
@@ -88,7 +90,7 @@ type FactsRow = {
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null; remoteUrl: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
-  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedback: CiFeedbackSource | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
+  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedbackRef: string | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
 };
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
@@ -106,7 +108,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
       a.merged AS approval, a.runId AS approvalRunId, a.candidate AS approvalCandidate,
       EXISTS (SELECT 1 FROM external_integrations WHERE cardId=c.id) AS externalIntegration,
       EXISTS (SELECT 1 FROM merge_failures WHERE cardId=c.id) AS mergeFailure,
-      (SELECT source FROM ci_feedback WHERE cardId=c.id) AS feedback,
+      (SELECT json_object('source', source, 'headSha', headSha, 'runId', runId, 'prNumber', prNumber) FROM ci_feedback WHERE cardId=c.id) AS feedbackRef,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='requested') AS requestedChanges,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='draft') AS draftComments,
       EXISTS (SELECT 1 FROM conflict_hotspot_card_files WHERE cardId=c.id) AS hotspotCard,
@@ -118,6 +120,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     LEFT JOIN approvals a ON a.cardId=c.id
     WHERE c.id=?`).get(cardId) as FactsRow | undefined;
   if (!row) return undefined;
+  const feedbackRef = row.feedbackRef === null ? undefined : JSON.parse(row.feedbackRef) as FeedbackRef;
   return {
     now, status: row.status, autoRetryAt: row.autoRetryAt, autoRetries: row.autoRetries,
     pr: {
@@ -130,7 +133,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     job: row.jobState === null ? undefined : { state: row.jobState, changes: row.changes!, handoff: row.handoff!, requeued: row.requeued!, retry: row.retry!, verdict: row.verdict!, noVerdict: row.noVerdict! },
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
     pendingApproval: row.approval === 0 ? { runId: row.approvalRunId!, candidate: row.approvalCandidate! } : undefined,
-    externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: row.feedback,
+    externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: feedbackRef?.source ?? null, feedbackRef,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
     hold: null, merging: false,
@@ -236,6 +239,7 @@ const actions = new Set([
   "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
   "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr", "merge-unproven", "external-merge",
+  "pr-feedback", "feedback-cursor", "drop-feedback",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -250,8 +254,11 @@ type Move = { reason?: string };
  * queued it (a restart retry, or a send-back, requested changes or hook fix the run limit refused).
  */
 type StartKind = "person" | "requested-changes" | "person-recovery" | "pickup" | "hook-fix" | "send-back" | "rework" | "conflict-repair" | "recovery" | "narration-retry" | "queued";
-/** A start: its kind, and `why`, which finishes its history line "Attempt N started …". `freshSession` and `recoveryOf` give the run its own Pi session instead of resuming the card's. */
-export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null };
+/**
+ * A start: its kind, and `why`, which finishes its history line "Attempt N started …". `freshSession` and `recoveryOf`
+ * give the run its own Pi session instead of resuming the card's. `feedback` is the stored feedback a rework is for (P11).
+ */
+export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null; feedback?: FeedbackRef };
 const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-changes" || kind === "person-recovery";
 /**
  * What the caller found about capacity in the claim's transaction: the board's and the machine's run limits, each as
@@ -282,6 +289,24 @@ export type LinkRead = { generation: number; overrideUrl: string | null; number:
 /** What GitHub said about the PR: its URL names the repository. `error` is already redacted or is redacted on write. */
 export type PrObservation = PrLink & { state: "OPEN" | "CLOSED" | "MERGED"; headRefOid?: string; checks?: string | null; error?: string | null; ciPending?: boolean; threads?: number };
 export type HookRefusal = { source: "push" | "commit"; sha: string; output: string; pushedBy?: PushSource };
+/**
+ * A stored `ci_feedback` row as P11 names it: its source and head, the card's latest run when it was stored, and the
+ * PR it was judged on. A rework claim takes the row only while the card still stores exactly this one. The PR number,
+ * not P5's link generation: a sync records its observation after its send-back, so linking the same PR in that pass
+ * would otherwise make the row stale at once.
+ */
+export type FeedbackRef = { source: CiFeedbackSource; headSha: string; runId: string | null; prNumber: number | null };
+/**
+ * What GitHub sync sends back for the card's next run: failing CI (L58), a conflict with main (L59), or `/topiary`
+ * requests (L60), whose `seen` moves the comment cursor past them. `key` is the conflict's `conflictRepairKey`.
+ */
+type SendBack = { source: "ci"; head: string; failures: string }
+  | { source: "conflict"; head: string; key: string; files: string[]; details: string }
+  | { source: "comment"; head: string; requests: string; seen: string };
+/** What a GitHub sync read about the card before it awaited GitHub, and the PR it judged (P5). */
+export type Observed = { read: LinkRead; pr: PrLink & { headRefOid?: string } };
+/** The cursors that keep automatic feedback from repeating: the CI head and conflict key handled (L62), and the comments read (L60). */
+type FeedbackCursor = "ciReworkSha" | "conflictRepairKey" | "prCommentsSeen";
 type HookResult = HookRefusal & { claim?: EventOf<"claim"> };
 /** `merged`: the push found the card's branch PR merged and unsettled, so it pushed nothing and links the card to it. */
 type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult } | { merged: PrLink };
@@ -332,6 +357,19 @@ type Payloads = {
   "merge-unproven": { read: LinkRead; pr: PrLink; mergeCommit: string; why: string };
   /** L43: a local board's card whose latest run `runId` reached main outside Topiary, at `mergeCommit`. */
   "external-merge": { runId: string; candidate: string; mergeCommit: string };
+  /**
+   * L58 to L60: feedback for the card's next run. A sync passes what it `observed` (P5); Integration's local conflict
+   * repair, which holds the card itself, does not.
+   */
+  "pr-feedback": { observed?: Observed; feedback: SendBack };
+  /** L60's first look and L62: a cursor moves without sending anything back. */
+  "feedback-cursor": { observed?: Observed; cursor: FeedbackCursor; value: string };
+  /** L61 and P11: drops exactly the stored row `ref`, gives back the round it reserved, and notes why when `note` says. */
+  /**
+   * L61 and P11: drops exactly the row `ref` names, giving back its round. A sync passes what it `observed`, so a drop
+   * decided from a read the card has since moved past, or while approve, push or publish holds it, writes nothing (P5).
+   */
+  "drop-feedback": { observed?: Observed; ref: FeedbackRef; note?: string };
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -444,6 +482,7 @@ function claimRefusal(facts: Facts, event: EventOf<"claim">): string | Lifecycle
   // hook or conflict rework is refused here, before it could queue. Starts queued earlier were dropped with the flag,
   // so a queued start replays a person's.
   if (facts.pr.mergeUnproven && !byPerson(event.kind) && event.kind !== "queued") return `Pull request #${facts.pr.number} merged without work Topiary could tie to a run, so only a person may run this card again`;
+  if (event.feedback && !currentFeedback(facts, event.feedback)) return "The feedback this run was for changed before it could start; GitHub sync decides again on its next pass";
   if (facts.job?.state === "running") return "Agent review is in progress; wait for its result before running Pi again";
   if (event.limits.board) return new RunLimitError(event.limits.board);
   if (!byPerson(event.kind) && event.limits.machine) return new RunLimitError(event.limits.machine);
@@ -452,7 +491,7 @@ function claimRefusal(facts: Facts, event: EventOf<"claim">): string | Lifecycle
   return null;
 }
 /** L10: inserts the next attempt and moves the card to Running. */
-function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<"claim">, board: Writers): undefined {
+function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf<"claim">): undefined {
   const attempt = (facts.run?.attempt ?? 0) + 1, runId = event.runId;
   // Later runs resume the session the card's latest run used, which is a fresh one after a recovery or a narration-free retry.
   const latest = db.prepare("SELECT sessionId FROM runs WHERE id=?").get(facts.run?.id ?? "") as { sessionId: string } | undefined;
@@ -461,10 +500,12 @@ function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf
     .run(runId, cardId, attempt, sessionId, facts.now, event.kind === "pickup" ? "auto" : "manual", event.recoveryOf ?? null);
   if (facts.feedback === "conflict") {
     if (facts.mergeFailure) {
-      board.startCiFix(cardId, runId, "conflict");
+      handOffFeedback(db, cardId, runId, "conflict");
       db.prepare("UPDATE cards SET conflictRepairRunId=? WHERE id=?").run(runId, cardId);
-    } else board.clearCiFeedback(cardId); // Old dismissal left feedback without diagnostics.
+    } else clearFeedback(db, cardId); // Old dismissal left feedback without diagnostics.
   }
+  // P11: a rework takes the very row it was started for here, so no later start takes it again.
+  else if (event.feedback) handOffFeedback(db, cardId, runId, event.feedback.source);
   if (event.kind === "hook-fix") db.prepare("INSERT INTO hook_fix_runs(runId) VALUES (?)").run(runId);
   // Any start, manual or automatic, uses up a waiting retry; the retry count stays until a run succeeds.
   db.prepare("UPDATE cards SET status='running', autoRetryAt=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
@@ -560,7 +601,7 @@ function writeSettlement(db: DatabaseSync, cardId: string, facts: Facts, merge: 
     ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
     .run(cardId, runId, merge.head, merge.mergeCommit, facts.now, merge.pr.number);
   db.prepare("UPDATE cards SET status='done', prError=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
-  board.clearMergeFailure(cardId);
+  clearMergeFailure(db, cardId, board);
   if (runId === facts.run!.id) return;
   const pushed = (db.prepare("SELECT attempt FROM runs WHERE id=?").get(runId) as { attempt: number } | undefined)?.attempt;
   board.noteCard(cardId, `Pull request #${merge.pr.number} merged without attempt ${facts.run!.attempt}, which is newer than the attempt Topiary pushed${pushed ? ` (attempt ${pushed})` : ""}. ` +
@@ -585,7 +626,7 @@ function externalMergeRefusal(facts: Facts, { runId }: EventOf<"external-merge">
 function writeExternalMerge(db: DatabaseSync, cardId: string, facts: Facts, { runId, candidate, mergeCommit }: EventOf<"external-merge">, board: Writers): undefined {
   db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)").run(cardId, runId, candidate, mergeCommit, facts.now);
   moveTo("done")(db, cardId, facts);
-  board.clearMergeFailure(cardId);
+  clearMergeFailure(db, cardId, board);
 }
 
 function mergedApproval(db: DatabaseSync, cardId: string): { candidate: string; runId: string } | undefined {
@@ -615,7 +656,7 @@ function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidat
     prPushedSha=CASE WHEN prPushedRunId=? AND prPushedSha=? THEN prPushedSha END, prPushedRunId=?, prPushedHead=?, updatedAt=? WHERE id=?`)
     .run(pr.number, pr.url, pr.state ?? "OPEN", approval.runId, head, approval.runId, head, facts.now, cardId);
   db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
-  board.clearMergeFailure(cardId);
+  clearMergeFailure(db, cardId, board);
 }
 
 function recoverPush(db: DatabaseSync, cardId: string, facts: Facts, { intentId, observation }: EventOf<"recover-push">, board: Writers): undefined {
@@ -649,9 +690,87 @@ export function hookSendBacksCapped(db: DatabaseSync, cardId: string): boolean {
 }
 
 function storeHookFeedback(db: DatabaseSync, cardId: string, facts: Facts, hook: Pick<HookRefusal, "source" | "sha" | "output">): undefined {
-  db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt, source=excluded.source")
-    .run(cardId, hook.sha, redact(hook.output).slice(-20_000), facts.now, hook.source);
+  storeFeedback(db, cardId, hook.source, hook.sha, redact(hook.output).slice(-20_000), facts.now);
 }
+
+// "Automatic PR feedback" (m6): what a card's next run is handed, and the cursors that keep each item from repeating.
+
+/**
+ * Keeps `text`, already redacted, for the card's next run, with the latest run and the PR it was judged on (`pr`, else
+ * the card's link) (P11). `keep` leaves newer feedback in place, for feedback a run hands back unused.
+ */
+function storeFeedback(db: DatabaseSync, cardId: string, source: CiFeedbackSource, head: string, text: string, at: string, keep = false, pr?: number): void {
+  db.prepare(`INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source, runId, prNumber)
+    VALUES (?, ?, ?, ?, ?, (SELECT id FROM runs WHERE cardId=? ORDER BY attempt DESC LIMIT 1), COALESCE(?, (SELECT prNumber FROM cards WHERE id=?)))
+    ON CONFLICT(cardId) DO ${keep ? "NOTHING" : `UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt,
+      source=excluded.source, runId=excluded.runId, prNumber=excluded.prNumber`}`)
+    .run(cardId, head, text, at, source, cardId, pr ?? null, cardId);
+}
+function clearFeedback(db: DatabaseSync, cardId: string): void { db.prepare("DELETE FROM ci_feedback WHERE cardId=?").run(cardId); }
+/** Hands a run the waiting feedback. CI fixes and conflict repairs are pushed without another Approve. */
+function handOffFeedback(db: DatabaseSync, cardId: string, runId: string, source: CiFeedbackSource): void {
+  if (source === "ci" || source === "conflict") db.prepare("UPDATE runs SET ciFix=? WHERE id=?").run(source === "conflict" ? 2 : 1, runId);
+  // A conflict is bound in claim's transaction. Keep its feedback durable until its outcome or dismissal.
+  if (source !== "conflict") clearFeedback(db, cardId);
+}
+/** The card's current conflict with main. Board logs it for the hotspot count. */
+function storeMergeFailure(db: DatabaseSync, cardId: string, files: string[], details: string): void {
+  db.prepare("INSERT INTO merge_failures(cardId, files, details) VALUES (?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET files=excluded.files, details=excluded.details")
+    .run(cardId, JSON.stringify(files), redact(details));
+}
+/** The conflict is gone or settled: its diagnostics go, and so does a repair still waiting to be handed to a run. */
+function clearMergeFailure(db: DatabaseSync, cardId: string, board: Writers): void {
+  if ((db.prepare("SELECT source FROM ci_feedback WHERE cardId=?").get(cardId) as { source: string } | undefined)?.source === "conflict") {
+    if (db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId)) board.cancelQueuedStart(cardId);
+    clearFeedback(db, cardId);
+  }
+  db.prepare("DELETE FROM merge_failures WHERE cardId=?").run(cardId);
+}
+/**
+ * L58 to L60. Failing CI counts a CI fix round and marks its head handled (`ciReworkSha`); a conflict counts a repair
+ * round, stores the conflict, and remembers `key` so it is sent back once, dropping an earlier repair still unjudged; a
+ * request moves the comment cursor past it. Each is kept for the card's next run.
+ */
+function writeSendBack(db: DatabaseSync, cardId: string, now: string, feedback: SendBack, pr?: number): undefined {
+  if (feedback.source === "ci") db.prepare("UPDATE cards SET ciReworks=ciReworks+1, ciReworkSha=? WHERE id=?").run(feedback.head, cardId);
+  if (feedback.source === "conflict") {
+    db.prepare("UPDATE cards SET conflictRepairs=conflictRepairs+1, conflictRepairKey=?, conflictRepairRunId=NULL, conflictRepairMain=NULL WHERE id=?").run(feedback.key, cardId);
+    storeMergeFailure(db, cardId, feedback.files, feedback.details);
+  }
+  if (feedback.source === "comment") db.prepare("UPDATE cards SET prCommentsSeen=? WHERE id=?").run(feedback.seen, cardId);
+  const text = feedback.source === "ci" ? feedback.failures : feedback.source === "conflict" ? feedback.details : feedback.requests;
+  storeFeedback(db, cardId, feedback.source, feedback.head, redact(text).slice(0, 20_000), now, false, pr);
+}
+/** The cursor columns `feedback-cursor` may move; the event names one, never a column of its caller's choosing. */
+const cursors: Record<FeedbackCursor, string> = { ciReworkSha: "ciReworkSha", conflictRepairKey: "conflictRepairKey", prCommentsSeen: "prCommentsSeen" };
+function writeCursor(db: DatabaseSync, cardId: string, cursor: FeedbackCursor, value: string): undefined {
+  db.prepare(`UPDATE cards SET ${cursors[cursor]}=? WHERE id=?`).run(value, cardId);
+}
+const sameFeedback = (a: FeedbackRef | undefined, b: FeedbackRef) =>
+  a?.source === b.source && a.headSha === b.headSha && a.runId === b.runId && a.prNumber === b.prNumber;
+/** P11: the card still stores exactly `ref`, in Review on the run and link it was stored for, with no override. */
+function currentFeedback(facts: Facts, ref: FeedbackRef): boolean {
+  return facts.status === "review" && facts.run?.status === "review" && facts.run.id === ref.runId && facts.pr.number === ref.prNumber &&
+    !facts.pr.overrideUrl && sameFeedback(facts.feedbackRef, ref);
+}
+/**
+ * L61 and P11: drops the stored row `ref` and nothing newer. A CI or conflict round that never ran is given back, and
+ * its cursor cleared, so the same head can be sent back once more and no round is charged twice.
+ */
+function dropFeedback(db: DatabaseSync, cardId: string, _facts: Facts, { ref, note }: EventOf<"drop-feedback">, board: Writers): undefined {
+  const { changes } = db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source=? AND headSha=? AND runId IS ? AND prNumber IS ?")
+    .run(cardId, ref.source, ref.headSha, ref.runId, ref.prNumber);
+  if (!changes) return;
+  if (ref.source === "ci") db.prepare("UPDATE cards SET ciReworks=MAX(ciReworks-1, 0), ciReworkSha=NULL WHERE id=?").run(cardId);
+  if (ref.source === "conflict") {
+    db.prepare("UPDATE cards SET conflictRepairs=MAX(conflictRepairs-1, 0), conflictRepairKey=NULL, conflictRepairRunId=NULL, conflictRepairMain=NULL WHERE id=?").run(cardId);
+    db.prepare("DELETE FROM merge_failures WHERE cardId=?").run(cardId);
+  }
+  if (note) board.noteCard(cardId, note);
+}
+/** P5 for a sync's feedback write: the card is as the sync read it, and no approve, push or publish holds it. */
+const feedbackRefusal = (facts: Facts, { observed }: { observed?: Observed }) => !observed ? null
+  : facts.hold === "approve" || facts.hold === "push" || facts.hold === "publish" ? staleObservation : observationRefusal(facts, observed);
 
 function writeHookRefusal(db: DatabaseSync, cardId: string, facts: Facts, hook: HookResult, board: Writers): undefined {
   const name = hook.source === "push" ? "The pre-push hook" : "A commit hook";
@@ -672,8 +791,8 @@ function writeHookRefusal(db: DatabaseSync, cardId: string, facts: Facts, hook: 
   // Only this operation's hold stops counting. The claim checks fresh facts, including the just-settled review job.
   const current = { ...readFacts(db, cardId)!, hold: null, merging: facts.merging };
   const { refusal } = decide(current, hook.claim);
-  if (!refusal) claimRun(db, cardId, current, hook.claim, board);
-  else if (!(refusal instanceof LifecycleRefusal && refusal.wait) && current.job?.state !== "running") board.clearCiFeedback(cardId);
+  if (!refusal) claimRun(db, cardId, current, hook.claim);
+  else if (!(refusal instanceof LifecycleRefusal && refusal.wait) && current.job?.state !== "running") clearFeedback(db, cardId);
 }
 
 const publishReason = (pr: PublishResult["pr"]) => `Local merge published as pull request #${pr.number}; Done again once it merges`;
@@ -749,6 +868,10 @@ export const transitions: readonly Transition[] = [
     guard: (facts, event) => facts.hold || (facts.status !== "review" && facts.status !== "failed") ? changedDuringMerge : observationRefusal(facts, event) },
   { id: "L43", from: stages, event: "external-merge", guard: externalMergeRefusal, write: writeExternalMerge,
     reason: (_, { mergeCommit }) => `Merged outside Topiary; ${mergeCommit.slice(0, 7)} contains this card's work` },
+  // "Automatic PR feedback" (m6). The sync's admission checks run before these; each write checks its read (P5).
+  { id: "L58 to L60", from: stages, event: "pr-feedback", guard: feedbackRefusal, write: (db, id, facts, { observed, feedback }) => writeSendBack(db, id, facts.now, feedback, observed?.pr.number) },
+  { id: "L60, L62", from: stages, event: "feedback-cursor", guard: feedbackRefusal, write: (db, id, _, { cursor, value }) => writeCursor(db, id, cursor, value) },
+  { id: "L61", from: stages, event: "drop-feedback", guard: feedbackRefusal, write: dropFeedback },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -803,7 +926,7 @@ export const transitions: readonly Transition[] = [
       db.prepare("UPDATE runs SET status=?, error=?, failureKind=?, retryScheduled=?, finishedAt=? WHERE id=? AND status='running'").run(event.status, event.error, kind, retry ? 1 : 0, facts.now, event.run.id);
       if (retry) db.prepare("UPDATE cards SET status='ready', autoRetries=?, autoRetryAt=?, updatedAt=? WHERE id=?").run(retry.retries, retry.at, facts.now, cardId);
       else db.prepare(`UPDATE cards SET status=?, ${event.status === "review" ? "autoRetries=0, autoRetryAt=NULL, " : ""}updatedAt=? WHERE id=?`).run(event.status, facts.now, cardId);
-      if (event.status === "review") board.clearMergeFailure(cardId);
+      if (event.status === "review") clearMergeFailure(db, cardId, board);
       // A conflict repair whose run failed (a fetch error, a stop, the time or cost limit) did not resolve its conflict.
       // One that reached Review is judged once its result is on the pull request (`recordPullRequestPush`).
       if (event.status === "failed" && !event.transferRepair && !retry) board.settleConflictRepair(cardId, event.run.id, true);
@@ -890,7 +1013,7 @@ export const transitions: readonly Transition[] = [
     write: (db, cardId, _facts, { runId, candidate }, board) => {
       db.prepare("INSERT INTO approvals(cardId, runId, candidate, merged) VALUES (?, ?, ?, 0) ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, preparedHead=NULL, merged=0")
         .run(cardId, runId, candidate);
-      board.clearMergeFailure(cardId);
+      clearMergeFailure(db, cardId, board);
     },
   },
   {
@@ -907,7 +1030,7 @@ export const transitions: readonly Transition[] = [
       moveTo("done")(db, cardId, facts);
       db.prepare("UPDATE auto_review_jobs SET retry='', requeued=0 WHERE runId=? AND retry<>''").run(runId);
       db.prepare("UPDATE approvals SET merged=1 WHERE cardId=?").run(cardId);
-      board.clearMergeFailure(cardId);
+      clearMergeFailure(db, cardId, board);
       db.prepare("DELETE FROM repair_merges WHERE cardId=?").run(cardId);
     },
     reason: facts => `Attempt ${facts.run!.attempt} approved and merged into local main`,
@@ -984,8 +1107,8 @@ type NewCard = { id: string; title: string; body: string; repo: string; source: 
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
 /** What a Lifecycle reads from GitHub sync's merge of the card's PR, which Board keeps. */
 type Memory = (cardId: string) => Pick<Facts, "merging">;
-/** Board's writers the moved rows still call: conflict repairs and feedback (m6), merge failures (m6) and queued starts (m8). */
-type Writers = Pick<Board, "startCiFix" | "clearCiFeedback" | "clearMergeFailure" | "settleConflictRepair" | "queueStart" | "noteCard">;
+/** Board's writers the moved rows still call: conflict repair outcomes, queued starts (m8) and card notes. */
+type Writers = Pick<Board, "settleConflictRepair" | "queueStart" | "cancelQueuedStart" | "noteCard">;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };
@@ -1046,6 +1169,35 @@ export class Lifecycle {
   clearPushEvidence(repo: string): void {
     this.db.prepare("DELETE FROM push_intents WHERE cardId IN (SELECT id FROM cards WHERE repo=?)").run(repo);
     this.db.prepare("UPDATE cards SET prPushedSha=NULL, prPushedHead=NULL WHERE repo=? AND (prPushedSha IS NOT NULL OR prPushedHead IS NOT NULL)").run(repo);
+  }
+
+  // "Automatic PR feedback" writers that move no stage (m6). Board keeps the readers and the conflict hotspot log.
+
+  /** Hands run `runId` the card's waiting feedback, for a start whose claim did not take it already. */
+  handOffFeedback(cardId: string, runId: string, source: CiFeedbackSource): void {
+    transaction(this.db, () => handOffFeedback(this.db, cardId, runId, source));
+  }
+  /** Puts back feedback a run took but could not act on (its session was rejected), unless newer feedback arrived. */
+  restoreFeedback(cardId: string, feedback: { headSha: string; failures: string; source: CiFeedbackSource }): void {
+    transaction(this.db, () => storeFeedback(this.db, cardId, feedback.source, feedback.headSha, feedback.failures, new Date().toISOString(), true));
+  }
+  clearFeedback(cardId: string): void { clearFeedback(this.db, cardId); }
+  /** Stores the card's current conflict; Board logs its files for the hotspot count in the same transaction. */
+  recordMergeFailure(cardId: string, files: string[], details: string): void { storeMergeFailure(this.db, cardId, files, details); }
+  clearMergeFailure(cardId: string): void { transaction(this.db, () => clearMergeFailure(this.db, cardId, this.writers!)); }
+  /**
+   * A local card's conflict is going to an automatic repair run: `candidate` is the card's work as it stood and `files`
+   * the paths that conflicted. The claim binds it to the run Topiary starts next (L10); a person's start, or cancelling
+   * the queued start, drops it. Only that run may merge without Approve; see `Integration.mergeRepairedConflict`.
+   */
+  recordRepairMerge(cardId: string, candidate: string, files: string[]): void {
+    this.db.prepare("INSERT INTO repair_merges(cardId, candidate, files, runId) VALUES (?, ?, ?, NULL) ON CONFLICT(cardId) DO UPDATE SET candidate=excluded.candidate, files=excluded.files, runId=NULL")
+      .run(cardId, candidate, JSON.stringify(files));
+  }
+  /** Removes and returns the card's waiting repair merge: each repair gets one chance to merge without Approve. */
+  takeRepairMerge(cardId: string): { candidate: string; files: string[]; runId: string | null } | undefined {
+    const row = this.db.prepare("DELETE FROM repair_merges WHERE cardId=? RETURNING candidate, files, runId").get(cardId) as { candidate: string; files: string; runId: string | null } | undefined;
+    return row && { candidate: row.candidate, files: JSON.parse(row.files) as string[], runId: row.runId };
   }
 
   private requirePushHolder(op: Operation): void {

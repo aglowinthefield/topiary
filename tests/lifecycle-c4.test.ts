@@ -13,13 +13,15 @@ import { fixture as prFixture, type Fixture, git, commitArgs, approve, externalR
 
 // Lifecycle plan subtask c4 (docs/lifecycle.md): pins today's behaviour for review on a pull-request board (rows L50 to
 // L66) and "Automatic PR feedback". Nothing here changes behaviour. Where an assertion pins a gap a planned change
-// closes, the comment names the change (P3, P4, P7, P11) so the subtask that flips it updates the assertion.
+// closes, the comment names the change (P3, P4, P7) so the subtask that flips it updates the assertion. m6 flipped the
+// P11 ones: a retry of stored feedback now starts only from a clean worktree at the PR head.
 
 const done = () => new Date(Date.now() - 1000).toISOString();
 const lint = () => ({ name: "lint", workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE", startedAt: done(), completedAt: done(), detailsUrl: "https://ci.example/lint" });
 const worktreeOf = (f: Fixture, cardId: string) => join(f.data, "worktrees", cardId);
 const eventCount = (f: Fixture, cardId: string) => f.board.listCardEvents(cardId).length;
 const requests = JSON.stringify([{ author: "sam", comment: "/topiary rename it" }]);
+const noted = (f: Fixture, cardId: string, pattern: RegExp) => f.board.listCardEvents(cardId).some(event => pattern.test(event.reason));
 
 /**
  * The shared GitHub fixture, plus `finished(runId)`: a promise the board's own run-finished event resolves. The timer is
@@ -236,7 +238,8 @@ test("c4 L53 and L54: a CI fix that changed nothing counts as pushed past every 
     }
     assert.deepEqual(approved, [], "an unchanged fix never reaches the push callback");
 
-    // L53: a fix with new work, and a stored request that a sync retries whatever the worktree holds (see L60).
+    // L53: a fix with new work, and a stored request. The unpushed fix leaves the worktree dirty, so P11 drops the
+    // request rather than retry it (see L60).
     const changed = bareRun(f, card.id);
     writeFileSync(join(worktree, "fix.txt"), "fix\n");
     f.board.startCiFix(card.id, changed.id, "ci");
@@ -251,10 +254,11 @@ test("c4 L53 and L54: a CI fix that changed nothing counts as pushed past every 
       assert.deepEqual(approved, [], `${gate} holds the push`);
       clear();
     }
-    assert.equal(state.started.length, gates.length, "with the push held, each pass retried the stored request");
-    state.started.length = 0;
+    assert.deepEqual(state.started, [], "with the push held, no pass retried the stored request");
+    assert.equal(f.board.getCiFeedback(card.id), undefined, "the first dropped it");
+    assert.ok(f.board.listCardEvents(card.id).some(event => /dropped the pull request requests .* uncommitted changes/.test(event.reason)));
 
-    // With no gate the push runs, and that pass returns before the stored request could start.
+    // With no gate the push runs.
     await sync.syncBoard(f.repoBoard.id);
     assert.deepEqual(approved, [card.id]);
     assert.deepEqual(state.started, []);
@@ -266,12 +270,13 @@ test("c4 L53 and L54: a CI fix that changed nothing counts as pushed past every 
     assert.deepEqual([after.prState, after.prChecks, after.prError, after.prPushedRunId], ["OPEN", "passing", null, unchanged.id]);
     assert.equal(git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`), head);
 
-    // Requested changes hold the push too, so the stored request starts instead.
+    // Requested changes hold the push too. A request stored again still waits on the unpushed fix (P11).
     f.board.addReviewComment(card.id, changed.id, fingerprint, "", 0, "context", "", "Rename it");
     f.board.requestChanges(card.id, changed.id, fingerprint);
+    f.board.recordCommentRequests(card.id, head, requests, new Date().toISOString());
     await sync.syncBoard(f.repoBoard.id);
     assert.deepEqual(approved, [card.id], "requested changes hold the push");
-    assert.deepEqual(state.started, [card.id]);
+    assert.deepEqual(state.started, []);
     after = f.board.getCard(card.id)!;
     assert.equal(after.prPushedRunId, unchanged.id);
   } finally { f.cleanup(); }
@@ -317,7 +322,7 @@ test("c4 L55 and L57: a failed PR create leaves the branch pushed and the card u
   } finally { f.cleanup(); }
 });
 
-test("c4 L58: a stored CI failure is retried from a dirty worktree or one at another commit, and for any waiting feedback source", async () => {
+test("c4 L58: a stored CI failure is retried only from a clean worktree at the PR head, and only for CI feedback (P11)", async () => {
   const f = fixture();
   const { sync, state } = recordingSync(f);
   try {
@@ -341,24 +346,38 @@ test("c4 L58: a stored CI failure is retried from a dirty worktree or one at ano
     assert.equal(f.board.getCard(card.id)!.ciReworkSha, head);
     assert.equal(f.board.getCiFeedback(card.id)?.source, "ci");
 
-    // P11 (m6) revalidates retries. Today a dirty worktree does not stop one.
-    writeFileSync(join(worktree, "scratch.txt"), "wip\n");
-    state.refuse = false;
-    await sync.syncBoard(f.repoBoard.id);
-    assert.deepEqual(state.started, [card.id]);
-
-    // Nor does a clean worktree at another commit.
-    rmSync(join(worktree, "scratch.txt"));
-    commitAhead(f, card.id);
-    await sync.syncBoard(f.repoBoard.id);
-    assert.deepEqual(state.started, [card.id, card.id]);
-
     // Another waiting feedback source does not use the CI retry: this refused push starts nothing here.
+    const failure = f.board.getCiFeedback(card.id)!;
     f.board.clearCiFeedback(card.id);
     f.board.recordPushFailure(card.id, head, "the pre-push hook said no", "push");
+    state.refuse = false;
     await sync.syncBoard(f.repoBoard.id);
-    assert.deepEqual(state.started, [card.id, card.id]);
-    assert.equal(f.board.getCard(card.id)!.ciReworks, 1, "the retries are not new rounds");
+    assert.deepEqual(state.started, []);
+    assert.equal(f.board.getCard(card.id)!.ciReworks, 1, "a retry is not a new round");
+    f.board.clearCiFeedback(card.id);
+    f.board.restoreCiFeedback(card.id, failure);
+
+    // P11: a dirty worktree stops the retry. The failure is dropped with a note and its round given back.
+    writeFileSync(join(worktree, "scratch.txt"), "wip\n");
+    await sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(state.started, []);
+    assert.equal(f.board.getCiFeedback(card.id), undefined);
+    assert.deepEqual([f.board.getCard(card.id)!.ciReworks, f.board.getCard(card.id)!.ciReworkSha], [0, null]);
+    assert.ok(noted(f, card.id, /dropped the CI failures .* uncommitted changes/), JSON.stringify(f.board.listCardEvents(card.id).map(e => e.reason)));
+
+    // Clean again, the same head is sent back as a first admission, charged once.
+    rmSync(join(worktree, "scratch.txt"));
+    await sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(state.started, [card.id]);
+    assert.equal(f.board.getCard(card.id)!.ciReworks, 1);
+
+    // The fake rework took nothing, so the failure still waits: a clean worktree at another commit stops its retry too.
+    commitAhead(f, card.id);
+    await sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(state.started, [card.id]);
+    assert.equal(f.board.getCiFeedback(card.id), undefined);
+    assert.ok(noted(f, card.id, /dropped the CI failures .* not the pull request head/));
+    assert.equal(f.board.getCard(card.id)!.ciReworks, 0, "no round is charged twice");
   } finally { f.cleanup(); }
 });
 
@@ -499,22 +518,30 @@ test("c4 L60 and the order: from a clean worktree at the PR head, a new /topiary
   } finally { f.cleanup(); }
 });
 
-test("c4 L60: a stored /topiary request is retried from a dirty worktree or one at another commit", async () => {
+test("c4 L60: a stored /topiary request is retried only from a clean worktree at the PR head (P11)", async () => {
   const f = fixture();
   const { sync, state } = recordingSync(f);
   try {
     const { card, pr, head } = await pushedCard(f);
     f.setPrs([{ ...pr, headRefOid: head, statusCheckRollup: [] }]);
     f.board.recordCommentRequests(card.id, head, requests, new Date().toISOString());
-    // P11 (m6) revalidates retries. Today a dirty worktree does not stop one, although it stops a first admission.
+    await sync.syncBoard(f.repoBoard.id);
+    assert.deepEqual(state.started, [card.id], "clean at the head, the retry starts");
+
+    // P11: a dirty worktree stops it, as it stops a first admission; the request is dropped with a note.
     writeFileSync(join(worktreeOf(f, card.id), "scratch.txt"), "wip\n");
     await sync.syncBoard(f.repoBoard.id);
     assert.deepEqual(state.started, [card.id]);
-    // Nor does a clean worktree at another commit.
+    assert.equal(f.board.getCiFeedback(card.id), undefined);
+    assert.ok(noted(f, card.id, /dropped the pull request requests .* uncommitted changes\. Ask again/));
+
+    // So does a clean worktree at another commit.
     rmSync(join(worktreeOf(f, card.id), "scratch.txt"));
+    f.board.recordCommentRequests(card.id, head, requests, new Date().toISOString());
     commitAhead(f, card.id);
     await sync.syncBoard(f.repoBoard.id);
-    assert.deepEqual(state.started, [card.id, card.id]);
+    assert.deepEqual(state.started, [card.id]);
+    assert.equal(f.board.getCiFeedback(card.id), undefined);
   } finally { f.cleanup(); }
 });
 

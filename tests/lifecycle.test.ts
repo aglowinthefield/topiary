@@ -499,6 +499,10 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L65: (card, event) => event.type === "cleanup" && event.merge ? { ...card, status: "done", merged: "external" } : card,
   "L65 unproven": card => card, // The model does not track the PR link, so the flag is all that changes.
   L43: card => ({ ...card, status: "done", merged: "external" }),
+  // PR feedback and its cursors wait for a run or stop one repeating; none moves the card (m6).
+  "L58 to L60": card => card,
+  "L60, L62": card => card,
+  L61: card => card,
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -541,6 +545,10 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "merge-unproven": [{ type: "merge-unproven", pr: { number: 1, url: "https://github.com/acme/test/pull/1" }, mergeCommit: "merge", why: "unproven",
     read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } }],
   "external-merge": [{ type: "external-merge", runId: run.id, candidate: "candidate", mergeCommit: "merge" }],
+  // Without a sync's read, as Integration's local conflict repair writes them (P5 for these is tested in lifecycle-m6).
+  "pr-feedback": [{ type: "pr-feedback", feedback: { source: "ci", head: "head", failures: "lint failed" } }],
+  "feedback-cursor": [{ type: "feedback-cursor", cursor: "ciReworkSha", value: "head" }],
+  "drop-feedback": [{ type: "drop-feedback", ref: { source: "ci", headSha: "head", runId: run.id, prNumber: null } }],
   // A read that matches the model's card, so the row applies whenever the slot lets it (P5 is tested in lifecycle-m5a).
   "observe-pr": (["OPEN", "CLOSED"] as const).map(state => ({ type: "observe-pr", pr: { number: 1, url: "https://github.com/acme/test/pull/1", state },
     read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } })),

@@ -200,7 +200,7 @@ const push = new PushNotifications(board, board.sqlite, dataDir);
 const github = new GitHub(binSetting(process.env.TOPIARY_GH_BIN || "gh"));
 const pullFeed = new PullRequestFeed(board, github);
 const githubSync = new GitHubSync(board, dataDir, github, wtBin, Number(process.env.TOPIARY_GITHUB_SYNC_MS) || 60_000,
-  card => worker.start(card, { kind: "rework", why: board.getCiFeedback(card.id)?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request" }),
+  (card, feedback) => worker.start(card, { kind: "rework", why: feedback?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request", feedback }),
   // A CI fix's push counts toward a restart drain. Once one has begun no push starts, and the sync leaves the card for
   // the next server's, which pushes it.
   card => draining.on ? Promise.resolve() : drained(openPullRequest(card, integration.reviewFingerprint(card), undefined, "ci-fix")));

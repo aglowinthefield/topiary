@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Observed, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -540,14 +540,8 @@ export class Board {
    * The PR's checks failed at `headSha`: count a CI rework round and keep the failures for the next run.
    * Each head commit is sent back at most once.
    */
-  recordCiFailure(cardId: string, headSha: string, failures: string): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("UPDATE cards SET ciReworks=ciReworks+1, ciReworkSha=? WHERE id=?").run(headSha, cardId);
-      this.db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt) VALUES (?, ?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt")
-        .run(cardId, headSha, redact(failures).slice(0, 20_000), now());
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  recordCiFailure(cardId: string, headSha: string, failures: string, observed?: Observed): void {
+    this.lifecycle.apply(cardId, { type: "pr-feedback", observed, feedback: { source: "ci", head: headSha, failures } });
   }
   /**
    * A pre-push hook refused the push of `sha` (source "push"), or a commit hook refused the commit (source "commit",
@@ -573,39 +567,22 @@ export class Board {
    * conflict for the next run, and remember `key` (the PR head) so the same conflict is sent back once. The repair
    * waits for a run to claim it; an earlier repair still unjudged is dropped.
    */
-  recordConflictRepair(cardId: string, key: string, headSha: string, files: string[], details: string): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("UPDATE cards SET conflictRepairs=conflictRepairs+1, conflictRepairKey=?, conflictRepairRunId=NULL, conflictRepairMain=NULL WHERE id=?").run(key, cardId);
-      this.storeMergeFailure(cardId, files, details);
-      this.db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, 'conflict') ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt, source='conflict'")
-        .run(cardId, headSha, redact(details).slice(0, 20_000), now());
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  recordConflictRepair(cardId: string, key: string, headSha: string, files: string[], details: string, observed?: Observed): void {
+    this.transaction(() => {
+      this.lifecycle.apply(cardId, { type: "pr-feedback", observed, feedback: { source: "conflict", head: headSha, key, files, details } });
+      this.logConflictEvents(cardId, files);
+    });
     this.fileCardConflictHotspots(cardId);
   }
-  /**
-   * A local card's conflict is going to an automatic repair run: `candidate` is the card's work as it stood (the
-   * approved commit, or its Review work committed on the branch tip) and `files` the paths that conflicted. `claim`
-   * binds it to the run Topiary starts next, directly or from the slot queue; a start by a person, or cancelling the
-   * queued start, drops it. Only that run may merge without Approve; see `Integration.mergeRepairedConflict`.
-   */
-  recordRepairMerge(cardId: string, candidate: string, files: string[]): void {
-    this.db.prepare("INSERT INTO repair_merges(cardId, candidate, files, runId) VALUES (?, ?, ?, NULL) ON CONFLICT(cardId) DO UPDATE SET candidate=excluded.candidate, files=excluded.files, runId=NULL")
-      .run(cardId, candidate, JSON.stringify(files));
-  }
+  recordRepairMerge(cardId: string, candidate: string, files: string[]): void { this.lifecycle.recordRepairMerge(cardId, candidate, files); }
   /** The automatic conflict repair run that may still merge without Approve, if any. */
   repairMergeRun(cardId: string): string | null {
     return (this.db.prepare("SELECT runId FROM repair_merges WHERE cardId=?").get(cardId) as { runId: string | null } | undefined)?.runId ?? null;
   }
-  /** Removes and returns the card's waiting repair merge: each repair gets one chance to merge without Approve. */
-  takeRepairMerge(cardId: string): { candidate: string; files: string[]; runId: string | null } | undefined {
-    const row = this.db.prepare("DELETE FROM repair_merges WHERE cardId=? RETURNING candidate, files, runId").get(cardId) as { candidate: string; files: string; runId: string | null } | undefined;
-    return row && { candidate: row.candidate, files: JSON.parse(row.files) as string[], runId: row.runId };
-  }
-  /** Marks a conflict as seen without repairing it (too big, or out of rounds). */
-  markConflictHandled(cardId: string, key: string): void {
-    this.db.prepare("UPDATE cards SET conflictRepairKey=? WHERE id=?").run(key, cardId);
+  takeRepairMerge(cardId: string): { candidate: string; files: string[]; runId: string | null } | undefined { return this.lifecycle.takeRepairMerge(cardId); }
+  /** Marks a conflict as seen without repairing it (out of rounds). */
+  markConflictHandled(cardId: string, key: string, observed?: Observed): void {
+    this.lifecycle.apply(cardId, { type: "feedback-cursor", observed, cursor: "conflictRepairKey", value: key });
   }
   /** The main tip `runId`, the run holding the card's conflict repair, repairs against: what it was told and is judged on. */
   pinConflictRepair(cardId: string, runId: string, mainTip: string): void {
@@ -627,14 +604,8 @@ export class Board {
    * comment cursor past them so each is sent once. Like a refused push, the result waits for Approve: unlike a CI
    * failure, a request is not something the operator authorized in advance.
    */
-  recordCommentRequests(cardId: string, headSha: string, requests: string, seen: string): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("UPDATE cards SET prCommentsSeen=? WHERE id=?").run(seen, cardId);
-      this.db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, 'comment') ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt, source='comment'")
-        .run(cardId, headSha, redact(requests).slice(0, 20_000), now());
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  recordCommentRequests(cardId: string, headSha: string, requests: string, seen: string, observed?: Observed): void {
+    this.lifecycle.apply(cardId, { type: "pr-feedback", observed, feedback: { source: "comment", head: headSha, requests, seen } });
   }
   /**
    * Records `keys` as done and returns the ones not done before: how Topiary's GitHub acknowledgements (a reaction on a
@@ -645,12 +616,12 @@ export class Board {
     return keys.filter(key => insert.run(key, now()).changes > 0);
   }
   /** Comments up to `seen` need no action (or the first look at a PR): later ones are new. */
-  markCommentsSeen(cardId: string, seen: string): void {
-    this.db.prepare("UPDATE cards SET prCommentsSeen=? WHERE id=?").run(seen, cardId);
+  markCommentsSeen(cardId: string, seen: string, observed?: Observed): void {
+    this.lifecycle.apply(cardId, { type: "feedback-cursor", observed, cursor: "prCommentsSeen", value: seen });
   }
-  /** Marks `headSha` as handled without sending the card back, e.g. once the rework limit is reached. */
-  markCiHandled(cardId: string, headSha: string): void {
-    this.db.prepare("UPDATE cards SET ciReworkSha=? WHERE id=?").run(headSha, cardId);
+  /** Marks `headSha` as handled without sending the card back, once the rework limit is reached (L62). */
+  markCiHandled(cardId: string, headSha: string, observed?: Observed): void {
+    this.lifecycle.apply(cardId, { type: "feedback-cursor", observed, cursor: "ciReworkSha", value: headSha });
   }
   /** CI failures waiting for the card's next run. */
   getCiFeedback(cardId: string): { headSha: string; failures: string; source: CiFeedbackSource } | undefined {
@@ -660,30 +631,20 @@ export class Board {
    * The waiting failures went stale before a fix run took them (CI is re-running or passed). The round never ran,
    * so it is not counted, and the head commit can be sent back again if it fails again.
    */
-  dropCiFeedback(cardId: string): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      if (this.db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source='ci'").run(cardId).changes)
-        this.db.prepare("UPDATE cards SET ciReworks=MAX(ciReworks-1, 0), ciReworkSha=NULL WHERE id=?").run(cardId);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  dropCiFeedback(cardId: string, observed?: Observed): void {
+    const ref = this.lifecycle.facts(cardId)?.feedbackRef;
+    if (ref?.source === "ci") this.lifecycle.apply(cardId, { type: "drop-feedback", observed, ref });
   }
   /** Hands a run the waiting feedback. CI fixes and conflict repairs are pushed without another Approve. */
-  startCiFix(cardId: string, runId: string, source: CiFeedbackSource = "ci"): void {
-    if (source === "ci" || source === "conflict") this.db.prepare("UPDATE runs SET ciFix=? WHERE id=?").run(source === "conflict" ? 2 : 1, runId);
-    // A conflict is bound in claim's transaction. Keep its feedback durable until its outcome or dismissal.
-    if (source !== "conflict") this.clearCiFeedback(cardId);
-  }
+  startCiFix(cardId: string, runId: string, source: CiFeedbackSource = "ci"): void { this.lifecycle.handOffFeedback(cardId, runId, source); }
   /** Review cards whose refused push or commit is waiting for a run slot to go back to the agent (see `Worker.startHookFix`). */
   listWaitingHookFixes(): Card[] {
     const ids = (this.db.prepare("SELECT cardId FROM ci_feedback WHERE source IN ('push', 'commit') ORDER BY createdAt").all() as { cardId: string }[]).map(row => row.cardId);
     return ids.map(id => this.getCard(id)).filter((card): card is Card => card?.status === "review");
   }
   /** Puts back feedback a run took but could not act on (its session was rejected), unless newer feedback arrived. */
-  restoreCiFeedback(cardId: string, feedback: { headSha: string; failures: string; source: CiFeedbackSource }): void {
-    this.db.prepare("INSERT OR IGNORE INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, ?)").run(cardId, feedback.headSha, feedback.failures, now(), feedback.source);
-  }
-  clearCiFeedback(cardId: string): void { this.db.prepare("DELETE FROM ci_feedback WHERE cardId=?").run(cardId); }
+  restoreCiFeedback(cardId: string, feedback: { headSha: string; failures: string; source: CiFeedbackSource }): void { this.lifecycle.restoreFeedback(cardId, feedback); }
+  clearCiFeedback(cardId: string): void { this.lifecycle.clearFeedback(cardId); }
   /**
    * Review cards on a github-pr board, which the PR poller links and checks, and Failed cards that still have a PR:
    * a person may fix and merge that PR on GitHub, and the card is then Done.
@@ -1846,13 +1807,11 @@ export class Board {
   }
   /** Stores the card's current conflict and logs one event per file, so files that keep conflicting can be counted after the failure clears. */
   recordMergeFailure(cardId: string, files: string[], details: string): void {
-    this.storeMergeFailure(cardId, files, details);
+    this.transaction(() => {
+      this.lifecycle.recordMergeFailure(cardId, files, details);
+      this.logConflictEvents(cardId, files);
+    });
     this.fileCardConflictHotspots(cardId);
-  }
-  private storeMergeFailure(cardId: string, files: string[], details: string): void {
-    this.db.prepare("INSERT INTO merge_failures(cardId, files, details) VALUES (?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET files=excluded.files, details=excluded.details")
-      .run(cardId, JSON.stringify(files), redact(details));
-    this.logConflictEvents(cardId, files);
   }
   /** Logs a conflict for the hotspot count only, leaving the card's current merge-failure state alone. Pass Git's real path names (read with `-z`), not its quoted spelling. */
   recordConflictEvents(cardId: string, files: string[]): void {
@@ -1944,13 +1903,7 @@ export class Board {
     for (const row of rows) (byRepo[row.repo] ??= []).push({ file: row.file, cards: Number(row.cards), cardIds: row.cardIds.split(","), lastAt: row.lastAt });
     return byRepo;
   }
-  clearMergeFailure(cardId: string): void {
-    if (this.getCiFeedback(cardId)?.source === "conflict") {
-      if (this.isStartQueued(cardId)) this.cancelQueuedStart(cardId);
-      this.clearCiFeedback(cardId);
-    }
-    this.db.prepare("DELETE FROM merge_failures WHERE cardId=?").run(cardId);
-  }
+  clearMergeFailure(cardId: string): void { this.lifecycle.clearMergeFailure(cardId); }
   /**
    * A card whose parent merged while Topiary could not touch its worktree (an agent review or approval in progress)
    * waits here to be brought up to date with main later. Returns whether the card was not already waiting.

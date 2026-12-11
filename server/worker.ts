@@ -401,6 +401,8 @@ export class Worker {
     const claim = { ...intent, why: intent.why || timeoutWhy, freshSession: !!timedOut && !continuing, recoveryOf: recoverFrom?.id ?? null };
     const run = refusal ? this.board.finishHook(refusal.op, refusal.hook, claim) : this.board.claim(card.id, claim);
     if (!run) return;
+    /** A rework's claim took its feedback (P11); one that fails before Pi starts gives it back for the next run. */
+    const giveBack = () => { if (intent.feedback && ciFeedback && ciFeedback.source !== "conflict") this.board.restoreCiFeedback(card.id, ciFeedback); };
     if (timedOut) this.board.append(run.id, continuing
       ? `Continuing attempt ${timedOut.attempt}'s Pi session ${run.sessionId}, which Topiary stopped at its run timeout.\n`
       : `Attempt ${timedOut.attempt} timed out, but its Pi session ${timedOut.sessionFile ? `file ${timedOut.sessionFile} is missing or unreadable` : "was never recorded"}, so this attempt starts a fresh session with the whole task.\n`);
@@ -427,6 +429,7 @@ export class Worker {
       if (repair) this.board.pinConflictRepair(card.id, run.id, tip);
     } catch (error) {
       this.board.finish(run.id, "failed", error instanceof Error ? error.message : String(error));
+      giveBack();
       return this.board.getRun(run.id)!;
     }
     const begin = (onMain: CaughtUp): Run => {
@@ -459,8 +462,8 @@ export class Worker {
     const freshNote = recoverFrom ? RECOVERY : timedOut && !continuing ? TIMEOUT_FRESH : "";
     const recoveryPrompt = freshNote ? `\n\n${freshNote.trim()}${earlierReport ? ` The last report an earlier attempt on this card wrote (it may be out of date):\n\n${earlierReport.slice(0, 4000)}` : ""}` : "";
     const prompt = `Task from Topiary card ${card.id}: ${card.title}\n\n${card.body}${recoveryPrompt}${currentMainPrompt}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${fixListPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}\n\nWork in this dedicated worktree: ${worktree}. ${instructions} Follow this repository's own instructions. Stop and explain any blocker. ${evidence ? `${evidence} ` : ""}${NARRATION}At the end, state what changed, what you verified, and what remains. Do anything you can do in this worktree yourself and report it: run the checks, tests and scripts that verify your change, and before you finish run the repository's full local verification (the command its instructions give for reproducing all of CI) rather than only the narrow checks, naming any part you could not run, and finish small cleanups you noticed, instead of listing them. If there is work that should happen later but is not part of this card, or that you cannot do from here (it needs a push, credentials, a deploy, or a human decision), such as a migration to apply, list each as a bullet under a final "## Known gaps" heading, each self-contained so someone can act on it without this conversation. The person reviewing reads them there; Topiary makes no card from them. Omit the heading when there are none. If this card asks you to plan or break down a larger piece of work, do not implement it: finish your report with one fenced block tagged topiary-plan holding a JSON array of subtasks, each {"id":"short local id","title":"...","body":"self-contained instructions with acceptance criteria","dependsOn":["ids of subtasks that must finish first"]}, at most 20. Write each body as readable markdown, not one block of text: a one-line goal, then short sections or bullet lists (for example Steps, Acceptance), with backticks around file paths and commands. Make each subtask small enough for one agent run, and give subtasks that would edit the same files a dependsOn order so they do not conflict. A person reviews the plan, and Topiary turns it into cards that wait on their dependencies. In a planning report the plan is the deliverable: do not repeat plan items under Known gaps, and keep questions, assumptions and decisions for the person in ordinary prose, not as known gaps. A known gap is only concrete work outside the plan that someone must do. A finished agent session requests review; it does not mark the card done.`;
-    // Handed to this run; a later run should not see the same failures again.
-    if (ciPrompt || pushPrompt || commitPrompt || commentPrompt) this.board.startCiFix(card.id, run.id, ciFeedback!.source);
+    // Handed to this run; a later run should not see the same failures again. A rework's claim took them already (P11).
+    if (!intent.feedback && (ciPrompt || pushPrompt || commitPrompt || commentPrompt)) this.board.startCiFix(card.id, run.id, ciFeedback!.source);
     const phase = conflict ? "conflict" : "work";
     const handedOff = ciPrompt || pushPrompt || commitPrompt || commentPrompt || repair ? ciFeedback : undefined;
     // The continued session already holds the task, so it gets the continuation and only what is new since then.
@@ -489,6 +492,7 @@ export class Worker {
       if (stopped || this.board.getRun(run.id)?.status !== "running") {
         this.release(run.id);
         if (stopped) this.board.finish(run.id, "failed", `Stopped while bringing the card up to date with ${mainRef}; Topiary sent SIGTERM: ${stopped}`);
+        giveBack();
         return;
       }
       begin(onMain);
@@ -496,6 +500,7 @@ export class Worker {
       this.terminationReasons.delete(run.id);
       this.release(run.id);
       this.board.finish(run.id, "failed", `Topiary could not bring the card up to date with ${mainRef}: ${redact(error instanceof Error ? error.message : String(error)).slice(0, 2000)}`);
+      giveBack();
     }).finally(() => { this.release(run.id, catchingUp); end(); });
     return this.board.getRun(run.id)!;
   }
