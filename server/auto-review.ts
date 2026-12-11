@@ -1253,7 +1253,7 @@ export class AutoReview {
           { verdict: context },
         );
         try {
-          this.sendBack(latest);
+          await this.sendBack(latest);
           console.log(
             `Auto-review sent card ${card.id} back to its implementer`,
           );

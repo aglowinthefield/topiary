@@ -2,7 +2,7 @@ import type { Board, Card, Run } from "./board.js";
 import { CommitHookError, PushHookError, type Integration } from "./integration.js";
 import { withCurrentTitleRules, type PullRequestDraft } from "./pr-draft.js";
 import type { ActiveWork } from "./metrics.js";
-import { loopGuards } from "./repo-limits.js";
+import { LifecycleRefusal, type Operation } from "./lifecycle.js";
 import { redact, redactValue } from "./secrets.js";
 
 export type { HookCheck, ReadinessProgress } from "../shared/api.js";
@@ -14,8 +14,6 @@ type DraftState = { cardId: string; since: number | null; step: string };
 type PendingDraft = DraftState & { repo: string; title: string };
 type SlotWaiter = { key: string; start: () => void; drop: (error: Error) => void };
 
-/** Hook failures in a row sent back to the agent from Review before Topiary leaves the next one for a person. */
-const maxHookSendBacks = loopGuards.hookSendBacks;
 /** Drafts written at once, so a restart with many cards in Review does not start dozens of Pi processes. */
 const draftConcurrency = 2;
 const draftSlotKey = (runId: string) => `readiness-draft:${runId}`;
@@ -24,7 +22,7 @@ const draftSlotKey = (runId: string) => `readiness-draft:${runId}`;
  * Gets github-pr cards ready to open their pull request while the operator reviews them, so Approve only pushes.
  * When a run reaches Review it drafts the PR title and body and runs the repository's commit and pre-push hooks on
  * the work (see `Integration.checkHooks`), one card at a time per repository. Both results are stored per run.
- * A refused commit or pre-push hook goes back to the agent right away, up to `maxHookSendBacks` times in a row.
+ * A refused commit or pre-push hook goes back to the agent right away, up to the shared hook send-back limit in a row.
  * Boards with auto-review or automatic pull requests push at Review anyway, so only their draft is shared, on demand.
  */
 export class Readiness {
@@ -46,7 +44,7 @@ export class Readiness {
     /** `signal` aborts when a newer attempt replaces the run. It should stop the drafting agent, and the promise settle only once the agent has exited. */
     draft: (card: Card, run: Run, onProgress: (step: string) => void, signal: AbortSignal) => Promise<PullRequestDraft>;
     /** Sends a refused hook's output to the agent as a new run. False when no run can start yet. */
-    sendBack: (card: Card, error: PushHookError | CommitHookError) => boolean;
+    sendBack: (card: Card, error: PushHookError | CommitHookError, op: Operation) => boolean;
   }) {}
 
   /** Counts work toward a restart drain until the returned function is called. */
@@ -248,18 +246,32 @@ export class Readiness {
     // Approve took over while this waited in the queue, or a new attempt started. Once a restart has begun the check
     // is left to the next server.
     if (job.abort.signal.aborted || job.hookState?.state !== "queued" || !card || this.latest(card)?.id !== run.id || this.draining) return;
+    let op: Operation;
+    try { op = this.board.lifecycle.begin(cardId, "readiness", { runId: run.id }); }
+    catch (error) {
+      if (!(error instanceof LifecycleRefusal)) throw error;
+      job.hookState = { state: "unchecked", candidate: null, detail: error.message };
+      return;
+    }
     const end = this.begin();
-    try { await this.runHooks(card, cardId, run, job); } finally { end(); }
+    try { await this.runHooks(card, cardId, run, job, op); }
+    finally {
+      if (op.signal.aborted) job.hookState = { state: "unchecked", candidate: null, detail: "The card moved on before the hook check finished" };
+      this.board.lifecycle.end(op);
+      end();
+    }
   }
-  private async runHooks(card: Card, cardId: string, run: Run, job: Job): Promise<void> {
+  private async runHooks(card: Card, cardId: string, run: Run, job: Job, op: Operation): Promise<void> {
+    const signal = AbortSignal.any([job.abort.signal, op.signal]);
     job.hookState = { state: "running", candidate: null, detail: "" };
     let result: HookCheck;
     try {
-      const checked = await this.integration.checkHooks(card, job.abort.signal, text => this.step(job, text));
+      const checked = await this.integration.checkHooks(card, signal, text => this.step(job, text));
+      if (signal.aborted) return;
       result = { state: checked.state, candidate: checked.candidate, detail: checked.detail };
       this.step(job, checked.state === "passed" ? "The pre-push hook passed; Approve pushes without running it again" : "Could not run the pre-push hook here; Approve runs it");
     } catch (error) {
-      if (job.abort.signal.aborted) return;
+      if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       if (!(error instanceof PushHookError) && !(error instanceof CommitHookError)) {
         result = { state: "unchecked", candidate: null, detail: message };
@@ -272,15 +284,14 @@ export class Readiness {
         this.step(job, hook === "push" ? "The pre-push hook refused the commit" : "A commit hook refused the card's work, so nothing was committed");
         // No run can start during a restart, so the refusal is not kept: the next server checks again and sends it back.
         if (this.draining) return;
-        const streak = this.sendBackStreak(cardId, run.id);
-        if (streak >= maxHookSendBacks) {
-          this.board.noteCard(cardId, `${name} refused this attempt at Review too. Topiary already sent it back ${streak} times in a row, so a person decides now; Approve shows the output.`);
+        if (this.board.hookSendBacksCapped(cardId)) {
+          this.board.finishHook(op, { source: hook, sha: result.candidate ?? "", output: error.output });
         } else {
           result.sentBack = true;
           this.save(run, { hooks: result });
           job.hookState = result;
           try {
-            if (!this.deps.sendBack(card, error)) this.board.noteCard(cardId, `${name} refused this attempt at Review. Its output goes to the agent once a run can start.`);
+            if (!this.deps.sendBack(card, error, op)) this.board.noteCard(cardId, `${name} refused this attempt at Review. Its output goes to the agent once a run can start.`);
           } catch (sendError) {
             this.board.noteCard(cardId, `${name} refused this attempt at Review, and Topiary could not send it back to the agent: ${sendError instanceof Error ? sendError.message : String(sendError)}`);
           }
@@ -293,16 +304,6 @@ export class Readiness {
     this.save(run, { hooks: result });
     job.hookState = result;
   }
-  /** Runs before `runId`, newest first, whose refused hook went back to the agent from Review. */
-  private sendBackStreak(cardId: string, runId: string): number {
-    let streak = 0;
-    for (const run of this.board.listRuns(cardId).filter(item => item.id !== runId)) {
-      if (!this.stored(run.id).hooks?.sentBack) break;
-      streak++;
-    }
-    return streak;
-  }
-
   /**
    * For Approve: waits for a hook check already running on the card, then returns the commit whose pre-push hook
    * passed, or null. A check still queued behind another card is dropped, since Approve runs the hooks itself.

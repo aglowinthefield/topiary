@@ -1063,6 +1063,7 @@ export class GitHubSync {
   /** Set by shutdown: a pass still in flight then finds the database closed, and must end quietly instead of crashing the server. */
   private stopped = false;
   private removals = new Set<Promise<void>>();
+  private ciPushes = new Map<string, Promise<void>>();
   private lastRun = new Map<string, number>();
   private inFlight = new Map<string, Promise<void>>();
   /** When fetching first failed in the current run of failures, per board. */
@@ -1086,8 +1087,10 @@ export class GitHubSync {
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
     // A replacement server can reopen a Done card once it owns the data directory.
-    await Promise.allSettled(this.removals);
+    await Promise.allSettled([...this.removals, this.finishCiPushes()]);
   }
+  /** Waits for CI-fix pushes already started, independently of a board's observation pass. */
+  async finishCiPushes(): Promise<void> { await Promise.allSettled(this.ciPushes.values()); }
   /** Starts due boards; resolves when the boards it started have finished. */
   async tick(force = false): Promise<void> {
     const due = this.board.listBoards().filter(item => item.integration === "github-pr" &&
@@ -1187,8 +1190,8 @@ export class GitHubSync {
     }
   }
   private async settle(repoBoard: RepoBoard, card: Card, pr: PullRequest, repo: string): Promise<void> {
-    // A local Approve holds the card (its board was switched from pull requests): the next sync settles it.
-    if (this.board.held(card.id)) return;
+    // A push or worktree writer owns the card: the next sync settles it.
+    if (this.board.worktreeHeld(card.id) || this.ciPushes.has(card.id)) return;
     // Checks GitHub could not return this time keep the card's last known state, and send nothing back or drop nothing.
     const checks = pr.checksError ? card.prChecks : checksState(pr);
     if (pr.state !== "MERGED" && card.prState === "MERGED" && card.prNumber === pr.number) return;
@@ -1199,14 +1202,14 @@ export class GitHubSync {
       if (refusal) { this.board.recordPullRequest(card.id, { ...pr, checks, error: refusal, threads: pr.threadsBlock }); return; }
       // A Failed card's open PR is a person's to finish: record it, but start no fix or conflict-repair runs.
       if (card.status === "failed") { this.board.recordPullRequest(card.id, { ...pr, checks, threads: pr.threadsBlock }); return; }
-      if (await this.pushCiFix(card, pr, repo)) return;
+      if (await this.pushCiFix(card, pr, repo) || this.board.worktreeHeld(card.id)) return;
       const fresh = this.board.getCard(card.id) ?? card;
       const comments = await this.sendBackComments(fresh, pr, repo);
       const sentBack = comments && !comments.blockMerge ? comments : this.board.hasReviewHandoff(card.id) ? {} :
         await this.sendBackConflict(fresh, pr, repo) ?? (pr.checksError ? { error: `GitHub could not return the pull request's checks, so Topiary checks them again on the next sync: ${pr.checksError}` } : await this.sendBackFailingCi(fresh, pr, repo));
       const ci: { rework?: () => unknown; error?: string; pending?: boolean } = sentBack.rework || sentBack.error || sentBack.pending || comments?.blockMerge || this.board.hasReviewHandoff(card.id)
         ? sentBack : await this.autoMerge(repoBoard, fresh, pr, repo, checks);
-      if (this.board.held(card.id) || this.board.getCard(card.id)?.prState === "MERGED") return;
+      if (this.board.worktreeHeld(card.id) || this.board.getCard(card.id)?.prState === "MERGED") return;
       console.debug(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} open checks=${checks}${ci.pending ? " ci-pending" : ""}${ci.rework ? " sending-back" : ""}${ci.error ? ` note=${ci.error.slice(0, 160)}` : ""}`);
       // A refusal of this head stays on the card whatever later polls find, since that head is never tried again.
       this.board.recordPullRequest(card.id, { ...pr, checks, error: ci.error ?? this.refusal(this.board.getCard(card.id) ?? fresh, pr.headRefOid), ciPending: ci.pending || !!ci.rework, threads: pr.threadsBlock });
@@ -1231,7 +1234,7 @@ export class GitHubSync {
     // again, so a merged PR the card no longer stands behind cannot settle it or delete its work (delivery/I3).
     let seen = this.mergeState(card);
     const stale = () => {
-      if (this.stopped || this.board.approvalPending(card.id)) return true;
+      if (this.stopped || this.board.worktreeHeld(card.id) || this.board.approvalPending(card.id)) return true;
       const fresh = this.board.getCard(card.id);
       if (fresh && this.mergeState(fresh) === seen && this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl) return false;
       console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} changed while merged PR #${pr.number} was checked; the next sync settles it`);
@@ -1656,13 +1659,17 @@ export class GitHubSync {
     let unchanged: boolean;
     try { unchanged = await git(worktree, "rev-parse", "HEAD") === pr.headRefOid && !(await git(worktree, "status", "--porcelain")); }
     catch { return false; }
-    if (this.board.hasReviewHandoff(card.id)) return false;
+    const fresh = this.board.getCard(card.id);
+    if (this.stopped || this.board.worktreeHeld(card.id) || fresh?.status !== "review" || fresh.attempts !== card.attempts ||
+        fresh.prOverrideUrl || fresh.prPushedRunId === run.id || this.board.hasReviewHandoff(card.id)) return true;
     if (unchanged) {
       // The PR already holds everything this run has, so the run counts as pushed and the card is the operator's turn.
       // No repair commit was published here. Judge the PR head that was handed to the run,
       // not a follow-up someone else may already have pushed and checked out.
       const unchangedHead = card.conflictRepairRunId === run.id ? card.conflictRepairKey : null;
       const failed = await repairStillConflicts(card, run.id, worktree, unchangedHead ?? pr.headRefOid!);
+      if (this.stopped || this.board.worktreeHeld(card.id) || this.board.getCard(card.id)?.status !== "review" ||
+          this.board.listRuns(card.id)[0]?.id !== run.id) return true;
       this.board.recordPullRequestPush(card.id, run.id, null, failed);
       if (failed === false) return false; // Clean against the pinned tip; no human resolution needed.
       const report = (run.report ?? "").trim();
@@ -1672,13 +1679,14 @@ export class GitHubSync {
     }
     if (!this.autoApprove) return false;
     if (this.board.hasRequestedChanges(card.id, run.id) || this.board.hasDraftReviewComments(card.id, run.id) || this.board.approvalPending(card.id)) return false;
-    try {
-      await this.autoApprove(card);
-      return true;
-    } catch (error) {
-      this.board.recordPullRequestError(card.id, adviseOnFirstLine(`Topiary could not push the CI fix: ${error instanceof Error ? error.message : String(error)}`, "Review it and Approve to push it yourself."));
-      return true;
-    }
+    const approve = this.autoApprove;
+    const push = Promise.resolve().then(() => approve(fresh)).then(() => {}, error => {
+      if (this.board.listRuns(card.id)[0]?.id === run.id)
+        this.board.recordPullRequestError(card.id, adviseOnFirstLine(`Topiary could not push the CI fix: ${error instanceof Error ? error.message : String(error)}`, "Review it and Approve to push it yourself."));
+    }).finally(() => this.ciPushes.delete(card.id));
+    this.ciPushes.set(card.id, push);
+    void push.catch(error => console.error(`Could not record the CI fix push for card ${card.id}: ${String(error)}`));
+    return true;
   }
   /**
    * The fix run starts once the sync gets to it, and only if the card is still in Review: a card that left Review

@@ -569,6 +569,7 @@ test("github-pr: a CI fix run is pushed to the PR without Approve, but a run the
     assert.equal(git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`), pushed, "nothing pushed while the run was going");
 
     await sync.syncBoard(f.repoBoard.id);
+    await sync.finishCiPushes();
     const fixed = git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`);
     assert.notEqual(fixed, pushed, "the fix was pushed without Approve");
     assert.match(f.status().at(-1)!, /: a fix for the failing CI, pushed automatically without human review\./);
@@ -640,6 +641,7 @@ test("github-pr: a small documentation conflict with main is repaired and pushed
     assert.equal(git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`), pushed, "nothing pushed while the run was going");
 
     await sync.syncBoard(f.repoBoard.id);
+    await sync.finishCiPushes();
     const fixed = git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`);
     assert.notEqual(fixed, pushed, "the resolution was pushed without Approve");
     assert.equal(git(f.origin, "show", `${fixed}:docs/notes.md`), "card\nmain");

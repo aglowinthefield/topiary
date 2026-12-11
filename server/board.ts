@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, Lifecycle, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type ReviewFacts, type StartIntent } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Operation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -284,14 +284,13 @@ export class Board {
   private pendingOutput = new Map<string, string>();
   /** Cards whose pull request GitHub sync is merging right now. No run starts on one meanwhile (runs/I1). */
   private merging = new Set<string>();
-  private readonly approvingPullRequests = new Set<string>();
-  /** The lifecycle owner reads the cleanup hold and PR operations Board still keeps in memory. */
-  private readonly lifecycle: Lifecycle;
+  /** Owns the operation slot and reads the cleanup and PR merge holds still kept by Board. */
+  readonly lifecycle: Lifecycle;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.lifecycle = new Lifecycle(this.db, undefined, cardId => ({
       hold: this.cleaningUp.has(cardId) ? "cleanup" : null,
-      approvingPullRequest: this.approvingPullRequests.has(cardId), merging: this.merging.has(cardId),
+      merging: this.merging.has(cardId),
     }), this);
     this.db.exec("PRAGMA journal_mode = WAL");
     migrate(this.db);
@@ -492,8 +491,7 @@ export class Board {
     const { value, pr } = pullRequestLink(url);
     const board = this.boardForRepo(card.repo), repo = board && githubRepo(board.remoteUrl);
     if (pr && repo && pr.repo.toLowerCase() !== repo.toLowerCase()) throw new Error(`Pull request is in ${pr.repo}, but this board's remote is ${repo}`);
-    this.db.prepare("UPDATE cards SET prOverrideUrl=?, prNumber=?, prUrl=?, prState=NULL, prChecks=NULL, prError=NULL, prUnresolvedThreads=0, updatedAt=? WHERE id=?")
-      .run(value || null, pr?.number ?? null, value || null, now(), cardId);
+    this.lifecycle.apply(cardId, { type: "override", url: value || null, number: pr?.number ?? null });
     return this.getCard(cardId)!;
   }
   /** `threads` is the count of unresolved review threads when they alone block the merge (`prUnresolvedThreads`). */
@@ -508,12 +506,7 @@ export class Board {
    * commit Topiary pushed for this run (origin's branch was already ahead, or the run changed nothing).
    */
   recordPullRequestPush(cardId: string, runId: string, sha: string | null, failed: boolean | null = null): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      this.db.prepare("UPDATE cards SET prPushedRunId=?, prPushedSha=? WHERE id=?").run(runId, sha, cardId);
-      if (failed !== null) this.settleConflictRepair(cardId, runId, failed);
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+    this.lifecycle.apply(cardId, { type: "record-pr-push", runId, sha, failed });
   }
   /** `gh pr merge` refused to merge the PR at `head`; Topiary does not try that head again. */
   recordAutoMergeRefusal(cardId: string, head: string, error: string): void {
@@ -557,12 +550,22 @@ export class Board {
   }
   /**
    * A pre-push hook refused the push of `sha` (source "push"), or a commit hook refused the commit (source "commit",
-   * with no sha): keep its output for the card's next run. Unlike CI rounds this is not counted here; Approve rounds
-   * wait for the operator, and `Readiness` limits the send-backs it makes from Review.
+   * with no sha): keep its output for the card's next run.
    */
   recordPushFailure(cardId: string, sha: string, output: string, source: "push" | "commit" = "push"): void {
-    this.db.prepare("INSERT INTO ci_feedback(cardId, headSha, failures, createdAt, source) VALUES (?, ?, ?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET headSha=excluded.headSha, failures=excluded.failures, createdAt=excluded.createdAt, source=excluded.source")
-      .run(cardId, sha, redact(output).slice(-20_000), now(), source);
+    this.lifecycle.apply(cardId, { type: "hook-refused", sha, output, source });
+  }
+  hookSendBacksCapped(cardId: string): boolean { return hookSendBacksCapped(this.db, cardId); }
+
+  /** Ends the refusing operation and, when admitted, claims the hook fix in the same transaction. */
+  finishHook(op: Operation, hook: HookRefusal, intent?: StartIntent): Run | undefined {
+    const started = this.transaction(() => {
+      const claim = intent && this.claimEvent(op.cardId, intent);
+      if (this.lifecycle.end(op, { hook: { ...hook, claim } }) && claim) return this.getRun(claim.runId);
+      return undefined;
+    });
+    if (started) this.notifyRun("started", started);
+    return started;
   }
   /**
    * The PR conflicts with main and the conflict is small enough to repair unattended: count a repair round, keep the
@@ -696,7 +699,7 @@ export class Board {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       const card = this.getCard(cardId), run = this.listRuns(cardId)[0];
-      if ((card?.status !== "review" && card?.status !== "failed") || !run || (card.prNumber !== null && this.settledPullRequest(cardId) === card.prNumber) || card.locallyMerged || this.approvalPending(cardId))
+      if ((card?.status !== "review" && card?.status !== "failed") || !run || (card.prNumber !== null && this.settledPullRequest(cardId) === card.prNumber) || card.locallyMerged || this.worktreeHeld(cardId) || this.approvalPending(cardId))
         throw new Error("Card changed during pull request reconciliation");
       this.db.prepare(`INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt, prNumber) VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
@@ -717,7 +720,7 @@ export class Board {
    */
   beginFinishedCleanup(cardId: string): boolean {
     const status = this.getCard(cardId)?.status;
-    if (this.cleaningUp.has(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
+    if (this.cleaningUp.has(cardId) || this.worktreeHeld(cardId) || this.approvalPending(cardId) || (status !== "done" && status !== "archived")) return false;
     this.cleaningUp.add(cardId);
     return true;
   }
@@ -728,26 +731,6 @@ export class Board {
         AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE external_integrations.cardId=cards.id)
       ORDER BY cards.updatedAt, cards.rowid`).all(repo) as { cardId: string; candidate: string; runId: string }[];
     return rows.map(row => ({ card: this.getCard(row.cardId)!, candidate: row.candidate, runId: row.runId }));
-  }
-  /**
-   * A locally merged card was published as a pull request: drop the local integration record and move it back to
-   * Review, linked to the PR, so the PR poller takes it to Done once the PR merges.
-   */
-  recordPublishedLocalMerge(cardId: string, candidate: string, pr: { number: number; url: string }): Card {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const card = this.getCard(cardId);
-      const approval = this.db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
-      if (card?.status !== "done" || approval?.candidate !== candidate) throw new Error("Card changed while publishing; reload it and retry");
-      if (this.cleaningUp.has(cardId)) throw new Error("Topiary is removing this finished card's worktree; publish it once that finishes");
-      this.db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
-      this.db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
-        .run(pr.number, pr.url, approval.runId, now(), cardId);
-      this.explain(cardId, `Local merge published as pull request #${pr.number}; Done again once it merges`);
-      this.clearMergeFailure(cardId);
-      this.db.exec("COMMIT");
-      return this.getCard(cardId)!;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
   }
   /** A PR closed without merging needs the operator: the card fails with the reason. */
   closePullRequestUnmerged(cardId: string, text: string): Card {
@@ -824,7 +807,7 @@ export class Board {
   }
   /** Marks the card's pull request as being merged, until `endAutoMerge`, so no run starts on it. False when it already is. */
   beginAutoMerge(cardId: string): boolean {
-    if (this.merging.has(cardId)) return false;
+    if (this.merging.has(cardId) || this.worktreeHeld(cardId)) return false;
     this.merging.add(cardId);
     return true;
   }
@@ -1099,9 +1082,10 @@ export class Board {
    */
   claimAutoPullRequest(cardId: string, runId: string): boolean {
     if (!this.listAutoPullRequestCandidates().some(item => item.card.id === cardId && item.run.id === runId)) return false;
-    const claimed = this.db.prepare("INSERT OR IGNORE INTO auto_pull_requests(runId, cardId, at) VALUES (?, ?, ?)").run(runId, cardId, now()).changes === 1;
-    if (claimed) this.holdAgentSlot(`pull-request:${runId}`);
-    return claimed;
+    try { this.lifecycle.apply(cardId, { type: "claim-auto-pr", runId }); }
+    catch (error) { if (error instanceof LifecycleRefusal) return false; throw error; }
+    this.holdAgentSlot(`pull-request:${runId}`);
+    return true;
   }
   /** The automatic pull request `claimAutoPullRequest` started has opened or failed, and its agent slot is free. */
   finishAutoPullRequest(runId: string): void { this.releaseAgentSlot(`pull-request:${runId}`); }
@@ -1179,14 +1163,6 @@ export class Board {
     const facts = this.reviewFacts(repoBoard, cardId, run);
     return !!facts && awaitsAutoReview(facts);
   }
-  /** A human PR approval spans async GitHub checks. Claim the card before the first await. */
-  async withPullRequestApproval<T>(cardId: string, approve: () => Promise<T>): Promise<T> {
-    const run = this.listRuns(cardId)[0];
-    if (run && this.getAutoReviewJob(run.id)?.state === "running") throw new Error("Agent review is in progress; wait for its result");
-    if (this.approvingPullRequests.has(cardId)) throw new Error("Approval is already in progress");
-    this.approvingPullRequests.add(cardId);
-    try { return await approve(); } finally { this.approvingPullRequests.delete(cardId); }
-  }
   /** `awaitsAutoReview` before its job is counted: whether an agent review of the run may be queued at all. */
   private reviewable(repoBoard: RepoBoard, cardId: string, run: Run): boolean {
     const facts = this.reviewFacts(repoBoard, cardId, run);
@@ -1198,7 +1174,7 @@ export class Board {
     if (!repoBoard.autoReviewEnabled || run.status !== "review") return undefined;
     return {
       board: repoBoard, run, job: this.getAutoReviewJob(run.id), approval: this.getApproval(cardId) ? "pending" : null, mergeFailure: !!this.getMergeFailure(cardId),
-      requestedChanges: this.hasRequestedChanges(cardId, run.id), draftComments: this.hasDraftReviewComments(cardId, run.id), approvingPullRequest: this.approvingPullRequests.has(cardId),
+      requestedChanges: this.hasRequestedChanges(cardId, run.id), draftComments: this.hasDraftReviewComments(cardId, run.id),
       hold: this.lifecycle.holdKind(cardId),
     };
   }
@@ -2047,11 +2023,19 @@ export class Board {
   }
   /** Holds the card before Approve's first Git call, and returns the release for this operation only. */
   hold(cardId: string): () => void {
-    if (this.settlingPullRequests.has(cardId)) throw new Error("Topiary is checking the card's pull request; wait for it to finish");
-    const op = this.lifecycle.begin(cardId, "approve");
+    const op = this.beginApproval(cardId);
     return () => { this.lifecycle.end(op); };
   }
+  async holdForApproval(cardId: string): Promise<() => void> {
+    const op = await this.lifecycle.whenFree(cardId, "approve", () => this.beginApproval(cardId));
+    return () => { this.lifecycle.end(op); };
+  }
+  private beginApproval(cardId: string): Operation {
+    if (this.settlingPullRequests.has(cardId)) throw new Error("Topiary is checking the card's pull request; wait for it to finish");
+    return this.lifecycle.begin(cardId, "approve");
+  }
   held(cardId: string): boolean { return this.lifecycle.holdKind(cardId) === "approve"; }
+  worktreeHeld(cardId: string): boolean { return !!this.lifecycle.holdKind(cardId); }
   /** Whether Approve holds a card on `repo`'s board. */
   private approveRunningOn(repo: string): boolean {
     for (const cardId of this.lifecycle.holding("approve")) if (this.getCard(cardId)?.repo === repo) return true;
@@ -2137,21 +2121,24 @@ export class Board {
    * machine's run counts in the same transaction as the claim. An intent-less claim is a start from the slot queue.
    */
   claim(cardId: string, intent: StartIntent = { kind: "queued" }): Run {
-    const id = randomUUID();
-    this.transaction(() => {
-      const card = this.getCard(cardId);
-      if (!card) throw new Error("Card not found");
-      const repoBoard = this.boardForRepo(card.repo);
-      this.lifecycle.apply(cardId, { type: "claim", ...intent, runId: id, limits: {
-        board: repoBoard?.autoPickupEnabled && atRunCapacity(repoBoard, this.runningCount(card.repo)) ? `Repository is at its ${repoBoard.pickupConcurrency}-run concurrency limit` : null,
-        machine: this.atMachineCapacity() ? `Topiary is at its limit of ${machineAgentLimit(this.getSettings().maxActiveAgents)} agents at once across all boards` : null,
-        // Read only for pickup: it counts the work waiting for an agent slot on every board.
-        pickupBlocked: intent.kind === "pickup" && (!repoBoard?.autoPickupEnabled || !!this.autoStartRefusal(repoBoard) || !!repoBoard.integrationError || !!this.autoPickupBlocker(repoBoard)),
-      } });
+    const id = this.transaction(() => {
+      const claim = this.claimEvent(cardId, intent);
+      this.lifecycle.apply(cardId, claim);
+      return claim.runId;
     });
     const started = this.getRun(id)!;
     this.notifyRun("started", started);
     return started;
+  }
+  private claimEvent(cardId: string, intent: StartIntent) {
+    const card = this.getCard(cardId);
+    if (!card) throw new Error("Card not found");
+    const repoBoard = this.boardForRepo(card.repo);
+    return { type: "claim" as const, ...intent, runId: randomUUID(), limits: {
+      board: repoBoard?.autoPickupEnabled && atRunCapacity(repoBoard, this.runningCount(card.repo)) ? `Repository is at its ${repoBoard.pickupConcurrency}-run concurrency limit` : null,
+      machine: this.atMachineCapacity() ? `Topiary is at its limit of ${machineAgentLimit(this.getSettings().maxActiveAgents)} agents at once across all boards` : null,
+      pickupBlocked: intent.kind === "pickup" && (!repoBoard?.autoPickupEnabled || !!this.autoStartRefusal(repoBoard) || !!repoBoard.integrationError || !!this.autoPickupBlocker(repoBoard)),
+    } };
   }
   /** Attaches a reason to the status change the card_status_events trigger just recorded for this card. */
   private explain(cardId: string, text: string): void {

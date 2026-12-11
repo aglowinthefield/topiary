@@ -1,4 +1,4 @@
-import type { Board } from "./board.js";
+import { DrainingError, type Board, type Card } from "./board.js";
 import { LifecycleRefusal } from "./lifecycle.js";
 import { atRunCapacity } from "./repo-limits.js";
 import { sendBackReason } from "./auto-review.js";
@@ -10,24 +10,46 @@ import type { Worker } from "./worker.js";
 // pull request waiting for an agent slot holds it against pickup (see autoStartRefusal), so finishing work goes first.
 export class AutoPickup {
   private timer?: ReturnType<typeof setInterval>;
+  private readonly waiting = new Set<string>();
+  private stopped = false;
   constructor(private readonly board: Board, private readonly worker: Worker) {}
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => this.tick(), 2000);
     this.tick();
   }
-  shutdown(): void { if (this.timer) clearInterval(this.timer); this.timer = undefined; }
+  shutdown(): void { if (this.timer) clearInterval(this.timer); this.timer = undefined; this.stopped = true; }
+
+  /** Wait only on the held card, once across repeated ticks. A refused hold (such as a push) is tried next tick. */
+  private startWhenFree(card: Card, start: (current: Card, waited?: true) => void): void {
+    if (this.waiting.has(card.id)) return;
+    if (!this.board.worktreeHeld(card.id)) { start(card); return; }
+    this.waiting.add(card.id);
+    void this.board.lifecycle.whenFree(card.id, "claim", () => {
+      if (this.stopped || this.board.worktreeHeld(card.id)) return;
+      const current = this.board.getCard(card.id);
+      if (current?.attempts === card.attempts) start(current, true);
+    }).catch(error => console.error(`[pickup] could not retry card ${card.id}: ${String(error)}`))
+      .finally(() => this.waiting.delete(card.id));
+  }
 
   tick(): void {
+    if (this.stopped) return;
     // A refused push that hit the run limit goes first: the operator already asked for it by approving.
     for (const card of this.board.listWaitingHookFixes()) {
       // Its hook output stays recorded until the card's dependencies are Done, as a queued start does below.
       if (card.blocked) continue;
-      try {
-        this.worker.startHookFix(card);
-      } catch (error) {
-        this.board.noteCard(card.id, `Could not send the refused push's hook output to the agent: ${error instanceof Error ? error.message : String(error)}`);
-      }
+      this.startWhenFree(card, (fresh, waited) => {
+        if (waited) {
+          const source = this.board.getCiFeedback(card.id)?.source;
+          if (fresh.status !== "review" || (source !== "push" && source !== "commit")) return;
+        }
+        try { this.worker.startHookFix(fresh); }
+        catch (error) {
+          this.board.noteCard(card.id, `Could not send the refused push's hook output to the agent: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      });
     }
     // So does a reviewer send-back or a person's requested changes the run limit refused: the card is mid-review, and the
     // changes wait on its run.
@@ -44,17 +66,21 @@ export class AutoPickup {
       // claimed meanwhile, so it holds no slot and adds no attempt.
       if (card.blocked) continue;
       if ((repoBoard.autoPickupEnabled && atRunCapacity(repoBoard, this.board.runningCount(card.repo))) || this.board.atMachineCapacity()) continue;
-      try {
-        this.worker.start(card, { kind: "queued", why });
-      } catch (error) {
-        // A full run limit or an unfinished dependency keeps the entry; any other refusal drops it.
-        if (error instanceof LifecycleRefusal && error.wait) continue;
-        this.board.cancelQueuedStart(card.id);
-        // A reviewer send-back that cannot start becomes a handoff, so the card's pull request carries the findings.
-        const runId = this.board.listRuns(card.id)[0]?.id;
-        if (why === sendBackReason && card.status === "review" && runId) this.board.handOffSendBack(runId, "no rerun could be started");
-        this.board.noteCard(card.id, `Topiary could not start the queued attempt: ${error instanceof Error ? error.message : String(error)}. Run it again, or review it yourself.`);
-      }
+      this.startWhenFree(card, (fresh, waited) => {
+        if (waited && (!this.board.lifecycle.facts(card.id)?.queued?.untilSlot || !["ready", "failed", "review"].includes(fresh.status) ||
+          fresh.blocked || fresh.reviewWait === "github" || !this.board.boardForRepo(fresh.repo))) return;
+        try {
+          this.worker.start(fresh, { kind: "queued", why });
+        } catch (error) {
+          // Capacity, a dependency, or another restart keeps the authorized start.
+          if ((error instanceof LifecycleRefusal && error.wait) || error instanceof DrainingError) return;
+          this.board.cancelQueuedStart(card.id);
+          // A reviewer send-back that cannot start becomes a handoff, so the card's pull request carries the findings.
+          const runId = this.board.listRuns(card.id)[0]?.id;
+          if (why === sendBackReason && fresh.status === "review" && runId) this.board.handOffSendBack(runId, "no rerun could be started");
+          this.board.noteCard(card.id, `Topiary could not start the queued attempt: ${error instanceof Error ? error.message : String(error)}. Run it again, or review it yourself.`);
+        }
+      });
     }
     const pickupBoards = this.board.listBoards().filter(item => item.autoPickupEnabled);
     for (const repoBoard of pickupBoards) {
@@ -71,18 +97,24 @@ export class AutoPickup {
     const byBoard = new Map<string, ReturnType<Board["listAutoPickupCandidates"]>>();
     for (const item of this.board.listAutoPickupCandidates(waiting)) byBoard.set(item.board.id, [...byBoard.get(item.board.id) ?? [], item]);
     for (const [boardId, candidates] of byBoard) {
-      for (const { card, board: repoBoard } of candidates) {
+      for (const { card } of candidates) {
         // Read fresh each time: every start uses a slot and a daily start, and spend moves.
-        const refusal = this.board.autoStartRefusal(this.board.getBoard(boardId) ?? repoBoard, waiting);
-        if (refusal) break;
-        try {
-          console.log(`[pickup ${repoBoard.repo}] starting card ${card.id.slice(0, 8)} "${card.title.slice(0, 60)}"`);
-          this.worker.start(card, { kind: "pickup" });
-        } catch (error) {
-          console.error(`[pickup ${repoBoard.repo}] could not start card ${card.id.slice(0, 8)}: ${String(error)}`);
-          this.board.pauseAutoPickup(boardId, `Could not start ${card.title}: ${String(error)}`);
-          break;
-        }
+        const repoBoard = this.board.getBoard(boardId);
+        if (!repoBoard?.autoPickupEnabled || this.board.autoStartRefusal(repoBoard, waiting)) break;
+        this.startWhenFree(card, (fresh, waited) => {
+          if (waited) {
+            const current = this.board.getBoard(boardId);
+            if (fresh.status !== "ready" || fresh.blocked || !current?.autoPickupEnabled || current.integrationError || this.board.autoStartRefusal(current)) return;
+          }
+          try {
+            console.log(`[pickup ${repoBoard.repo}] starting card ${fresh.id.slice(0, 8)} "${fresh.title.slice(0, 60)}"`);
+            this.worker.start(fresh, { kind: "pickup" });
+          } catch (error) {
+            if ((error instanceof LifecycleRefusal && error.wait) || error instanceof DrainingError) return;
+            console.error(`[pickup ${repoBoard.repo}] could not start card ${fresh.id.slice(0, 8)}: ${String(error)}`);
+            this.board.pauseAutoPickup(boardId, `Could not start ${fresh.title}: ${String(error)}`);
+          }
+        });
       }
     }
   }

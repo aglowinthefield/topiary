@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { approvalInProgress, Board, RunLimitError, type AutoReviewJob, type Card } from "./board.js";
+import type { HookRefusal, Operation, PushSource } from "./lifecycle.js";
 import { loopGuards } from "./repo-limits.js";
 import { mergesLocally } from "../shared/card-state.js";
 import { boardGithubRepo, changedPaths, fetchOrigin, pushToPullRequest, repairStillConflicts, syncKnownGaps, type GitHub, type PullRequest, postPullRequestComment, updatePullRequestStatus } from "./github.js";
@@ -403,9 +404,8 @@ export class Integration {
   private progress = new Map<string, PushProgress>();
   /** Each repository's last queued Approve, settled or not; see `inTurn`. */
   private turns = new Map<string, Promise<void>>();
-  /** Cards whose pull request Topiary is pushing or checking; a local Approve waits for them (see `holding`). */
-  private hookChecks = new Set<string>();
-  private pullRequestWork = new Set<string>();
+  /** Starts the implementer after a hook-refused outcome has run the normal claim guards. */
+  startHookFix?: (op: Operation, hook: HookRefusal) => boolean;
   /** Review records being posted on pull requests Topiary opened; see `reviewRecordsPosted`. */
   private postingRecords = new Set<Promise<void>>();
   /** Non-blocking problems seen while approving, such as an offline fetch. Kept for inspection; also logged. */
@@ -441,10 +441,6 @@ export class Integration {
 
   /** Runs `work` as a tracked push of `cardId`: steps and push output go to `pushProgress`, and so does the outcome. */
   private async trackPush<T>(cardId: string, work: (step: (name: string) => void, push: (cwd: string, refspec: string, flags?: string[]) => Promise<boolean>) => Promise<T>): Promise<T> {
-    // Before any Git call: a local Approve of the card (a board switched from local merges) must not run beside it.
-    if (this.board.approvalPending(cardId)) throw new Error(approvalInProgress);
-    if (this.pullRequestWork.has(cardId)) throw new Error("A push is already in progress");
-    this.pullRequestWork.add(cardId);
     const entry: PushProgress = { step: "Starting", log: [], startedAt: new Date().toISOString(), finishedAt: null, error: null };
     this.progress.set(cardId, entry);
     const step = (name: string) => { entry.step = name; };
@@ -461,7 +457,6 @@ export class Integration {
       throw error;
     } finally {
       entry.finishedAt = new Date().toISOString();
-      this.pullRequestWork.delete(cardId);
     }
   }
 
@@ -851,7 +846,9 @@ export class Integration {
     if (run?.status !== "review") return result("current", "");
     // GitHub already tests an open pull request against main, and Topiary sends its conflicts back from there.
     if (card.prState === "OPEN" || card.prOverrideUrl) return result("current", "");
-    const busy = () => this.board.approvalPending(card.id) ? "an approval is in progress" : this.board.getAutoReviewJob(run.id)?.state === "running" ? "an agent review is in progress" : "";
+    const busy = () => this.board.approvalPending(card.id) ? "an approval is in progress" :
+      this.board.worktreeHeld(card.id) ? "a push or worktree check is in progress" :
+      this.board.getAutoReviewJob(run.id)?.state === "running" ? "an agent review is in progress" : "";
     // Its worktree is in use. It is brought up to date once that finishes; see `retryDeferredDependents`.
     const defer = () => {
       const why = busy();
@@ -904,7 +901,7 @@ export class Integration {
   private async checkReviewConflict(card: Card, main: string): Promise<void> {
     const run = this.board.listRuns(card.id)[0];
     if (run?.status !== "review") return;
-    const busy = () => this.board.approvalPending(card.id) || this.board.getAutoReviewJob(run.id)?.state === "running";
+    const busy = () => this.board.worktreeHeld(card.id) || this.board.approvalPending(card.id) || this.board.getAutoReviewJob(run.id)?.state === "running";
     // Its worktree is in use: the auto-review tick checks it against the main of that moment once it is free.
     if (busy()) { this.board.deferConflictCheck(card.id); return; }
     this.board.clearDeferredConflictCheck(card.id);
@@ -1016,22 +1013,23 @@ export class Integration {
    * the commit whose pre-push hook passed, or null; pushing exactly that commit skips the hook.
    * `handoff` puts the agent reviewer's findings first in a new PR or in a comment on an existing one.
    */
-  async openPullRequest(card: Card, reviewedFingerprint: string, github: GitHub, draft?: { title: string; body: string }, pushedBy: "operator" | "ci-fix" | "agent-review" | "auto-pull-request" = "operator", prechecked?: () => Promise<string | null>, handoff?: string): Promise<Card> {
-    const repoBoard = this.board.boardForRepo(card.repo);
-    if (repoBoard?.integration !== "github-pr") throw new Error("This board merges locally; use Approve and merge into local main");
-    if (this.board.mergeUnsettled(card.id)) throw new Error("This pull request has merged; wait for GitHub sync to finish");
-    if (card.prOverrideUrl) throw new Error(`This card is linked to ${card.prOverrideUrl}. Topiary only pushes topiary/${card.id}; update that pull request yourself, or clear the link`);
-    const slug = boardGithubRepo(repoBoard);
+  async openPullRequest(card: Card, reviewedFingerprint: string, github: GitHub, draft?: { title: string; body: string }, pushedBy: PushSource = "operator", prechecked?: () => Promise<string | null>, handoff?: string): Promise<Card> {
+    const runId = this.board.listRuns(card.id)[0]?.id;
+    // Drop any queued check and capture the result of a running one before taking the push slot.
+    // The start revalidates the run after waiting; taking the slot before prechecked would deadlock.
+    const passed = prechecked ? await prechecked() : null;
+    const input = { runId, source: pushedBy };
+    const op = this.board.lifecycle.holdKind(card.id)
+      ? await this.board.lifecycle.beginWhenFree(card.id, "push", input)
+      : this.board.lifecycle.begin(card.id, "push", input);
     /** Posts the review record of a pull request this opened, after the hold ends. */
     let publish: (() => Promise<void>) | undefined;
     const open = () => this.trackPush(card.id, async (step, push) => {
+      card = this.board.getCard(card.id)!;
+      const repoBoard = this.board.boardForRepo(card.repo)!;
+      const slug = boardGithubRepo(repoBoard);
       step("Checking GitHub access");
       await github.check();
-      let passed: string | null = null;
-      if (prechecked) {
-        step("Waiting for the hook check that started when the run reached Review");
-        passed = await prechecked();
-      }
       const { repo, worktree, run } = this.location(card);
       if (this.board.hasRequestedChanges(card.id, run.id)) throw new Error("Changes requested; review a new attempt before approving");
       if (this.board.hasDraftReviewComments(card.id, run.id)) throw new Error("Submit or remove draft review comments before approving");
@@ -1052,6 +1050,8 @@ export class Integration {
       if (!hasOpenPr) refuseTitle(worktree, title, "Edit the title in the Approve dialog");
       if (draft && !title) throw new Error("Pull request title is required");
       step("Committing the reviewed work");
+      if (pushedBy === "operator" && this.snapshot(card, false).fingerprint !== reviewedFingerprint)
+        throw new Error("Work changed since review; refresh the diff before approving");
       const candidate = await this.commitReviewed(card, worktree, inspected.tree);
       if (!git("integration.openPullRequest.rev-list", repo, "rev-list", "refs/remotes/origin/main.." + candidate)) throw new Error("This card has no commits that are not already on origin/main");
       const state = remoteBranchState(repo, branch, candidate, null);
@@ -1111,21 +1111,41 @@ export class Integration {
         try { if (live.isDraft) await github.ready(slug, pr.number); }
         catch (error) { throw new Error(`The agent reviewer approved, but Topiary could not mark draft pull request #${pr.number} ready for review: ${error instanceof Error ? error.message : String(error)}. Approve marks it ready`); }
       }
-      this.board.recordPullRequest(card.id, { number: pr.number, url: pr.url, state: "OPEN" });
       // Only a commit Topiary's push put on origin counts (delivery/I5): when origin was ahead, or already held this exact
       // commit, its head may be someone else's. An up-to-date push keeps a push Topiary made earlier for this same attempt.
       const earlier = this.board.getCard(card.id);
       const verified = this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl && state === "push" && (updated || (earlier?.prPushedRunId === run.id && earlier.prPushedSha === candidate));
-      this.board.recordPullRequestPush(card.id, run.id, verified ? candidate : null, failedRepair);
+      this.board.lifecycle.end(op, { push: { pr, runId: run.id, sha: verified ? candidate : null, failed: failedRepair } });
       // A new pull request gets the whole record. A push to an open one may carry fixes its reviews confirmed, so the
       // GitHub sync settles their threads against the new head.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, run.id, state === "on-origin" ? undefined : candidate);
       else this.board.queueReviewThreads(card.id);
       return this.board.getCard(card.id)!;
     });
-    const opened = await (pushedBy === "operator" ? this.board.withPullRequestApproval(card.id, open) : open());
-    this.postInBackground(publish);
-    return opened;
+    try {
+      const opened = await open();
+      this.postInBackground(publish);
+      return opened;
+    } catch (error) {
+      if (!(error instanceof PushHookError)) throw error;
+      const hook = { source: "push", sha: error.sha, output: error.output, pushedBy } as const;
+      const capped = pushedBy !== "operator" && this.board.hookSendBacksCapped(card.id);
+      if (!this.startHookFix || capped) {
+        this.board.finishHook(op, hook);
+        if (capped) throw new Error(`${error.message}\n\nTopiary reached the hook send-back limit. Approve to retry.`);
+        throw error;
+      }
+      let started: boolean;
+      try { started = this.startHookFix(op, hook); }
+      catch (startError) {
+        throw new Error(`${error.message}\n\nTopiary could not send it back to the agent: ${startError instanceof Error ? startError.message : String(startError)}`);
+      }
+      if (started) return this.board.getCard(card.id)!;
+      this.board.noteCard(card.id, "The pre-push hook refused the push. Its output goes to the agent once a run can start.");
+      throw new Error(`${error.message}\n\nTopiary cannot start a run yet, so it sends this to the agent as soon as one can start.`);
+    } finally {
+      this.board.lifecycle.end(op);
+    }
   }
 
   /**
@@ -1167,13 +1187,6 @@ export class Integration {
    * A hook that rewrites files (a formatter) changes the diff under review, which then shows its changes.
    */
   async checkHooks(card: Card, signal: AbortSignal, step: (text: string) => void): Promise<{ candidate: string; state: "passed" | "unchecked"; detail: string }> {
-    if (this.board.approvalPending(card.id)) throw new Error(approvalInProgress);
-    if (this.hookChecks.has(card.id)) throw new Error("A hook check is already in progress");
-    this.hookChecks.add(card.id);
-    try { return await this.commitAndDryRunPush(card, signal, step); }
-    finally { this.hookChecks.delete(card.id); }
-  }
-  private async commitAndDryRunPush(card: Card, signal: AbortSignal, step: (text: string) => void): Promise<{ candidate: string; state: "passed" | "unchecked"; detail: string }> {
     const { worktree } = this.location(card);
     await gitAsync(worktree, ["add", "-A"], signal);
     if (await hasStagedChanges(worktree)) {
@@ -1277,6 +1290,7 @@ export class Integration {
     if (card.prOverrideUrl) throw new Error(`This card is linked to ${card.prOverrideUrl}. Topiary only pushes topiary/${card.id}; clear the link first`);
     const slug = boardGithubRepo(repoBoard);
     let publish: (() => Promise<void>) | undefined;
+    const op = this.board.lifecycle.begin(card.id, "publish");
     const published = await this.trackPush(card.id, async (step, push) => {
       step("Checking GitHub access");
       await github.check();
@@ -1298,10 +1312,10 @@ export class Integration {
         const head = existing.headRefOid ?? "";
         if (head !== candidate && !(head && hasCommit("integration.publishLocalMerge.has-merged-head", repo, head) && isAncestor("integration.publishLocalMerge.merged-head", repo, candidate, head)))
           throw new Error(`Pull request #${existing.number} from ${branch} merged without this card's approved commit, so Topiary opened no other from that branch. Open one by hand and link it to the card`);
-        const result = { card: this.board.recordPublishedLocalMerge(card.id, candidate, existing), main: await this.mainRecovery(repo) };
-        this.board.recordPullRequest(card.id, { number: existing.number, url: existing.url, state: "MERGED" });
         restoreWorktree(repo, this.dataDir, card.id);
-        return { ...result, card: this.board.getCard(card.id)! };
+        this.board.lifecycle.end(op, { publish: { candidate, pr: { ...existing, state: "MERGED" } } });
+        const cardAfter = this.board.getCard(card.id)!;
+        return { card: cardAfter, main: await this.mainRecovery(repo) };
       }
       const content = existing?.state === "OPEN" ? null : { title: cardTitle(card), body: card.body };
       if (content) refuseTitle(repo, content.title, "Rename the card so its title passes, then publish again");
@@ -1339,13 +1353,14 @@ export class Integration {
       }
       step("Opening the pull request");
       const pr = await this.ensurePullRequest(card, this.board.listRuns(card.id)[0]?.output ?? "", slug, github, state === "on-origin" ? null : { sha: toPush, why: merged ? `work the operator approved in Topiary and merged into local main earlier, merged with ${merged} commit${merged === 1 ? "" : "s"} already on the branch, now published as a pull request` : "work the operator approved in Topiary and merged into local main earlier, now published as a pull request" }, content);
-      const result = { card: this.board.recordPublishedLocalMerge(card.id, candidate, pr), main: await this.mainRecovery(repo) };
       // Back in Review, the card needs the worktree a finished card may have lost.
       restoreWorktree(repo, this.dataDir, card.id);
       // The approval's attempt, which may be older than the card's latest.
       if (pr.opened) publish = () => this.publishReviewRecord(github, slug, card, pr.number, merge.runId, state === "on-origin" ? undefined : toPush);
-      return result;
-    });
+      this.board.lifecycle.end(op, { publish: { candidate, pr } });
+      const cardAfter = this.board.getCard(card.id)!;
+      return { card: cardAfter, main: await this.mainRecovery(repo) };
+    }).finally(() => { this.board.lifecycle.end(op); });
     this.postInBackground(publish);
     return published;
   }
@@ -1531,12 +1546,11 @@ export class Integration {
   }
   /**
    * Runs `work` with the card held (see `Board.hold`) from before its first Git call until it settles, so no run,
-   * close, comment or agent review can change the card while Approve awaits Git. Refused while Topiary pushes or checks
-   * the card's pull request, which a board switched from pull requests may still be doing.
+   * close, comment or agent review can change the card while Approve awaits Git. Approve waits out a readiness check
+   * and refuses while a push holds the slot.
    */
   private async holding<T>(cardId: string, work: (release: () => void) => Promise<T>): Promise<T> {
-    if (this.hookChecks.has(cardId) || this.pullRequestWork.has(cardId)) throw new Error("Topiary is still pushing or checking this card's pull request; wait for it to finish");
-    const release = this.board.hold(cardId);
+    const release = await this.board.holdForApproval(cardId);
     try { return await work(release); }
     finally { release(); }
   }

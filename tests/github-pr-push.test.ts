@@ -12,7 +12,7 @@ import { draftPrompt, draftPullRequest, maxDraftSummaryChars, readPullRequestRul
 import type { Card, Run } from "../server/board.js";
 import { semanticTitleProblem } from "../src/pr-title.js";
 import { addSecret, addWebhookSecret } from "../server/secrets.js";
-import { fixture, type Fixture, git, commitArgs, waitFor, reviewedCard, approve, externalRow } from "./github-pr-fixture.js";
+import { fixture, type Fixture, git, commitArgs, waitFor, waitForRun, reviewedCard, approve, externalRow } from "./github-pr-fixture.js";
 
 // Drafting and pushing the PR: drafts from the repository's PR rules, refused pushes and gh errors, pre-push hooks and
 // readiness at Review, detecting whether a GitHub remote needs PRs, and publishing a card already merged into local main.
@@ -778,21 +778,26 @@ test("github-pr readiness: a hook refused at Review is sent back, two attempts i
   try {
     prePushHook(f, join(f.dir, "hook.log"), 1);
     const card = await reviewedCard(f);
-    const { readiness, sentBack } = readinessFor(f);
+    const sentBack: (PushHookError | CommitHookError)[] = [];
     const worker = new Worker(f.board, f.data, f.fakePi);
-    // Each refusal is checked on its own attempt; the stand-in records the send-back, so the next attempt starts here.
+    const readiness = new Readiness(f.board, new Integration(f.board, f.data), {
+      draft: async () => { throw new Error("No draft needed"); },
+      sendBack: (_card, error, op) => {
+        sentBack.push(error);
+        return worker.finishHookFailure(op, { source: "push", sha: "sha" in error ? error.sha : "", output: error.output });
+      },
+    });
     for (let attempt = 1; attempt <= 3; attempt++) {
-      if (attempt > 1) {
-        const run = worker.start(f.board.getCard(card.id)!);
-        await waitFor(() => f.board.getRun(run.id)?.status !== "running");
-      }
+      const checked = f.board.listRuns(card.id)[0];
       readiness.prepare(f.board.getCard(card.id)!);
-      await waitFor(() => readiness.status(card.id).hooks?.state === "failed");
-      assert.equal(readiness.status(card.id).hooks?.sentBack, attempt <= 2, `attempt ${attempt}`);
+      await Promise.resolve(); // Let the scheduled check take its slot before Approve asks for its result.
+      await readiness.passedCommit(card.id);
+      assert.equal(JSON.parse(f.board.getReadiness(checked.id) ?? "{}").hooks?.sentBack, attempt <= 2, `attempt ${attempt}`);
+      await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
     }
     assert.equal(sentBack.length, 2);
     assert.match(sentBack[0].output, /Unused files \(1\)/);
-    assert.ok(f.board.listCardEvents(card.id).some(event => /already sent it back 2 times/.test(event.reason)));
+    assert.ok(f.board.listCardEvents(card.id).some(event => /hook send-back limit was reached/.test(event.reason)));
     assert.equal(await readiness.passedCommit(card.id), null, "Approve runs the hook itself");
   } finally { f.cleanup(); }
 });
@@ -813,13 +818,16 @@ test("github-pr readiness: a commit hook refused at Review starts a run with its
     // Sends back as the server does, so each refusal starts the agent's next run.
     const readiness = new Readiness(f.board, new Integration(f.board, f.data), {
       draft: async () => ({ title: "feat: add feature", body: "Drafted", source: "agent", problem: "", templatePath: null, semantic: null }),
-      sendBack: (current, error) => { sentBack.push(error); return worker.sendBackHookFailure(current, "commit", "", error.output); },
+      sendBack: (_current, error, op) => { sentBack.push(error); return worker.finishHookFailure(op, { source: "commit", sha: "", output: error.output }); },
     });
     for (let attempt = 1; attempt <= 3; attempt++) {
       const runs = f.board.listRuns(card.id).length;
       readiness.prepare(f.board.getCard(card.id)!);
+      await Promise.resolve(); // Let the scheduled check take its slot before Approve asks for its result.
+      await readiness.passedCommit(card.id);
       if (attempt <= 2) {
-        await waitFor(() => f.board.listRuns(card.id).length > runs && f.board.listRuns(card.id)[0].status === "review");
+        assert.equal(f.board.listRuns(card.id).length, runs + 1);
+        await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
         assert.equal(sentBack.length, attempt);
         assert.equal(JSON.parse(f.board.getReadiness(f.board.listRuns(card.id)[1].id) ?? "{}").hooks?.hook, "commit");
         const prompt = readFileSync(promptFile, "utf8");
@@ -828,13 +836,13 @@ test("github-pr readiness: a commit hook refused at Review starts a run with its
         assert.doesNotMatch(prompt, /pre-push hook refused it/, "a refused commit has no SHA to name");
         assert.equal(f.board.getCiFeedback(card.id), undefined, "the output is handed over once");
       } else {
-        await waitFor(() => readiness.status(card.id).hooks?.state === "failed");
+        assert.equal(readiness.status(card.id).hooks?.state, "failed");
         assert.equal(readiness.status(card.id).hooks?.sentBack, false);
       }
     }
     assert.equal(sentBack.length, 2, "the third refusal in a row is left for a person");
     assert.equal(f.board.listRuns(card.id).length, 3);
-    assert.ok(f.board.listCardEvents(card.id).some(event => /commit hook refused this attempt at Review too\. Topiary already sent it back 2 times/.test(event.reason)));
+    assert.ok(f.board.listCardEvents(card.id).some(event => /commit hook refused again; the hook send-back limit was reached/.test(event.reason)));
     assert.equal(await readiness.passedCommit(card.id), null, "Approve runs the hooks itself");
   } finally { f.cleanup(); }
 });

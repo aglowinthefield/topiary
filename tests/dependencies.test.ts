@@ -112,15 +112,21 @@ test("a refused push waits with its hook output while a dependency is unfinished
     const child = item.card("Child"), parent = item.board.createCard({ title: "Parent", body: "", repo: item.repo, triage: true });
     item.board.finish(item.board.claim(child.id).id, "review");
     item.board.addDependency(child.id, parent.id);
-    assert.equal(item.worker.sendBackHookFailure(item.board.getCard(child.id)!, "push", "abc123", "lint failed"), false, "no run starts while blocked");
+    const op = item.board.lifecycle.begin(child.id, "push");
+    assert.equal(item.worker.finishHookFailure(op, { source: "push", sha: "abc123", output: "lint failed", pushedBy: "operator" }), false, "no run starts while blocked");
     item.pickup.tick();
     assert.equal(item.board.getCiFeedback(child.id)?.failures, "lint failed", "the hook output stays recorded");
     assert.equal(item.board.listRuns(child.id).length, 1);
     item.board.setStatus(parent.id, "done");
     item.pickup.tick();
     assert.equal(item.board.listRuns(child.id).length, 2, "the hook fix starts once the dependency is Done");
+    const started = item.board.listRuns(child.id)[0];
+    const finished = new Promise<void>(resolve => item.board.onRun((event, run) => {
+      if (event === "finished" && run.id === started.id) resolve();
+    }));
     item.release();
-    await waitFor(() => item.board.getCard(child.id)?.status === "review");
+    await finished;
+    assert.equal(item.board.getCard(child.id)?.status, "review");
   } finally { await item.close(); }
 });
 
