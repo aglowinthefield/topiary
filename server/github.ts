@@ -1,4 +1,4 @@
-import { restorableWorktree } from "./finished-worktrees.js";
+import { ensurePublishedWorktree, restorableWorktree } from "./finished-worktrees.js";
 import { execFile } from "node:child_process";
 import { command, worktrunkVersion } from "./platform.js";
 import { existsSync } from "node:fs";
@@ -13,6 +13,7 @@ import { adviseOnFirstLine } from "./failure-summary.js";
 import { conflictRepairRefusal, loopGuards } from "./repo-limits.js";
 import { redact } from "./secrets.js";
 import { moveRootMain, pendingRootMove } from "./root-main.js";
+import type { PushIntent } from "./lifecycle.js";
 
 // GitHub pull request integration. On a `github-pr` board a card is Done once its PR has merged on GitHub
 // and the merge commit is on origin/main. Local main is only ever fast-forwarded to origin/main.
@@ -20,7 +21,7 @@ import { moveRootMain, pendingRootMove } from "./root-main.js";
 
 export type PullRequest = {
   number: number; url: string; state: "OPEN" | "CLOSED" | "MERGED"; mergedAt: string | null;
-  mergeCommit: { oid: string } | null; headRefName: string; headRefOid?: string; isDraft?: boolean;
+  mergeCommit: { oid: string } | null; headRefName: string; headRefOid?: string; isDraft?: boolean; isCrossRepository?: boolean;
   statusCheckRollup?: Check[]; mergeable?: RepoPullRequest["mergeable"]; comments?: PrComment[];
   /**
    * The unresolved review threads when they are all that stops the merge: GitHub reports it BLOCKED with no review
@@ -554,7 +555,7 @@ ${checkFragment}`;
   }
   /** The newest PR whose head is `branch`, if any. */
   async findByBranch(repo: string, branch: string): Promise<PullRequest | undefined> {
-    const found = JSON.parse(await this.gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", prFields])) as PullRequest[];
+    const found = JSON.parse(await this.gh(["pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", prFields + ",isCrossRepository"])) as PullRequest[];
     return found[0];
   }
   /**
@@ -1113,6 +1114,8 @@ export class GitHubSync {
     try {
       const repo = boardGithubRepo(repoBoard);
       await this.github.check();
+      // An intent whose writer was still active before this fetch needs a later observation.
+      const pending = this.board.lifecycle.pendingPushes(repoBoard.repo).filter(intent => !this.board.worktreeHeld(intent.cardId));
       try { await fetchOrigin(repoBoard.repo); this.fetchFailingSince.delete(boardId); }
       catch (error) {
         const since = this.fetchFailingSince.get(boardId) ?? Date.now();
@@ -1124,6 +1127,7 @@ export class GitHubSync {
         return;
       }
       const syncStart = Date.now();
+      await this.recoverPushes(repoBoard, repo, pending);
       // main's checks drive the pause banner every pass, whether or not a card is ready to merge.
       if (repoBoard.autoMergeEnabled) await this.mergingPaused(repoBoard, repo);
       for (const pending of this.board.listPendingHandoffs(repoBoard.repo)) {
@@ -1134,7 +1138,7 @@ export class GitHubSync {
       for (const due of this.board.listReviewThreadsPending(repoBoard.repo)) {
         if (await this.settleReviewThreads(repoBoard.repo, repo, due.cardId, due.prNumber)) this.board.clearReviewThreadsPending(due.cardId, due.pending);
       }
-      await this.settleCards(repoBoard, repo);
+      await this.settleCards(repoBoard, repo, new Map(pending.map(intent => [intent.cardId, intent.id])));
       // After the fast-forward, not from `onMerged`: a card checked against main must see the main the merge produced.
       if (await fastForwardMain(repoBoard.repo)) {
         try { await this.onMainMoved(repoBoard.repo); }
@@ -1165,7 +1169,61 @@ export class GitHubSync {
       return false;
     }
   }
-  private async settleCards(repoBoard: RepoBoard, repo: string): Promise<void> {
+  /** Reconcile remote results only; recovery never repeats an authorized write or starts a run. */
+  private async recoverPushes(repoBoard: RepoBoard, repo: string, pending: PushIntent[]): Promise<void> {
+    const { lifecycle } = this.board;
+    for (const intent of pending) {
+      const { cardId, id: intentId } = intent;
+      if (this.board.worktreeHeld(cardId)) continue;
+      const current = () => !this.stopped && !this.board.worktreeHeld(cardId) && this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl;
+      if (intent.remoteUrl !== repoBoard.remoteUrl) {
+        if (current()) lifecycle.apply(cardId, { type: "recover-push", intentId, observation: { kind: "discard", note: "Topiary did not restore the interrupted push because the board's remote changed." } });
+        continue;
+      }
+      const branch = `topiary/${cardId}`, publish = intent.operation === "publish";
+      try {
+        const pr = await this.github.findByBranch(repo, branch);
+        if (!current()) continue;
+        const matches = pr && !pr.isCrossRepository && pr.headRefName === branch && pr.headRefOid === (intent.remoteHead ?? intent.expectedHead)
+          && intent.previousClosedPr !== pr.number && this.board.settledPullRequest(cardId) !== pr.number;
+        if (matches) {
+          if (publish && pr.state === "CLOSED") {
+            lifecycle.apply(cardId, { type: "recover-push", intentId, observation: { kind: "discard", note: `Pull request #${pr.number} closed before publication finished. Topiary kept the local merge; Publish again to open a pull request.` } });
+          } else if (publish) {
+            const op = lifecycle.beginPublishRecovery(cardId, intentId);
+            if (!op) continue;
+            try {
+              await ensurePublishedWorktree(repoBoard.repo, this.dataDir, cardId);
+              if (this.stopped) return;
+              lifecycle.end(op, { publish: { candidate: intent.approvalCandidate!, head: pr.headRefOid!, remoteUrl: intent.remoteUrl, intentId, pr } });
+            } finally { lifecycle.end(op); }
+          } else {
+            lifecycle.apply(cardId, { type: "recover-push", intentId, observation: { kind: "linked", pr } });
+          }
+          continue;
+        }
+        const remote = `refs/remotes/origin/${branch}`;
+        let present = true;
+        try { await git(repoBoard.repo, "show-ref", "--verify", "--quiet", remote); }
+        catch (error) { if ((error as { exitCode?: unknown }).exitCode !== 1) throw error; present = false; }
+        const onOrigin = present && await isAncestor(repoBoard.repo, intent.candidate, remote);
+        if (!current()) continue;
+        const retry = publish ? "Publish again" : "Review the branch and Approve again";
+        const observation = onOrigin
+          ? { kind: "park" as const, note: pr
+            ? `The interrupted push's commit is on origin, but pull request #${pr.number} does not match the push. ${retry} to continue.`
+            : `The interrupted push's commit is on origin without a pull request. ${retry} to open one.` }
+          : { kind: "discard" as const, note: `Topiary could not find the interrupted push's commit on origin or in a matching pull request. ${retry}.` };
+        lifecycle.apply(cardId, { type: "recover-push", intentId, observation });
+      } catch (error) {
+        if (this.stopped) return;
+        if (error instanceof GhSignedOutError) throw error;
+        console.error(`[sync ${repo}] could not recover the push for card ${cardId.slice(0, 8)}: ${reason(error)} (retrying)`);
+      }
+    }
+  }
+
+  private async settleCards(repoBoard: RepoBoard, repo: string, pending: ReadonlyMap<string, string>): Promise<void> {
     const cards = this.board.listPullRequestCards(repoBoard.repo);
     // Read config in the board's existing PR query (#204). An empty board or links only to other repos need a separate read.
     let read = repoBoard.mergeMethodChosen;
@@ -1181,7 +1239,7 @@ export class GitHubSync {
       try {
         const pr = found.get(card.id);
         if (pr instanceof Error) throw pr;
-        if (pr && this.board.getCard(card.id)?.attempts === card.attempts) await this.board.settlingPullRequest(card.id, () => this.settle(repoBoard, card, pr, prRepo(card, repo)));
+        if (pr && this.board.getCard(card.id)?.attempts === card.attempts) await this.board.settlingPullRequest(card.id, () => this.settle(repoBoard, card, pr, prRepo(card, repo), pending.get(card.id)));
       } catch (error) {
         if (error instanceof GhSignedOutError) throw error;
         if (this.board.held(card.id)) continue;
@@ -1189,9 +1247,22 @@ export class GitHubSync {
       }
     }
   }
-  private async settle(repoBoard: RepoBoard, card: Card, pr: PullRequest, repo: string): Promise<void> {
+  private async settle(repoBoard: RepoBoard, card: Card, pr: PullRequest, repo: string, pendingId?: string): Promise<void> {
     // A push or worktree writer owns the card: the next sync settles it.
     if (this.board.worktreeHeld(card.id) || this.ciPushes.has(card.id)) return;
+    const { lifecycle } = this.board, intent = lifecycle.pushIntent(card.id);
+    if (intent) {
+      // A terminal observation by PR number can settle the existing link without proving this push.
+      // Leave a matching head for recovery, which can attach the right run and receipt before settlement.
+      if (intent.id !== pendingId || intent.operation !== "review-push" || pr.state === "OPEN" || !pr.headRefOid ||
+          pr.headRefOid === (intent.remoteHead ?? intent.expectedHead) || card.prNumber !== pr.number) return;
+      const fresh = this.board.getCard(card.id);
+      if (fresh?.prNumber !== pr.number || fresh.prUrl !== card.prUrl || fresh.prOverrideUrl !== card.prOverrideUrl ||
+          this.board.getBoard(repoBoard.id)?.remoteUrl !== repoBoard.remoteUrl) return;
+      lifecycle.apply(card.id, { type: "recover-push", intentId: intent.id, observation: { kind: "discard",
+        note: `Pull request #${pr.number} ended at a different head. Topiary could not attribute the interrupted push to it.` } });
+      if (lifecycle.hasPushIntent(card.id)) return;
+    }
     // Checks GitHub could not return this time keep the card's last known state, and send nothing back or drop nothing.
     const checks = pr.checksError ? card.prChecks : checksState(pr);
     if (pr.state !== "MERGED" && card.prState === "MERGED" && card.prNumber === pr.number) return;
@@ -1670,7 +1741,7 @@ export class GitHubSync {
       const failed = await repairStillConflicts(card, run.id, worktree, unchangedHead ?? pr.headRefOid!);
       if (this.stopped || this.board.worktreeHeld(card.id) || this.board.getCard(card.id)?.status !== "review" ||
           this.board.listRuns(card.id)[0]?.id !== run.id) return true;
-      this.board.recordPullRequestPush(card.id, run.id, null, failed);
+      this.board.recordPullRequestPush(card.id, run.id, null, failed, pr.headRefOid);
       if (failed === false) return false; // Clean against the pinned tip; no human resolution needed.
       const report = (run.report ?? "").trim();
       const what = run.ciFix === 2 ? "conflict with main" : "CI failure";

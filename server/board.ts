@@ -437,7 +437,7 @@ export class Board {
     try {
       this.db.prepare("UPDATE boards SET remoteUrl=?, autoMergePausedSha=?, githubMainProtected=NULL, integrationNote='' WHERE id=?").run(value, sameRepo ? board.autoMergePausedSha : "", id);
       // A push to the old repository is not evidence about a matching head in the new one.
-      if (!sameRepo) this.db.prepare("UPDATE cards SET prPushedSha=NULL WHERE repo=? AND prPushedSha IS NOT NULL").run(board.repo);
+      if (!sameRepo) this.lifecycle.clearPushEvidence(board.repo);
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
     return this.getBoard(id)!;
@@ -505,8 +505,8 @@ export class Board {
    * Topiary pushed `runId`'s work to the card's PR. `sha` is the commit it pushed, or null when the PR head is not a
    * commit Topiary pushed for this run (origin's branch was already ahead, or the run changed nothing).
    */
-  recordPullRequestPush(cardId: string, runId: string, sha: string | null, failed: boolean | null = null): void {
-    this.lifecycle.apply(cardId, { type: "record-pr-push", runId, sha, failed });
+  recordPullRequestPush(cardId: string, runId: string, sha: string | null, failed: boolean | null = null, head = sha): void {
+    this.lifecycle.apply(cardId, { type: "record-pr-push", runId, sha, head, failed });
   }
   /** `gh pr merge` refused to merge the PR at `head`; Topiary does not try that head again. */
   recordAutoMergeRefusal(cardId: string, head: string, error: string): void {
@@ -1059,7 +1059,7 @@ export class Board {
     const attempts = this.db.prepare(`SELECT COUNT(*) AS n, SUM(claims.runId=?) AS tried FROM auto_pull_requests claims JOIN runs ON runs.id=claims.runId
       WHERE claims.cardId=? AND runs.attempt > COALESCE((SELECT attempt FROM runs WHERE id=?), 0)`).get(run.id, card.id, card.prPushedRunId ?? "") as { n: number; tried: number | null };
     return run.status === "review" && !!run.finishedAt && !!repoBoard.autoPullRequestEnabledAt && run.finishedAt > repoBoard.autoPullRequestEnabledAt &&
-      (!run.ciFix || this.autoReviewHandoff(run.id) !== null) && !card.prOverrideUrl && card.prPushedRunId !== run.id && !card.prClosedNumber && card.prState !== "MERGED" && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
+      (!run.ciFix || this.autoReviewHandoff(run.id) !== null) && !this.lifecycle.hasPushIntent(card.id) && !card.prOverrideUrl && card.prPushedRunId !== run.id && !card.prClosedNumber && card.prState !== "MERGED" && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
       !this.hasRequestedChanges(card.id, run.id) && !this.hasDraftReviewComments(card.id, run.id) && !this.agentReviewPending(repoBoard, card.id, run);
   }
   /** Whether the agent reviewer still has a say on this run before a pull request may open: it is queued, running, or sent the card back. */

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { join, normalize } from "node:path";
 import { promisify } from "node:util";
 import type { Board } from "./board.js";
 import { execFileSync } from "./blocking.js";
@@ -28,6 +29,28 @@ export function restoreWorktree(repo: string, dataDir: string, cardId: string): 
   return true;
 }
 const git = async (cwd: string, ...args: string[]) => (await run("git", ["-C", cwd, ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60_000 })).stdout.trim();
+
+/** Publication cannot go back to Review until its worktree exists. Git refuses a branch still registered elsewhere. */
+export async function ensurePublishedWorktree(repo: string, dataDir: string, cardId: string): Promise<void> {
+  const worktree = join(dataDir, "worktrees", cardId), branch = `topiary/${cardId}`;
+  const entry = await stat(worktree).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (entry?.isDirectory()) {
+    // A Git process cut off with the server can leave the directory behind before checkout completes.
+    const at = normalize(await realpath(worktree));
+    const registered = (await git(repo, "worktree", "list", "--porcelain", "-z")).split("\0\0").some(record => {
+      const [path, ...fields] = record.split("\0");
+      return path.startsWith("worktree ") && normalize(path.slice(9)) === at && fields.includes(`branch refs/heads/${branch}`)
+        && !fields.includes("locked initializing");
+    });
+    if (registered) return;
+    throw new Error(`Cannot restore the card worktree: ${worktree} is not a completed checkout of ${branch}`);
+  }
+  if (entry) throw new Error(`Cannot restore the card worktree: ${worktree} is not a directory`);
+  await git(repo, "show-ref", "--verify", `refs/heads/${branch}`);
+  await git(repo, "worktree", "add", worktree, branch);
+}
 
 /**
  * Removes Done and archived cards' worktrees and keeps their branches. A finished card's worktree can hold gigabytes

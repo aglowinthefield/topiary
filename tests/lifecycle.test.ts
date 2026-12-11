@@ -490,6 +490,7 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   "L72 start": card => card,
   L72: (card, event) => event.type === "publish.end" && event.result && "publish" in event.result
     ? { ...card, status: "review", merged: null } : card,
+  P9: card => card, // Recovery records a Review push here; a recovered publish uses L72 under its hold.
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -525,7 +526,9 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "complete-approval": [{ type: "complete-approval", ...approval }],
   override: [{ type: "override", url: null, number: null }],
   "claim-auto-pr": [{ type: "claim-auto-pr", runId: run.id }],
-  "record-pr-push": [{ type: "record-pr-push", runId: run.id, sha: null, failed: null }],
+  "record-pr-push": [{ type: "record-pr-push", runId: run.id, sha: null, head: null, failed: null }],
+  "recover-push": [{ type: "recover-push", intentId: "pending-push",
+    observation: { kind: "linked", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } }],
   "hook-refused": [{ type: "hook-refused", source: "push", sha: "", output: "refused" }],
   resolve: [{ type: "resolve", livePid: null }, { type: "resolve", livePid: 1 }],
   claim: [claim],
@@ -540,6 +543,7 @@ const sent = (state: SlotState, event: LifecycleEvent) => {
   switch (event.type) {
     case "finish": case "cut-off": return state.card.run === "running";
     case "check-local-approval": case "record-approval": case "prepare-merge": case "complete-approval": return state.slot?.kind === "approve";
+    case "recover-push": return !state.slot; // A remote observation only settles a leftover intent.
     default: return true;
   }
 };
@@ -607,7 +611,7 @@ function slotModel(initial: CardModel, mutation: Mutation = {}, taken = new Set<
         if (op.phase === "waiting" && (decision === "free" || decision === "refuse"))
           steps.push({ label: `${kind}.take`, fair: true, to: decision === "free" && here ? take(state, kind) : withOp(state, kind, { phase: "idle" }) });
         if (op.phase === "holding") {
-          const result = kind === "publish" ? { publish: { candidate: "candidate", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } } : undefined;
+          const result = kind === "publish" ? { publish: { candidate: "candidate", head: "candidate", remoteUrl: "https://github.com/acme/test", pr: { number: 1, url: "https://github.com/acme/test/pull/1" } } } : undefined;
           steps.push({ label: `${kind}.end`, fair: true, to: { ...withOp({ ...consult(state, { type: `${kind}.end`, result }), slot: release(state.slot, op.token!) }, kind, { phase: "idle" }), stale: op.token } });
         }
       }

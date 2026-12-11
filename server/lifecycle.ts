@@ -1,6 +1,7 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
 // stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
 // card creation, a person's moves, run starts and ends, and review comments and local approvals (m1 to m3).
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
 import type { CardStatus, ProviderFailureKind, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
@@ -213,7 +214,7 @@ export type OperationKind = "approve" | "push" | "publish" | "cleanup" | "readin
 const actions = new Set([
   "claim", "close", "move-to-ready", "move-to-triage", "mark-done", "override", "archive", "restore", "reopen", "resolve", "finish", "cut-off",
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
-  "record-pr-push", "hook-refused", "claim-auto-pr",
+  "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -240,8 +241,18 @@ type Limits = { board: string | null; machine: string | null; pickupBlocked: boo
 /** The run a run event ends, as the caller read it: still running. */
 type RunRef = Pick<Run, "id" | "attempt" | "startedBy">;
 export type PushSource = "operator" | "ci-fix" | "agent-review" | "auto-pull-request";
-type PushResult = { runId: string; sha: string | null; failed: boolean | null; pr?: { number: number; url: string } };
-type PublishResult = { candidate: string; pr: { number: number; url: string; state?: "MERGED" } };
+type PrLink = { number: number; url: string; state?: "OPEN" | "CLOSED" | "MERGED" };
+type PushResult = { runId: string; sha: string | null; head: string | null; failed: boolean | null; pr?: PrLink };
+type PublishResult = { candidate: string; head: string; remoteUrl: string; intentId?: string; pr: PrLink };
+type PushAuthorization = {
+  runId: string; remoteUrl: string; candidate: string; approvalCandidate?: string; pushedBy: PushSource;
+  expectedHead: string; failedRepair?: boolean | null; previousClosedPr?: number;
+};
+export type PushIntent = Omit<PushAuthorization, "approvalCandidate" | "failedRepair" | "previousClosedPr"> & {
+  id: string; cardId: string; operation: "review-push" | "publish"; approvalCandidate: string | null;
+  remoteHead: string | null; moved: number; failedRepair: number | null; previousClosedPr: number | null; note: string | null;
+};
+type PushObservation = { kind: "linked"; pr: PrLink } | { kind: "park"; note: string } | { kind: "discard"; note: string };
 export type HookRefusal = { source: "push" | "commit"; sha: string; output: string; pushedBy?: PushSource };
 type HookResult = HookRefusal & { claim?: EventOf<"claim"> };
 type OperationResult = { push: PushResult } | { publish: PublishResult } | { hook: HookResult };
@@ -275,6 +286,7 @@ type Payloads = {
   "record-pr-push": PushResult;
   "hook-refused": Pick<HookRefusal, "source" | "sha" | "output">;
   "claim-auto-pr": { runId: string };
+  "recover-push": { intentId: string; observation: PushObservation };
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -434,23 +446,69 @@ export const restartRetryNote = "The server restarted while Pi was running; its 
 function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushResult, board: Writers): undefined {
   if (facts.run?.id !== result.runId) throw new LifecycleRefusal("The run changed while pushing; refresh the card");
   if (result.pr) {
-    if (facts.mergeUnsettled) throw new LifecycleRefusal("This pull request has merged; wait for GitHub sync to finish");
-    db.prepare("UPDATE cards SET prNumber=?, prUrl=?, prState='OPEN', prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?")
-      .run(result.pr.number, result.pr.url, cardId);
+    const sameMerge = result.pr.state === "MERGED" && db.prepare("SELECT 1 FROM cards WHERE id=? AND prNumber=?").get(cardId, result.pr.number);
+    if (facts.mergeUnsettled && !sameMerge) throw new LifecycleRefusal("This pull request has merged; wait for GitHub sync to finish");
+    db.prepare("UPDATE cards SET prNumber=?, prUrl=?, prState=?, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0 WHERE id=?")
+      .run(result.pr.number, result.pr.url, result.pr.state ?? "OPEN", cardId);
     db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source IN ('push', 'commit')").run(cardId);
+    db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
   }
-  db.prepare("UPDATE cards SET prPushedRunId=?, prPushedSha=? WHERE id=?").run(result.runId, result.sha, cardId);
+  db.prepare("UPDATE cards SET prPushedRunId=?, prPushedSha=?, prPushedHead=? WHERE id=?").run(result.runId, result.sha, result.head, cardId);
   if (result.failed !== null) board.settleConflictRepair(cardId, result.runId, result.failed);
 }
 
-function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidate, pr }: PublishResult, board: Writers): undefined {
-  const approval = db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
+function mergedApproval(db: DatabaseSync, cardId: string): { candidate: string; runId: string } | undefined {
+  return db.prepare("SELECT candidate, runId FROM approvals WHERE cardId=? AND merged=1").get(cardId) as { candidate: string; runId: string } | undefined;
+}
+
+function currentPublishIntent(db: DatabaseSync, cardId: string, intentId: string): PushIntent | undefined {
+  return db.prepare(`SELECT p.* FROM push_intents p JOIN cards c ON c.id=p.cardId
+    JOIN approvals a ON a.cardId=c.id AND a.merged=1 AND a.runId=p.runId AND a.candidate=p.approvalCandidate
+    JOIN boards b ON b.repo=c.repo AND b.archived=0 AND b.integration='github-pr' AND b.remoteUrl=p.remoteUrl
+    WHERE p.cardId=? AND p.id=? AND p.operation='publish' AND c.status='done' AND c.prOverrideUrl IS NULL`)
+    .get(cardId, intentId) as PushIntent | undefined;
+}
+
+function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidate, head, remoteUrl, intentId, pr }: PublishResult, board: Writers): undefined {
+  const remote = db.prepare("SELECT b.remoteUrl FROM boards b JOIN cards c ON c.repo=b.repo WHERE c.id=? AND b.archived=0").get(cardId);
+  if (remote?.remoteUrl !== remoteUrl) throw new LifecycleRefusal("The board's remote changed while publishing; reload it and retry");
+  const approval = mergedApproval(db, cardId);
   if (facts.hold === "cleanup") throw new LifecycleRefusal("Topiary is removing this finished card's worktree; publish it once that finishes");
   if (facts.status !== "done" || facts.pr.overrideUrl || approval?.candidate !== candidate) throw new LifecycleRefusal("Card changed while publishing; reload it and retry");
+  if (intentId) {
+    const intent = currentPublishIntent(db, cardId, intentId);
+    if (!intent || (intent.remoteHead ?? intent.expectedHead) !== head) throw new LifecycleRefusal("The publish intent changed during recovery");
+  }
   db.prepare("DELETE FROM approvals WHERE cardId=?").run(cardId);
-  db.prepare("UPDATE cards SET status='review', prNumber=?, prUrl=?, prState=?, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0, prPushedRunId=?, updatedAt=? WHERE id=?")
-    .run(pr.number, pr.url, pr.state ?? "OPEN", approval.runId, facts.now, cardId);
+  db.prepare(`UPDATE cards SET status='review', prNumber=?, prUrl=?, prState=?, prChecks=NULL, prError=NULL, prCiPending=0, prUnresolvedThreads=0,
+    prPushedSha=CASE WHEN prPushedRunId=? AND prPushedSha=? THEN prPushedSha END, prPushedRunId=?, prPushedHead=?, updatedAt=? WHERE id=?`)
+    .run(pr.number, pr.url, pr.state ?? "OPEN", approval.runId, head, approval.runId, head, facts.now, cardId);
+  db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
   board.clearMergeFailure(cardId);
+}
+
+function recoverPush(db: DatabaseSync, cardId: string, facts: Facts, { intentId, observation }: EventOf<"recover-push">, board: Writers): undefined {
+  if (facts.hold || facts.merging) return;
+  const intent = db.prepare("SELECT * FROM push_intents WHERE cardId=? AND id=?").get(cardId, intentId) as PushIntent | undefined;
+  if (!intent) return;
+  const approval = intent.operation === "publish" ? mergedApproval(db, cardId) : undefined;
+  const current = !facts.pr.overrideUrl && facts.board?.integration === "github-pr" && (intent.operation === "publish"
+    ? facts.status === "done" && approval?.candidate === intent.approvalCandidate && approval?.runId === intent.runId
+    : facts.status === "review" && facts.run?.id === intent.runId && !approvalPending(facts));
+  const note = !current ? "Topiary did not restore the interrupted push because the card changed."
+    : observation.kind === "linked" ? null : observation.note;
+  if (note && note !== intent.note) board.noteCard(cardId, note);
+  if (!current || observation.kind === "discard") {
+    db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
+  } else if (observation.kind === "park") {
+    if (note !== intent.note) db.prepare("UPDATE push_intents SET note=? WHERE cardId=?").run(note, cardId);
+  } else if (intent.operation === "review-push") {
+    const head = intent.remoteHead ?? intent.expectedHead;
+    // An observed head is not proof Git moved the branch (delivery/I5). Keep proof from a prior push of this exact run.
+    const earlier = head === intent.candidate && db.prepare("SELECT 1 FROM cards WHERE id=? AND prPushedRunId=? AND prPushedSha=?").get(cardId, intent.runId, head);
+    writePush(db, cardId, facts, { runId: intent.runId, head, sha: intent.moved || earlier ? head : null,
+      failed: intent.failedRepair === null ? null : !!intent.failedRepair, pr: observation.pr }, board);
+  }
 }
 
 export function hookSendBacksCapped(db: DatabaseSync, cardId: string): boolean {
@@ -512,7 +570,10 @@ export const transitions: readonly Transition[] = [
       if (source !== "agent-review" && facts.job?.state === "running") return "Agent review is in progress; wait for its result";
       if (source === "ci-fix" && facts.pr.pushedRunId === runId) return "This run was already pushed";
       return null;
-    }, write: () => undefined },
+    }, write: (db, id, _, { source }) => {
+      if (source && source !== "operator" && db.prepare("SELECT 1 FROM push_intents WHERE cardId=?").get(id))
+        throw new LifecycleRefusal("An earlier push is still being checked; review the card and Approve to retry");
+    } },
   { id: "L52", from: stages, event: "claim-auto-pr",
     guard: (facts, { runId }) => facts.status !== "review" || facts.run?.id !== runId ? "The run changed before the automatic pull request" : null,
     write: (db, id, facts, { runId }) => { db.prepare("INSERT INTO auto_pull_requests(runId, cardId, at) VALUES (?, ?, ?)").run(runId, id, facts.now); } },
@@ -520,7 +581,10 @@ export const transitions: readonly Transition[] = [
   { id: "L55 to L57", from: stages, event: "push.end",
     write: (db, id, facts, { result }, board) => {
       if (result && "push" in result) writePush(db, id, facts, result.push, board);
-      if (result && "hook" in result && facts.status === "review") writeHookRefusal(db, id, facts, result.hook, board);
+      if (result && "hook" in result && facts.status === "review") {
+        db.prepare("DELETE FROM push_intents WHERE cardId=?").run(id);
+        writeHookRefusal(db, id, facts, result.hook, board);
+      }
     }, reason: hookReason },
   { id: "L56", from: stages, event: "hook-refused", write: storeHookFeedback },
   { id: "L56 readiness", from: stages, event: "readiness",
@@ -538,6 +602,7 @@ export const transitions: readonly Transition[] = [
   { id: "L72", from: stages, event: "publish.end", write: (db, id, facts, { result }, board) => {
     if (result && "publish" in result) writePublish(db, id, facts, result.publish, board);
   }, reason: (_, { result }) => result && "publish" in result ? publishReason(result.publish.pr) : "" },
+  { id: "P9", from: stages, event: "recover-push", write: recoverPush },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -791,6 +856,53 @@ export class Lifecycle {
   constructor(private readonly db: DatabaseSync, private readonly table: Table = transitions, private readonly memory?: Memory, private readonly writers?: Writers) {}
 
   holdKind(cardId: string): OperationKind | null { return this.held.get(cardId)?.slot.kind ?? null; }
+
+  hasPushIntent(cardId: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM push_intents WHERE cardId=?").get(cardId);
+  }
+
+  pendingPushes(repo: string): PushIntent[] {
+    return this.db.prepare("SELECT p.* FROM push_intents p JOIN cards c ON c.id=p.cardId WHERE c.repo=?").all(repo) as PushIntent[];
+  }
+
+  pushIntent(cardId: string): PushIntent | undefined {
+    return this.db.prepare("SELECT * FROM push_intents WHERE cardId=?").get(cardId) as PushIntent | undefined;
+  }
+
+  /** Take the publish slot only for an intent that still holds the current approval and remote. */
+  beginPublishRecovery(cardId: string, intentId: string): Operation | undefined {
+    if (currentPublishIntent(this.db, cardId, intentId)) return this.begin(cardId, "publish");
+    this.apply(cardId, { type: "recover-push", intentId, observation: { kind: "discard", note: "Topiary did not restore the interrupted publish because the card or its remote changed." } });
+  }
+
+  /** Persist the authorization before the holder makes its first remote write. */
+  preparePush(op: Operation, input: PushAuthorization): void {
+    this.requirePushHolder(op);
+    transaction(this.db, () => {
+      this.db.prepare(`INSERT OR REPLACE INTO push_intents(cardId, id, operation, runId, remoteUrl, candidate, approvalCandidate, pushedBy, expectedHead, failedRepair, previousClosedPr)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(op.cardId, randomUUID(), op.kind === "publish" ? "publish" : "review-push", input.runId, input.remoteUrl,
+          input.candidate, input.approvalCandidate ?? null, input.pushedBy, input.expectedHead, input.failedRepair == null ? null : +input.failedRepair, input.previousClosedPr ?? null);
+    });
+  }
+
+  /** Keep Git's successful receipt before opening or updating a pull request. */
+  recordPushReceipt(op: Operation, moved: boolean): void {
+    this.requirePushHolder(op);
+    this.db.prepare("UPDATE push_intents SET remoteHead=expectedHead, moved=? WHERE cardId=?").run(+moved, op.cardId);
+  }
+
+  /** A push to the old repository proves nothing about a head in the new one. Runs in Board's remote-change transaction. */
+  clearPushEvidence(repo: string): void {
+    this.db.prepare("DELETE FROM push_intents WHERE cardId IN (SELECT id FROM cards WHERE repo=?)").run(repo);
+    this.db.prepare("UPDATE cards SET prPushedSha=NULL, prPushedHead=NULL WHERE repo=? AND (prPushedSha IS NOT NULL OR prPushedHead IS NOT NULL)").run(repo);
+  }
+
+  private requirePushHolder(op: Operation): void {
+    this.refuseInsideWrite(op.cardId, op.kind);
+    if ((op.kind !== "push" && op.kind !== "publish") || this.held.get(op.cardId)?.op !== op || op.signal.aborted)
+      throw new LifecycleRefusal("The push no longer holds the card");
+  }
 
   *holding(kind: OperationKind): Iterable<string> {
     for (const [cardId, { slot }] of this.held) if (slot.kind === kind) yield cardId;
