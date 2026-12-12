@@ -1,0 +1,1 @@
+- Purging an archived card's attachments adds a line to the card's history, saying how many files and bytes went.
