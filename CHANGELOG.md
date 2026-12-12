@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.17 - 2026-12-12
+
+- No user-facing changes.
+
 ## 0.2.16 - 2026-12-12
 
 - When Topiary brings a Review card up to date after a card it depends on merges, its Git write no longer freezes the server. A start, Approve or push on that card waits until the write finishes, and no agent review begins partway through it.
