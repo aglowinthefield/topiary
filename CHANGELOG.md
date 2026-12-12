@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.14 - 2026-12-12
+
+- Topiary's own CI fix or conflict repair no longer pays for another agent review while the reviewer's hand-off still waits on a person; it keeps that hand-off. A person's start, or a queued start that may be one, gets no such keep and is reviewed as before.
+
 ## 0.2.13 - 2026-12-11
 
 - A CI fix, conflict repair or `/topiary` request that waited for a free run now starts only if the pull request, the card's latest attempt and its worktree are as they were when it was sent back. Otherwise Topiary drops it with a note on the card, and the next sync decides again.
