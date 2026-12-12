@@ -171,7 +171,7 @@ for (const source of ["Ready", "requested changes"] as const) {
       } else {
         f.board.addReviewComment(card.id, run.id, "fingerprint", "", 0, "context", "", "Cover the empty case");
         f.board.requestChanges(card.id, run.id, "fingerprint");
-        f.board.queueStart(card.id, { why: "to address the requested changes" });
+        f.board.queueStart(card.id, "requested-changes", { why: "to address the requested changes" });
       }
       const finished = gate();
       f.board.onRun((event, attempt) => {

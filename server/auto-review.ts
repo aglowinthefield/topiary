@@ -1277,7 +1277,7 @@ export class AutoReview {
             error instanceof RunLimitError ||
             error instanceof DrainingError
           ) {
-            this.board.queueStart(card.id, { why: sendBackReason });
+            this.board.queueStart(card.id, "send-back", { why: sendBackReason });
             this.board.noteCard(
               card.id,
               error instanceof RunLimitError

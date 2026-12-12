@@ -204,7 +204,7 @@ test("m5b: an unproven merge is not queued for agent review, and its queued star
     const { card, pr } = await reviewedUnderAutoReview(f);
     const runId = f.board.listRuns(card.id)[0].id;
     assert.ok(f.board.listAutoReviewCandidates().some(item => item.card.id === card.id), "awaits review before the merge");
-    f.board.queueStart(card.id, { why: sendBackReason });
+    f.board.queueStart(card.id, "send-back", { why: sendBackReason });
     f.setPrs([pr]);
     await f.sync.syncBoard(f.repoBoard.id);
     assert.equal(stage(f, card.id), "review.merged_unproven");

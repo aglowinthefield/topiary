@@ -674,7 +674,7 @@ test("a send-back waiting for a slot outlives a restart replay and is dropped on
   const item = fixture();
   try {
     const card = item.card("Approved meanwhile");
-    item.board.queueStart(card.id, { why: sendBackReason });
+    item.board.queueStart(card.id, "send-back", { why: sendBackReason });
     assert.deepEqual(item.board.listDrainQueuedStarts(), [], "the restart replay never takes a start that waits for a slot");
     assert.equal(item.board.isStartQueued(card.id), true);
     item.board.setStatus(card.id, "done");
@@ -688,14 +688,14 @@ test("any run that claims the card uses up its queued send-back, so pickup never
   const item = fixture();
   try {
     const card = item.card("Started by hand");
-    item.board.queueStart(card.id, { why: sendBackReason });
+    item.board.queueStart(card.id, "send-back", { why: sendBackReason });
     const manual = item.worker.start(item.board.getCard(card.id)!);
     assert.equal(item.board.isStartQueued(card.id), false, "the claim consumed the queued start");
     item.release();
     await waitFor(() => item.board.getRun(manual.id)?.status === "review");
     item.pickup.tick();
     assert.equal(item.board.listRuns(card.id).length, 1, "pickup started nothing further");
-    item.board.queueStart(card.id, { why: sendBackReason });
+    item.board.queueStart(card.id, "send-back", { why: sendBackReason });
     item.board.finish(item.board.claim(card.id).id, "failed", "Rebase conflicted");
     item.pickup.tick();
     assert.equal(item.board.listRuns(card.id).length, 2, "a failed attempt used it up too");

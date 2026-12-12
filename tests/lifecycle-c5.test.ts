@@ -107,7 +107,7 @@ async function derive(board: Board, index: number, facts: Facts): Promise<{ wait
   if (facts.feedback === "comment") board.recordCommentRequests(card.id, "sha", "[]", "comment-1");
   if (facts.mergeFailure) board.recordMergeFailure(card.id, ["README.md"], "conflict");
   if (facts.approval) board.recordApproval(card.id, run.id, "candidate");
-  if (facts.queued) board.queueStart(card.id, facts.queued === "slot" ? { why: "for c5" } : undefined);
+  if (facts.queued) board.queueStart(card.id, "person", facts.queued === "slot" ? { why: "for c5" } : undefined);
   if (facts.status === "ready") board.setStatus(card.id, "ready");
   if (facts.status === "review") board.sqlite.prepare("UPDATE cards SET status='review' WHERE id=?").run(card.id);
   if (facts.board === "archived") board.archiveBoard(repoBoard.id);

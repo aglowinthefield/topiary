@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, keptHandoffNote, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Observed, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
+import { approvalInProgress, awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, keptHandoffNote, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, type HookRefusal, type Observed, type Operation, type PrObservation, type QueuedKind, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -257,11 +257,9 @@ function chatTitle(message: string): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
-export { RunLimitError };
+export { approvalInProgress, RunLimitError };
 /** A run could not start because the server is draining for a restart; the next server can start it. */
 export class DrainingError extends Error {}
-/** Why a card refuses runs, comments and review changes while Approve holds it or has recorded its approval. */
-export const approvalInProgress = "Approval is in progress; wait for Approve to finish, or retry or withdraw it";
 /** A checklist save named a revision that is no longer current: another save or a re-review changed the list. */
 export class StaleChecklistError extends Error {}
 /** A conditional change found the card in another status, or with other text, than the caller saw: someone changed it first. */
@@ -327,43 +325,33 @@ export class Board {
     });
   }
   /**
-   * Remember a run start asked for during a restart drain; the next server process replays it. With `untilSlot`, the
-   * start was refused by the board's run limit instead: `AutoPickup` starts it once a run finishes, and `why`
-   * finishes its "Attempt N started …" history line.
+   * L7: keeps a start for later with the intent that asked for it (P10): for the next server process to replay after a
+   * restart drain, or with `untilSlot` until `AutoPickup` finds a free run slot, where `why` finishes its "Attempt N
+   * started …" history line.
    */
-  queueStart(cardId: string, untilSlot?: { why: string }) {
-    const card = this.getCard(cardId);
-    if (!card) throw new Error("Card not found");
-    if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
-    // `claim` would refuse the start later; a queued one must not wait to replay over the approval.
-    if (this.approvalPending(cardId)) throw new Error(approvalInProgress);
-    if (!untilSlot && card.blocked) throw new Error(waitingOnText(this.listDependencies(cardId).dependsOn.filter(item => item.status !== "done" && item.status !== "archived")));
-    this.db.prepare("INSERT OR IGNORE INTO queued_starts(cardId, queuedAt, untilSlot, why) VALUES (?, ?, ?, ?)").run(cardId, now(), untilSlot ? 1 : 0, untilSlot?.why ?? "");
+  queueStart(cardId: string, kind: QueuedKind, untilSlot?: { why: string }) {
+    this.lifecycle.apply(cardId, { type: "queue-start", kind, why: untilSlot?.why, untilSlot: !!untilSlot });
   }
-  /** Starts waiting for a free run slot, oldest first, with the reason each was queued for. */
-  listSlotQueuedStarts(): { card: Card; why: string }[] {
-    const rows = this.db.prepare("SELECT cardId, why FROM queued_starts WHERE untilSlot=1 ORDER BY queuedAt, rowid").all() as { cardId: string; why: string }[];
-    return rows.flatMap(row => { const card = this.getCard(row.cardId); return card ? [{ card, why: row.why }] : []; });
+  /** Starts waiting for a free run slot, oldest first, with the intent and reason each was queued for. */
+  listSlotQueuedStarts(): { card: Card; kind: QueuedKind; why: string }[] {
+    const rows = this.db.prepare("SELECT cardId, intent, why FROM queued_starts WHERE untilSlot=1 ORDER BY queuedAt, rowid").all() as { cardId: string; intent: QueuedKind; why: string }[];
+    return rows.flatMap(row => { const card = this.getCard(row.cardId); return card ? [{ card, kind: row.intent, why: row.why }] : []; });
   }
-  /** Drops a start queued during a restart drain. Returns whether one was queued. */
+  /** L8: drops the card's queued start. Returns whether one was queued. */
   cancelQueuedStart(cardId: string): boolean {
-    // A cancelled automatic conflict repair loses its merge without Approve; a later start is someone else's run.
-    this.db.prepare("DELETE FROM repair_merges WHERE cardId=? AND runId IS NULL").run(cardId);
-    const removed = this.db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId).changes > 0;
-    if (removed && this.getCiFeedback(cardId)?.source === "conflict") {
-      const holder = this.getCard(cardId)?.conflictRepairRunId;
-      if (holder) this.settleConflictRepair(cardId, holder, true);
-    }
-    return removed;
+    return this.transaction(() => {
+      const queued = this.isStartQueued(cardId);
+      this.lifecycle.apply(cardId, { type: "cancel-start" });
+      return queued;
+    });
   }
   isStartQueued(cardId: string): boolean { return !!this.db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId); }
   /** Listing does not consume a start: another boot can replay any entries this process did not reach. */
   listDrainQueuedStarts(): string[] {
     return (this.db.prepare("SELECT cardId FROM queued_starts WHERE untilSlot=0 ORDER BY queuedAt, rowid").all() as { cardId: string }[]).map(row => row.cardId);
   }
-  deferDrainStart(cardId: string, why: string): void {
-    this.db.prepare("UPDATE queued_starts SET untilSlot=1, why=? WHERE cardId=? AND untilSlot=0").run(why, cardId);
-  }
+  /** A replayed drain start waits for a run slot instead, keeping its intent. */
+  deferDrainStart(cardId: string, why: string): void { this.lifecycle.apply(cardId, { type: "defer-start", why }); }
   close() { if (this.db.isOpen) this.db.close(); }
   getSettings(): TopiarySettings {
     const row = this.db.prepare("SELECT confirmRunStart, notifyOnReview, cardDetailsLayout, theme, density, showCardModels, agentModels, webhookUrl, webhookFormat, telemetryEnabled, maxActiveAgents FROM settings WHERE id=1").get() as { maxActiveAgents: number; telemetryEnabled: number; webhookUrl: string; webhookFormat: TopiarySettings["webhookFormat"]; confirmRunStart: number; notifyOnReview: number; cardDetailsLayout: TopiarySettings["cardDetailsLayout"]; theme: TopiarySettings["theme"]; density: TopiarySettings["density"]; showCardModels: number; agentModels: string };

@@ -72,8 +72,8 @@ export type Facts = {
   draftComments: boolean;
   /** Topiary listed conflict hotspot files on the card, so it never goes back to Triage. */
   hotspotCard: boolean;
-  /** The card's `queued_starts` row; `untilSlot` when it waits for a run slot rather than a restart replay. */
-  queued: { untilSlot: boolean } | null;
+  /** The card's `queued_starts` row: `untilSlot` when it waits for a run slot rather than a restart replay, and the intent that queued it (P10). */
+  queued: { untilSlot: boolean; kind: QueuedKind } | null;
   /** The operation holding the card's slot, the merge `cleanup` included. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
   hold: OperationKind | null;
   /** GitHub sync is merging the card's PR (`Board.beginAutoMerge`). Board keeps this in memory, so `readFacts` leaves it false. */
@@ -91,7 +91,7 @@ type FactsRow = {
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null; remoteUrl: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
-  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedbackRef: string | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null;
+  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedbackRef: string | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null; queuedKind: QueuedKind | null;
 };
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
@@ -113,8 +113,9 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='requested') AS requestedChanges,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='draft') AS draftComments,
       EXISTS (SELECT 1 FROM conflict_hotspot_card_files WHERE cardId=c.id) AS hotspotCard,
-      (SELECT untilSlot FROM queued_starts WHERE cardId=c.id) AS untilSlot
+      q.untilSlot, q.intent AS queuedKind
     FROM cards c
+    LEFT JOIN queued_starts q ON q.cardId=c.id
     LEFT JOIN boards b ON b.repo=c.repo AND b.archived=0
     LEFT JOIN runs r ON r.id=(SELECT id FROM runs WHERE cardId=c.id ORDER BY attempt DESC LIMIT 1)
     LEFT JOIN auto_review_jobs j ON j.runId=r.id
@@ -136,7 +137,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     pendingApproval: row.approval === 0 ? { runId: row.approvalRunId!, candidate: row.approvalCandidate! } : undefined,
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: feedbackRef?.source ?? null, feedbackRef,
     requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
-    queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1 },
+    queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1, kind: row.queuedKind! },
     hold: null, merging: false,
   };
 }
@@ -242,6 +243,7 @@ const actions = new Set([
   "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr", "merge-unproven", "external-merge",
   "pr-feedback", "feedback-cursor", "drop-feedback",
   "begin-review", "keep-handoff", "finish-review", "send-back-handoff", "recover-review", "requeue-review", "resolve-handoff", "review-merged",
+  "queue-start", "defer-start", "cancel-start",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -252,22 +254,50 @@ type Move = { reason?: string };
 /**
  * Who asked for a run, one per row of "Start intents". Only pickup starts `auto`. A person's start, requested changes or
  * recovery is by a person: the machine's agent limit never refuses it (runs/I3), and it voids a waiting automatic
- * repair merge. `queued` is a start from the slot queue, which keeps only its `why` until m8 keeps the intent that
- * queued it (a restart retry, or a send-back, requested changes or hook fix the run limit refused).
+ * repair merge. `queued` is a claim that names no intent, as tests make.
  */
-type StartKind = "person" | "requested-changes" | "person-recovery" | "pickup" | "hook-fix" | "send-back" | "rework" | "conflict-repair" | "recovery" | "narration-retry" | "queued";
+type StartKind = "person" | "requested-changes" | "person-recovery" | "pickup" | "hook-fix" | "send-back" | "rework" | "conflict-repair" | "recovery" | "narration-retry" | "restart-retry" | "queued";
+/**
+ * The intents a `queued_starts` row keeps (P10): a person's start or requested changes during a restart drain or at the
+ * run limit, a reviewer send-back or a local conflict repair at the run limit, and a restart's retry of a cut-off run.
+ */
+export type QueuedKind = Extract<StartKind, "person" | "requested-changes" | "send-back" | "conflict-repair" | "restart-retry">;
 /**
  * A start: its kind, and `why`, which finishes its history line "Attempt N started …". `freshSession` and `recoveryOf`
  * give the run its own Pi session instead of resuming the card's. `feedback` is the stored feedback a rework is for (P11).
+ * `fromQueue`: the start replays the card's queued row of this kind, which `queuedRefusal` checks again in the claim.
  */
-export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null; feedback?: FeedbackRef };
-const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-changes" || kind === "person-recovery";
+export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null; feedback?: FeedbackRef; fromQueue?: boolean };
+export const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-changes" || kind === "person-recovery";
 /**
  * Starts Topiary makes on its own, whatever run came before: what `runs.byPerson=0` records, and so what P13 may treat as
- * Topiary's own CI fix or conflict repair. A queued start or a narration retry may replay a person's start, so until m8
- * keeps a queued start's intent both count as a person's here; the capacity rules above still read `byPerson`.
+ * Topiary's own CI fix or conflict repair. A narration retry or a restart retry may replay a person's start, and an
+ * intent-less claim says nothing, so they count as a person's here; the capacity rules above still read `byPerson`.
  */
 const provenAutomatic = (kind: StartKind) => kind === "pickup" || kind === "hook-fix" || kind === "send-back" || kind === "rework" || kind === "conflict-repair" || kind === "recovery";
+/**
+ * G5 for queued starts: the statuses each queued intent may still start from. A person's start keeps the claim's own
+ * statuses; a send-back or conflict repair answers a review, so it ends when the card leaves Review; a restart retry is
+ * for its cut-off attempt, so it ends when the card leaves Failed (runs/I4).
+ */
+const queuedFrom: Record<QueuedKind, readonly CardStatus[]> = {
+  person: ["ready", "failed", "review"], "requested-changes": ["ready", "failed", "review"],
+  "send-back": ["review"], "conflict-repair": ["review"], "restart-retry": ["failed"],
+};
+/**
+ * P10: why the card's queued start of `kind` may not be claimed now. A wait (`LifecycleRefusal.wait`) keeps the row:
+ * unfinished dependencies, or a pushed PR waiting on GitHub (G4), whatever the intent. Anything else means the reason
+ * it was queued no longer holds, so the consumer drops it: the row is gone or holds another intent, or the card left
+ * the statuses its intent starts from. Every claim deletes the card's row, so a row never outlives the run it was
+ * queued after. The queue's consumers check this before any Git work, and the claim checks it again in its transaction.
+ */
+export function queuedRefusal(facts: Facts, kind: StartKind): string | LifecycleRefusal | null {
+  if (facts.queued?.kind !== kind) return "The queued start was cancelled before it could run";
+  if (!queuedFrom[facts.queued.kind].includes(facts.status)) return `The card is ${facts.status} now, so the queued start no longer applies`;
+  if (facts.waitingOn.length) return new LifecycleRefusal(waitingOnText(facts.waitingOn), true);
+  if (deriveStage(facts).stage === "review.github") return new LifecycleRefusal("The pushed pull request is waiting on GitHub; the queued start runs once its checks finish", true);
+  return null;
+}
 /**
  * What the caller found about capacity in the claim's transaction: the board's and the machine's run limits, each as
  * its refusal or null, and whether the board refuses pickup now (pickup off, its daily starts, budget, an integration
@@ -397,6 +427,15 @@ type Payloads = {
   "resolve-handoff": { runId: string };
   /** L40: the agent approval of `runId` merged into local main without Approve. */
   "review-merged": { runId: string };
+  /**
+   * L7: keep a start for later, with the intent that asked for it (P10): for the next server process to replay
+   * (`untilSlot` false), or until a run slot frees. `why` finishes its "Attempt N started …" history line.
+   */
+  "queue-start": { kind: QueuedKind; why?: string; untilSlot: boolean };
+  /** L7: a replayed restart-drain start waits for a slot, keeping its intent; `why` is its history line from now on. */
+  "defer-start": { why: string };
+  /** L8: drop the card's queued start. */
+  "cancel-start": unknown;
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -492,7 +531,7 @@ function validDraft({ path, line, body, code, fileLine }: EventOf<"comment">["dr
 }
 
 /** Why a start is refused while dependencies are unfinished, naming each one (runs/I1). */
-export function waitingOnText(waiting: readonly CardRef[]): string {
+function waitingOnText(waiting: readonly CardRef[]): string {
   return `Waiting on ${waiting.length} unfinished card${waiting.length === 1 ? "" : "s"}: ${waiting.map(item => `${item.title} (${item.id}, ${item.status})`).join("; ")}. Start this card after they are Done.`;
 }
 /**
@@ -501,13 +540,15 @@ export function waitingOnText(waiting: readonly CardRef[]): string {
  * lane or earlier attempts. Unfinished dependencies and a full run limit are refusals that `wait`; the rest drop the start.
  */
 function claimRefusal(facts: Facts, event: EventOf<"claim">): string | LifecycleRefusal | null {
+  const queued = event.fromQueue ? queuedRefusal(facts, event.kind) : null;
+  if (queued) return queued;
   if (facts.waitingOn.length) return new LifecycleRefusal(waitingOnText(facts.waitingOn), true);
   if (approvalPending(facts)) return "Approval is in progress; retry Approve and merge into local main";
   if (facts.mergeUnsettled) return "This pull request has merged; wait for GitHub sync to finish";
   if (facts.merging) return "Topiary is merging this card's pull request; wait for the merge to finish";
   // P6: only a person runs a card again past a merge Topiary could not tie to a run, so a reviewer send-back or CI,
   // hook or conflict rework is refused here, before it could queue. Starts queued earlier were dropped with the flag,
-  // so a queued start replays a person's.
+  // and only a person's start queues after it. An intent-less claim is let through, as before m8.
   if (facts.pr.mergeUnproven && !byPerson(event.kind) && event.kind !== "queued") return `Pull request #${facts.pr.number} merged without work Topiary could tie to a run, so only a person may run this card again`;
   if (event.feedback && !currentFeedback(facts, event.feedback)) return "The feedback this run was for changed before it could start; GitHub sync decides again on its next pass";
   if (facts.job?.state === "running") return "Agent review is in progress; wait for its result before running Pi again";
@@ -645,6 +686,29 @@ function writeUnproven(db: DatabaseSync, cardId: string, _facts: Facts, { pr, me
   board.noteCard(cardId, `Pull request #${pr.number} merged as ${mergeCommit.slice(0, 7)} on origin/main, but Topiary could not tie that merge to a run: ${why}. ` +
     `Topiary deleted nothing${dropped ? " and cancelled the queued attempt" : ""}. Close the card to keep the work, or run it again to open a new pull request.`);
 }
+/** Why a card refuses runs, comments and review changes while Approve holds it or has recorded its approval. */
+export const approvalInProgress = "Approval is in progress; wait for Approve to finish, or retry or withdraw it";
+/** L7's guard. A card in Triage was never decided on; one waiting on its dependencies is queued only to wait for a slot. */
+function queueRefusal(facts: Facts, { untilSlot }: EventOf<"queue-start">): string | null {
+  if (facts.status === "triage") return "Move this card to Ready before starting a run";
+  // `claim` would refuse the start later; a queued one must not wait to replay over the approval.
+  if (approvalPending(facts)) return approvalInProgress;
+  return !untilSlot && facts.waitingOn.length ? waitingOnText(facts.waitingOn) : null;
+}
+/** L7: an existing row is never overwritten, whatever its intent, so the first request keeps its place and its `why`. */
+function queueRow(db: DatabaseSync, cardId: string, facts: Facts, { kind, why, untilSlot }: Omit<EventOf<"queue-start">, "type">): undefined {
+  db.prepare("INSERT OR IGNORE INTO queued_starts(cardId, queuedAt, untilSlot, why, intent) VALUES (?, ?, ?, ?, ?)").run(cardId, facts.now, untilSlot ? 1 : 0, why ?? "", kind);
+}
+/**
+ * L8: drops the card's queued start, and a repair merge no run has taken. A cancelled automatic conflict repair loses its
+ * merge without Approve, and its round counts as failed.
+ */
+function cancelQueued(db: DatabaseSync, cardId: string, board: Writers): undefined {
+  db.prepare("DELETE FROM repair_merges WHERE cardId=? AND runId IS NULL").run(cardId);
+  const removed = db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId).changes > 0;
+  const repair = db.prepare("SELECT c.conflictRepairRunId FROM cards c JOIN ci_feedback f ON f.cardId=c.id AND f.source='conflict' WHERE c.id=?").get(cardId) as { conflictRepairRunId: string | null } | undefined;
+  if (removed && repair?.conflictRepairRunId) board.settleConflictRepair(cardId, repair.conflictRepairRunId, true);
+}
 /** L43: a local board's latest run reached main outside Topiary. */
 function externalMergeRefusal(facts: Facts, { runId }: EventOf<"external-merge">): string | null {
   return (facts.status !== "review" && facts.status !== "failed") || facts.run?.id !== runId || facts.hold || approvalPending(facts) ||
@@ -748,7 +812,7 @@ function storeMergeFailure(db: DatabaseSync, cardId: string, files: string[], de
 /** The conflict is gone or settled: its diagnostics go, and so does a repair still waiting to be handed to a run. */
 function clearMergeFailure(db: DatabaseSync, cardId: string, board: Writers): void {
   if ((db.prepare("SELECT source FROM ci_feedback WHERE cardId=?").get(cardId) as { source: string } | undefined)?.source === "conflict") {
-    if (db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId)) board.cancelQueuedStart(cardId);
+    if (db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId)) cancelQueued(db, cardId, board);
     clearFeedback(db, cardId);
   }
   db.prepare("DELETE FROM merge_failures WHERE cardId=?").run(cardId);
@@ -982,6 +1046,11 @@ export const transitions: readonly Transition[] = [
     write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET state='pull_request', approvedTree='', noVerdict=0, handoffPending=0, requeued=0, retry='' WHERE runId=? AND state='needs_human'").run(runId); } },
   { id: "L40", from: stages, event: "review-merged",
     write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET state='merged' WHERE runId=? AND state='approved'").run(runId); } },
+  // "Queued starts" (m8, P10). A row keeps the intent that queued it until a claim takes it (L10) or one of these drops it.
+  { id: "L7", from: stages, event: "queue-start", guard: queueRefusal, write: queueRow },
+  { id: "L7 defer", from: stages, event: "defer-start",
+    write: (db, id, _facts, { why }) => { db.prepare("UPDATE queued_starts SET untilSlot=1, why=? WHERE cardId=? AND untilSlot=0").run(why, id); } },
+  { id: "L8", from: stages, event: "cancel-start", write: (db, id, _facts, _event, board) => cancelQueued(db, id, board) },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -1061,7 +1130,7 @@ export const transitions: readonly Transition[] = [
       if (facts.status !== "running") return;
       if (event.alive || facts.previousRun === "interrupted") board.settleConflictRepair(cardId, event.run.id, true);
       db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(event.alive ? "interrupted" : "failed", facts.now, cardId);
-      if (!event.alive && facts.previousRun !== "interrupted") board.queueStart(cardId, { why: `after a server restart cut off attempt ${event.run.attempt}` });
+      if (!event.alive && facts.previousRun !== "interrupted") queueRow(db, cardId, facts, { kind: "restart-retry", why: `after a server restart cut off attempt ${event.run.attempt}`, untilSlot: true });
     },
     reason: (facts, event) => event.alive ? "The server restarted while Pi was running"
       : facts.previousRun === "interrupted" ? "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed"
@@ -1217,8 +1286,8 @@ type NewCard = { id: string; title: string; body: string; repo: string; source: 
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
 /** What a Lifecycle reads from GitHub sync's merge of the card's PR, which Board keeps. */
 type Memory = (cardId: string) => Pick<Facts, "merging">;
-/** Board's writers the moved rows still call: conflict repair outcomes, queued starts (m8) and card notes. */
-type Writers = Pick<Board, "settleConflictRepair" | "queueStart" | "cancelQueuedStart" | "noteCard">;
+/** Board's writers the moved rows still call: conflict repair outcomes and card notes. */
+type Writers = Pick<Board, "settleConflictRepair" | "noteCard">;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };

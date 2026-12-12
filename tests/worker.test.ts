@@ -717,9 +717,9 @@ test("starts queued during a drain persist in order until claimed or cancelled",
     const path = join(dir, "board.sqlite");
     const board = new Board(path);
     const a = board.createCard({ title: "A", body: "", repo: dir }), b = board.createCard({ title: "B", body: "", repo: dir });
-    assert.throws(() => board.queueStart(a.id), /Move this card to Ready/);
+    assert.throws(() => board.queueStart(a.id, "person"), /Move this card to Ready/);
     board.setStatus(a.id, "ready"); board.setStatus(b.id, "ready");
-    board.queueStart(b.id); board.queueStart(a.id); board.queueStart(b.id);
+    board.queueStart(b.id, "person"); board.queueStart(a.id, "person"); board.queueStart(b.id, "person");
     board.close();
     const reopened = new Board(path);
     assert.equal(reopened.isStartQueued(a.id), true);
@@ -728,7 +728,7 @@ test("starts queued during a drain persist in order until claimed or cancelled",
     assert.equal(reopened.cancelQueuedStart(a.id), false);
     assert.equal(reopened.getCard(a.id)?.startQueued, false);
     assert.deepEqual(reopened.listDrainQueuedStarts(), [b.id]);
-    reopened.queueStart(a.id);
+    reopened.queueStart(a.id, "person");
     assert.deepEqual(reopened.listDrainQueuedStarts(), [b.id, a.id]);
     reopened.claim(b.id);
     assert.deepEqual(reopened.listDrainQueuedStarts(), [a.id]);
