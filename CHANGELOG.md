@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.15 - 2026-12-12
+
+- A start that waits for a run slot or a server restart now keeps who asked for it. Your own start or requested changes no longer wait for the machine's agent limit, a start queued during a restart waits while its pull request's checks run instead of starting beside them, and a reviewer send-back or restart retry is dropped once its card leaves Review or Failed. Queued starts from older versions whose origin Topiary can't tell are cancelled with a note on the card.
+
 ## 0.2.14 - 2026-12-12
 
 - Topiary's own CI fix or conflict repair no longer pays for another agent review while the reviewer's hand-off still waits on a person; it keeps that hand-off. A person's start, or a queued start that may be one, gets no such keep and is reviewed as before.
