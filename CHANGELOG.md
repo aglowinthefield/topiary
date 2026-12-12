@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.16 - 2026-12-12
+
+- When Topiary brings a Review card up to date after a card it depends on merges, its Git write no longer freezes the server. A start, Approve or push on that card waits until the write finishes, and no agent review begins partway through it.
+
 ## 0.2.15 - 2026-12-12
 
 - A start that waits for a run slot or a server restart now keeps who asked for it. Your own start or requested changes no longer wait for the machine's agent limit, a start queued during a restart waits while its pull request's checks run instead of starting beside them, and a reviewer send-back or restart retry is dropped once its card leaves Review or Failed. Queued starts from older versions whose origin Topiary can't tell are cancelled with a note on the card.
