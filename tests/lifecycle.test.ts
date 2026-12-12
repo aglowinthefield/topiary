@@ -491,6 +491,7 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L56: card => card,
   "L56 readiness": card => card,
   "L56 readiness outcome": card => card,
+  "L27 write": card => card, // The dependent update's hold protects the worktree; its writes follow its release.
   "L72 start": card => card,
   L72: (card, event) => event.type === "publish.end" && event.result && "publish" in event.result
     ? { ...card, status: "review", merged: null } : card,
@@ -628,9 +629,11 @@ function slotModel(initial: CardModel, mutation: Mutation = {}, taken = new Set<
   const withOp = (state: SlotState, kind: string, op: SlotState["ops"][string]) => ({ ...state, ops: { ...state.ops, [kind]: op } });
   const tokens = (state: SlotState) => [state.slot?.token, ...kinds.map(kind => state.ops[kind].token), state.stale].filter((token): token is number => token !== undefined);
   const take = (state: SlotState, kind: OperationKind): SlotState => {
-    if (decide(facts(state), { type: kind }).refusal) return withOp(state, kind, { phase: "idle" });
+    // The dependent update names the run it brings up to date, as Integration does.
+    const start = { type: kind, ...(kind === "dependent-update" ? { runId: run.id } : {}) };
+    if (decide(facts(state), start).refusal) return withOp(state, kind, { phase: "idle" });
     const token = Math.max(0, ...tokens(state)) + 1;
-    return withOp({ ...consult(state, { type: kind }), slot: { kind, token, aborted: false } }, kind, { phase: "holding", token });
+    return withOp({ ...consult(state, start), slot: { kind, token, aborted: false } }, kind, { phase: "holding", token });
   };
   const preempt = (state: SlotState) => ({ ...state, slot: { ...state.slot!, aborted: true } });
   return {
@@ -716,6 +719,8 @@ test("model check: on the current table, holds never overlap (N3), held cards st
       // The policy table drove the search: a claim aborted a readiness check, a push waited on one, and a late outcome arrived beside a newer hold.
       assert.ok(graph.states.some(state => state.slot?.kind === "readiness" && state.slot.aborted && state.waiting.includes("claim")));
       assert.ok(graph.states.some(state => state.slot?.kind === "readiness" && state.ops.push.phase === "waiting"));
+      // P12: a claim and Approve wait out a dependent update's write section.
+      assert.ok(graph.states.some(state => state.slot?.kind === "dependent-update" && state.waiting.includes("claim") && state.ops.approve.phase === "waiting"));
       assert.ok(graph.states.some(state => state.slot && state.stale !== undefined));
     }
   }

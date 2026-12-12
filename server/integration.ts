@@ -19,7 +19,7 @@ import { commitIdentityArgs } from "./git-identity.js";
 import { behindOriginMessage, fetchOriginBestEffortAsync, hasOrigin } from "./origin.js";
 import { redact, gitOutputStream, safeGitOutput } from "./secrets.js";
 import { FilesRefused, moveRootMain, pendingRootMove, rootBranch } from "./root-main.js";
-import { applyCatchUp, CatchUpChanged, CatchUpGitError, planCatchUp } from "./catch-up.js";
+import { applyCatchUpAsync, CatchUpChanged, CatchUpGitError, planCatchUp } from "./catch-up.js";
 
 /**
  * Git printed more than the call's buffer holds, and was stopped. Node then reports no stderr, so the output must not
@@ -835,9 +835,10 @@ export class Integration {
     return result;
   }
   /**
-   * Merges current main into one dependent card's worktree (`planCatchUp`, then `applyCatchUp`), keeping its uncommitted work
+   * Merges current main into one dependent card's worktree (`planCatchUp`, then `applyCatchUpAsync`), keeping its uncommitted work
    * uncommitted. Review worktrees usually hold the agent's work as uncommitted changes, which a plain rebase or merge
-   * would refuse. A conflict records the usual merge failure and changes nothing.
+   * would refuse. A conflict records the usual merge failure and changes nothing. The write holds the card's worktree
+   * slot (L27, P12), so a claim, Approve or push waits for it, and the update defers while anything else holds the slot.
    */
   private async updateDependent(card: Card, parent: Card): Promise<DependentUpdate> {
     const result = (outcome: DependentUpdate["outcome"], detail: string): DependentUpdate => ({ cardId: card.id, outcome, detail });
@@ -871,10 +872,15 @@ export class Integration {
     }
     let merged: boolean;
     try {
-      // From here on nothing awaits, so no request can approve or start the card halfway through.
-      if (this.board.getCard(card.id)?.status !== "review" || this.board.listRuns(card.id)[0]?.id !== run.id) return result("skipped", `Not brought up to date with main ${after}: the card changed while Topiary was checking it`);
-      if (busy()) return defer();
-      merged = applyCatchUp(planned.plan, [`Merge ${mainName} into ${cardRef}`, `${parent.title} (${parent.id}) merged; Topiary brought this card up to date.`], `topiary: update onto ${mainName} ${after}`);
+      // The start rechecks the card, its run, any approval and agent review in the transaction that takes the slot.
+      let op: Operation;
+      try { op = this.board.lifecycle.begin(card.id, "dependent-update", { runId: run.id }); }
+      catch (error) {
+        if (!(error instanceof LifecycleRefusal)) throw error;
+        return error.wait || this.board.worktreeHeld(card.id) ? defer() : result("skipped", `Not brought up to date with main ${after}: ${error.message}`);
+      }
+      try { merged = await applyCatchUpAsync(planned.plan, [`Merge ${mainName} into ${cardRef}`, `${parent.title} (${parent.id}) merged; Topiary brought this card up to date.`], `topiary: update onto ${mainName} ${after}`); }
+      finally { this.board.lifecycle.end(op); }
     } catch (error) {
       if (error instanceof CatchUpChanged) return result("skipped", `Not brought up to date with main ${after}: ${error.message}`);
       throw error;
@@ -1561,7 +1567,7 @@ export class Integration {
   /**
    * Runs `work` with the card held (see `Board.hold`) from before its first Git call until it settles, so no run,
    * close, comment or agent review can change the card while Approve awaits Git. Approve waits out a readiness check
-   * and refuses while a push holds the slot.
+   * or a dependent update's write, and refuses while a push holds the slot.
    */
   private async holding<T>(cardId: string, work: (release: () => void) => Promise<T>): Promise<T> {
     const release = await this.board.holdForApproval(cardId);

@@ -8,8 +8,9 @@ import { killTree, spawnHelper } from "./platform.js";
 import { redactedTail } from "./secrets.js";
 
 // Bringing a card worktree up to date with main, keeping its uncommitted work uncommitted. Planning runs Git
-// asynchronously, since `merge-tree` runs the repository's merge drivers and one can take any time; applying the plan
-// is synchronous, so a caller's check of the card and the plan's check of the worktree hold until it is done.
+// asynchronously, since `merge-tree` runs the repository's merge drivers and one can take any time. Applying the plan
+// is synchronous for a caller whose check of the card must hold until it is done (`applyCatchUp`), and asynchronous for
+// one that holds the card's worktree slot while it writes (`applyCatchUpAsync`).
 
 /** A Git step failed. The message names only the step; `detail` is Git's output, for local logs once redacted. */
 export class CatchUpGitError extends Error {
@@ -24,32 +25,42 @@ type Result = { code: number | null; stdout: string; stderr: string };
 /** No single step of a catch-up takes longer than this, so a hung merge driver cannot hold an attempt or a review for ever. */
 const stepTimeoutMs = 10 * 60_000;
 
-/** Runs a program as a `spawnHelper` and resolves with its exit code and output. A timeout ends what it started too. */
-export function runProcess(bin: string, args: string[], { cwd, env, onSpawn }: { cwd: string; env?: NodeJS.ProcessEnv; onSpawn?: OnSpawn }): Promise<Result> {
+/**
+ * Runs a program as a `spawnHelper`, writing `input` to its stdin, and resolves with its exit code and output. A child
+ * that exits before reading all of `input` closes the pipe under the write; its exit code and stderr then say why. A
+ * timeout or any other input error ends what it started too.
+ */
+export function runProcess(bin: string, args: string[], { cwd, env, onSpawn, input }: { cwd: string; env?: NodeJS.ProcessEnv; onSpawn?: OnSpawn; input?: string }): Promise<Result> {
   return new Promise((resolve, reject) => {
-    const child = spawnHelper(bin, args, { cwd, env: env ?? process.env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnHelper(bin, args, { cwd, env: env ?? process.env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     onSpawn?.(child);
-    let stdout = "", stderr = "", timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
+    let stdout = "", stderr = "", failed = false;
+    const fail = (error: Error) => {
+      if (failed) return;
+      failed = true;
+      clearTimeout(timer);
       try { killTree(child, "SIGKILL"); } catch { /* Already gone. */ }
       // A process that left the group would hold the pipes open; answer without waiting for `close`.
-      child.stdout?.destroy(); child.stderr?.destroy();
-      reject(new CatchUpGitError(args.find(arg => !arg.startsWith("-") && arg !== cwd) ?? bin, `timed out after ${stepTimeoutMs / 60_000} minutes`));
-    }, stepTimeoutMs);
+      child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
+      reject(error);
+    };
+    const timer = setTimeout(() => fail(new CatchUpGitError(args.find(arg => !arg.startsWith("-") && arg !== cwd) ?? bin, `timed out after ${stepTimeoutMs / 60_000} minutes`)), stepTimeoutMs);
+    // EPIPE (EOF on Windows) is the child closing its stdin, usually by exiting early; `close` reports how it ended.
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE" && error.code !== "EOF") fail(error); });
+    child.stdin?.end(input);
     child.stdout?.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
     // Redacted before it is cut short, so a secret is never left half shown.
     child.stderr?.on("data", (chunk: Buffer) => { stderr = redactedTail(stderr + chunk.toString(), 8000); });
     child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => { clearTimeout(timer); if (!timedOut) resolve({ code, stdout, stderr }); });
+    child.once("close", code => { clearTimeout(timer); if (!failed) resolve({ code, stdout, stderr }); });
   });
 }
-async function gitAsync(worktree: string, args: string[], { index, onSpawn, ok = [0] }: { index?: string; onSpawn?: OnSpawn; ok?: number[] } = {}): Promise<Result> {
-  const result = await runProcess("git", ["-C", worktree, ...args], { cwd: worktree, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env, onSpawn });
+async function gitAsync(worktree: string, args: string[], { index, onSpawn, input, ok = [0] }: { index?: string; onSpawn?: OnSpawn; input?: string; ok?: number[] } = {}): Promise<Result> {
+  const result = await runProcess("git", ["-C", worktree, ...args], { cwd: worktree, env: index ? { ...process.env, GIT_INDEX_FILE: index } : process.env, onSpawn, input });
   if (result.code === null || !ok.includes(result.code)) throw new CatchUpGitError(args[0], (result.stderr || result.stdout).trim());
   return result;
 }
-const out = async (worktree: string, args: string[], options?: { index?: string; onSpawn?: OnSpawn }) => (await gitAsync(worktree, args, options)).stdout.trim();
+const out = async (worktree: string, args: string[], options?: { index?: string; onSpawn?: OnSpawn; input?: string }) => (await gitAsync(worktree, args, options)).stdout.trim();
 const isAncestor = async (worktree: string, ancestor: string, descendant: string, onSpawn?: OnSpawn) =>
   (await gitAsync(worktree, ["merge-base", "--is-ancestor", ancestor, descendant], { onSpawn, ok: [0, 1] })).code === 0;
 
@@ -168,6 +179,32 @@ function git(site: string, worktree: string, args: string[], { index, input }: {
   }
 }
 
+/** One Git command of applying a plan, with its call-site label. The step's trimmed output, or its `CatchUpGitError`, comes back. */
+type GitStep = { site: string; args: string[]; index?: string; input?: string };
+type Steps<T> = Generator<GitStep, T, string>;
+/** Runs `steps` with blocking Git calls, so nothing else on the event loop runs until they are done. */
+function runSteps<T>(worktree: string, steps: Steps<T>): T {
+  let next = steps.next();
+  while (!next.done) {
+    let output: string;
+    try { output = git(next.value.site, worktree, next.value.args, next.value); }
+    catch (error) { next = steps.throw(error); continue; }
+    next = steps.next(output);
+  }
+  return next.value;
+}
+/** Runs `steps` with each Git call off the event loop. */
+async function runStepsAsync<T>(worktree: string, steps: Steps<T>): Promise<T> {
+  let next = steps.next();
+  while (!next.done) {
+    let output: string;
+    try { output = await out(worktree, next.value.args, next.value); }
+    catch (error) { next = steps.throw(error); continue; }
+    next = steps.next(output);
+  }
+  return next.value;
+}
+
 /**
  * Applies a plan from `planCatchUp`: moves the branch (a fast-forward, or a merge commit titled `message` when it has
  * commits of its own) and updates the files with `read-tree -m -u`, keeping uncommitted work uncommitted and staged
@@ -177,30 +214,40 @@ function git(site: string, worktree: string, args: string[], { index, input }: {
  * Returns whether it made a merge commit.
  */
 export function applyCatchUp(plan: CatchUpPlan, message: [string, string], reflog: string): boolean {
+  return runSteps(plan.worktree, applySteps(plan, message, reflog));
+}
+/**
+ * `applyCatchUp` with each Git call off the event loop, for a caller that holds the card's worktree slot meanwhile
+ * (the dependent update, L27), since the card can change between the calls.
+ */
+export function applyCatchUpAsync(plan: CatchUpPlan, message: [string, string], reflog: string): Promise<boolean> {
+  return runStepsAsync(plan.worktree, applySteps(plan, message, reflog));
+}
+function* applySteps(plan: CatchUpPlan, message: [string, string], reflog: string): Steps<boolean> {
   const { worktree, ref, main, head, index } = plan;
   const stagedNow = join(index, "..", "staged-now");
-  copyIndex(worktree, git("catch-up.applyCatchUp.index-path", worktree, ["rev-parse", "--git-path", "index"]), stagedNow);
-  if (git("catch-up.applyCatchUp.head", worktree, ["rev-parse", "HEAD"]) !== head || git("catch-up.applyCatchUp.branch", worktree, ["symbolic-ref", "-q", "HEAD"]) !== ref ||
-    git("catch-up.applyCatchUp.staged", worktree, ["write-tree"], { index: stagedNow }) !== plan.staged) throw new CatchUpChanged("the card worktree changed while Topiary was bringing it up to date");
+  copyIndex(worktree, yield { site: "catch-up.applyCatchUp.index-path", args: ["rev-parse", "--git-path", "index"] }, stagedNow);
+  if ((yield { site: "catch-up.applyCatchUp.head", args: ["rev-parse", "HEAD"] }) !== head || (yield { site: "catch-up.applyCatchUp.branch", args: ["symbolic-ref", "-q", "HEAD"] }) !== ref ||
+    (yield { site: "catch-up.applyCatchUp.staged", args: ["write-tree"], index: stagedNow }) !== plan.staged) throw new CatchUpChanged("the card worktree changed while Topiary was bringing it up to date");
   // A dry run checks every file against the plan's snapshot (an edit since, or a new file in the way) before any is written.
-  try { git("catch-up.applyCatchUp.dry-run", worktree, ["read-tree", "-m", "-u", "-n", plan.work, plan.merged], { index }); }
+  try { yield { site: "catch-up.applyCatchUp.dry-run", args: ["read-tree", "-m", "-u", "-n", plan.work, plan.merged], index }; }
   catch { throw new CatchUpChanged("files in the card worktree changed while Topiary was bringing it up to date"); }
   const newHead = plan.ownCommits
-    ? git("catch-up.applyCatchUp.commit-tree", worktree, [...commitIdentityArgs(worktree), "commit-tree", plan.branchTree, "-p", head, "-p", main, "-m", message[0], "-m", message[1]])
+    ? yield { site: "catch-up.applyCatchUp.commit-tree", args: [...commitIdentityArgs(worktree), "commit-tree", plan.branchTree, "-p", head, "-p", main, "-m", message[0], "-m", message[1]] }
     : main;
-  git("catch-up.applyCatchUp.update-ref", worktree, ["update-ref", "-m", reflog, ref, newHead, head]);
-  try { git("catch-up.applyCatchUp.read-tree", worktree, ["read-tree", "-m", "-u", plan.work, plan.merged], { index }); }
+  yield { site: "catch-up.applyCatchUp.update-ref", args: ["update-ref", "-m", reflog, ref, newHead, head] };
+  try { yield { site: "catch-up.applyCatchUp.read-tree", args: ["read-tree", "-m", "-u", plan.work, plan.merged], index }; }
   catch (error) {
-    git("catch-up.applyCatchUp.update-ref-undo", worktree, ["update-ref", ref, head, newHead]);
-    restoreWork(plan);
+    yield { site: "catch-up.applyCatchUp.update-ref-undo", args: ["update-ref", ref, head, newHead] };
+    yield* restoreWork(plan);
     throw error;
   }
   // The branch moved under the real index. Point it at the new commit, so the card's work stays unstaged as before,
   // or at the merged staged changes when some were staged. A refresh after `read-tree` only updates file stats.
-  if (plan.staged === plan.headTree) git("catch-up.applyCatchUp.reset", worktree, ["reset", "-q"]);
+  if (plan.staged === plan.headTree) yield { site: "catch-up.applyCatchUp.reset", args: ["reset", "-q"] };
   else {
-    git("catch-up.applyCatchUp.read-tree-staged", worktree, ["read-tree", plan.stagedMerged]);
-    try { git("catch-up.applyCatchUp.update-index", worktree, ["update-index", "-q", "--refresh"]); } catch { /* Exit 1 only lists files that differ from the index. */ }
+    yield { site: "catch-up.applyCatchUp.read-tree-staged", args: ["read-tree", plan.stagedMerged] };
+    try { yield { site: "catch-up.applyCatchUp.update-index", args: ["update-index", "-q", "--refresh"] }; } catch { /* Exit 1 only lists files that differ from the index. */ }
   }
   return plan.ownCommits;
 }
@@ -210,23 +257,23 @@ export function applyCatchUp(plan: CatchUpPlan, message: [string, string], reflo
  * work's version, or is removed when the work did not have it, and a file it deleted comes back. A file that holds
  * anything else was not written by Topiary and is left alone. Best effort: Topiary already reports the failure.
  */
-function restoreWork(plan: CatchUpPlan) {
+function* restoreWork(plan: CatchUpPlan): Steps<void> {
   const { worktree, work, merged } = plan;
   try {
     // `:old-mode new-mode old-blob new-blob status\0path\0` for each path the update would change.
-    const fields = git("catch-up.restoreWork.diff", worktree, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", work, merged]).split("\0");
+    const fields = (yield { site: "catch-up.restoreWork.diff", args: ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", work, merged] }).split("\0");
     const zero = /^0+$/, restore: string[] = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {
       const [, , before, after] = fields[i].split(" "), path = fields[i + 1];
       const file = join(worktree, path);
       let now = "";
       // A filter that fails here too leaves `now` empty: the file is then not known to be Topiary's, and stays.
-      try { if (lstatSync(file).isFile()) now = git("catch-up.restoreWork.hash", worktree, ["hash-object", "--", path]); } catch { /* Missing, or unreadable. */ }
+      try { if (lstatSync(file).isFile()) now = yield { site: "catch-up.restoreWork.hash", args: ["hash-object", "--", path] }; } catch { /* Missing, or unreadable. */ }
       if (zero.test(after)) { if (!existsSync(file)) restore.push(path); continue; }
       if (now !== after) continue;
       if (zero.test(before)) unlinkSync(file);
       else restore.push(path);
     }
-    if (restore.length) git("catch-up.restoreWork.restore", worktree, ["restore", `--source=${work}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: `${restore.join("\0")}\0` });
+    if (restore.length) yield { site: "catch-up.restoreWork.restore", args: ["restore", `--source=${work}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], input: `${restore.join("\0")}\0` };
   } catch { /* The branch is back; files that could not be restored show in `git status`. */ }
 }
