@@ -18,6 +18,7 @@ import { AutoPickup } from "../server/auto-pickup.js";
 import { cardHistory } from "../server/card-history.js";
 import { renderMetrics } from "../server/metrics.js";
 import { Worker } from "../server/worker.js";
+import type { StartIntent } from "../server/lifecycle.js";
 
 function git(repo: string, ...args: string[]) { return execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim(); }
 const settle = (verdict: string) => [
@@ -1281,9 +1282,12 @@ async function outOfSendBacks(fakePi = (calls: string) => `#!/bin/sh\necho revie
     item, current, cardId, integration, auto, pushed, lines, commitMain,
     /** Brings the worktree up to date with main, keeping the card's uncommitted work. */
     upToDate: () => git(current.worktree, "merge", "-q", "--ff-only", "--autostash", "main"),
-    /** Another attempt on the card's worktree: a CI fix, a conflict repair, or a manual retry. */
-    attempt(source: "ci" | "conflict" | null, work: () => void) {
-      const run = item.board.claim(cardId);
+    /**
+     * Another attempt on the card's worktree: Topiary's CI fix or conflict repair, or a person's retry, unless `kind`
+     * names another start (a person's Fix conflict with Pi, a queued start).
+     */
+    attempt(source: "ci" | "conflict" | null, work: () => void, kind: StartIntent["kind"] = source === "ci" ? "rework" : source === "conflict" ? "conflict-repair" : "person") {
+      const run = item.board.claim(cardId, { kind });
       item.board.attach(run.id, process.pid, current.worktree);
       if (source) item.board.startCiFix(cardId, run.id, source);
       work();
@@ -1296,7 +1300,7 @@ async function outOfSendBacks(fakePi = (calls: string) => `#!/bin/sh\necho revie
   };
 }
 
-test("out of reviewer send-backs, a card only main moved under keeps its hand-off and pull request; a CI fix is still reviewed", async () => {
+test("out of reviewer send-backs, a card only main moved under keeps its hand-off and pull request; a CI fix keeps it while it waits on a person (P13)", async () => {
   const f = await outOfSendBacks(), { item, cardId, current } = f;
   try {
     await f.auto.tick();
@@ -1343,17 +1347,20 @@ test("out of reviewer send-backs, a card only main moved under keeps its hand-of
     assert.deepEqual(f.history().filter(text => text.startsWith("Agent review of attempt")), ["Agent review of attempt 1 left this for you"], "History reports only the review that ran");
     assert.match(f.history().at(-1) ?? "", /^Kept the agent reviewer's hand-off on attempt 1 without reviewing again/);
 
-    // A CI fix that merges newer main and only changes whitespace in the card's file is still an edit, and is reviewed.
+    // A CI fix that merges newer main and only changes whitespace in the card's file is still an edit. P13: Topiary's own
+    // fix keeps the hand-off nobody has read yet rather than paying for a review that repeats it.
     f.commitMain("fourth.txt", "fourth\n", "a fourth card");
     const fix = f.attempt("ci", () => {
       f.upToDate();
       writeFileSync(join(current.worktree, "README.md"), readFileSync(join(current.worktree, "README.md"), "utf8").replace("line 18 from the card", "line 18 from the card  "));
     });
     await f.auto.tick();
-    assert.equal(f.reviews(), 2, "the CI fix is reviewed");
-    const reviewed = item.board.getAutoReviewJob(fix.id)!;
-    assert.deepEqual({ details: reviewed.details, cost: reviewed.cost, reusedFrom: reviewed.reusedFrom }, { details: "Agent requested human review: Binary files need a person", cost: 0.03, reusedFrom: "" });
-    assert.equal(item.board.statsInput().reviews.length, reviewsCounted + 1);
+    assert.equal(f.reviews(), 1, "the CI fix is not reviewed while the hand-off waits on a person");
+    const fixJob = item.board.getAutoReviewJob(fix.id)!;
+    assert.deepEqual({ state: fixJob.state, handoff: fixJob.handoff, cost: fixJob.cost, reusedFrom: fixJob.reusedFrom }, { state: "needs_human", handoff: handedOff.handoff, cost: 0, reusedFrom: current.run.id });
+    assert.equal(fixJob.fingerprint, f.integration.reviewFingerprint(item.board.getCard(cardId)!), "the hand-off covers the fixed work");
+    assert.match(f.history().at(-1) ?? "", /^Kept the agent reviewer's hand-off on attempt 1 without reviewing again: it still waits on a person, and attempt 3 is Topiary's automatic CI fix/);
+    assert.equal(item.board.statsInput().reviews.length, reviewsCounted);
   } finally { item.close(); }
 });
 
@@ -1400,6 +1407,50 @@ test("a manual retry is reviewed even with the same files, whether or not main m
     await f.auto.tick();
     assert.equal(f.reviews(), 3, "same files on newer main");
     assert.equal(item.board.getAutoReviewJob(retry.id)?.reusedFrom, "");
+  } finally { item.close(); }
+});
+
+// P13 counts only attempts proven to be Topiary's own, from the review that wrote the hand-off on.
+const editCard = (f: Awaited<ReturnType<typeof outOfSendBacks>>, text: string) => () => {
+  const file = join(f.current.worktree, "README.md");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/line 18 .*/, `line 18 ${text}`));
+};
+
+test("a person's Fix conflict with Pi keeps the hand-off only when only main moved, and a later CI fix that edits the card is reviewed (P13)", async () => {
+  const f = await outOfSendBacks(), { item, current } = f;
+  try {
+    await f.auto.tick();
+    assert.equal(f.reviews(), 1);
+    // The out-of-send-backs keep (L21) predates P13 and still covers a person's repair that only merged newer main.
+    f.commitMain("other.txt", "other\n", "another card");
+    const repair = f.attempt("conflict", f.upToDate, "person");
+    const stored = item.board.getRun(repair.id)!;
+    assert.deepEqual({ ciFix: stored.ciFix, byPerson: stored.byPerson }, { ciFix: 2, byPerson: 1 });
+    await f.auto.tick();
+    assert.equal(f.reviews(), 1, "the person's repair keeps the hand-off: only main moved");
+    assert.equal(item.board.getAutoReviewJob(repair.id)!.reusedFrom, current.run.id);
+
+    // P13 scans from the review that wrote the hand-off, so the person's repair before the copy ends the wait.
+    const fix = f.attempt("ci", editCard(f, "fixed by the CI fix"));
+    await f.auto.tick();
+    assert.equal(f.reviews(), 2, "Topiary's CI fix after a person's start is reviewed");
+    assert.equal(item.board.getAutoReviewJob(fix.id)!.reusedFrom, "");
+  } finally { item.close(); }
+});
+
+test("a queued start that takes conflict feedback is not proven Topiary's own, so its changed work is reviewed (P13)", async () => {
+  const f = await outOfSendBacks(), { item, cardId } = f;
+  try {
+    await f.auto.tick();
+    assert.equal(f.reviews(), 1);
+    // Requested changes the run limit queued drain as a queued start; conflict feedback waiting then makes it a repair.
+    item.board.recordConflictRepair(cardId, "key", "b".repeat(40), ["README.md"], "conflict in README.md");
+    const queued = f.attempt(null, editCard(f, "changed by the queued start"), "queued");
+    const stored = item.board.getRun(queued.id)!;
+    assert.deepEqual({ ciFix: stored.ciFix, byPerson: stored.byPerson }, { ciFix: 2, byPerson: 1 });
+    await f.auto.tick();
+    assert.equal(f.reviews(), 2, "the queued start's changed work is reviewed");
+    assert.equal(item.board.getAutoReviewJob(queued.id)!.reusedFrom, "");
   } finally { item.close(); }
 });
 

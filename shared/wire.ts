@@ -228,6 +228,8 @@ export const run = z
     agent: z.string(),
     lastActivityAt: z.string().nullable(),
     ciFix: z.number(),
+    /** 0 when Topiary started this run on its own (pickup, a hook fix, a send-back, a CI fix or conflict repair, automatic recovery); 1 for a person's start and any start that may replay one (a queued start, a narration retry), and for runs from before it was recorded. */
+    byPerson: z.number(),
     /** The agent's final message, in markdown. Null for runs that never replied. */
     report: z.string().nullable(),
     /** Why a failed run's provider call failed, when the error text names one; null for other failures and successes. */

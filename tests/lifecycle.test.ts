@@ -503,6 +503,16 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   "L58 to L60": card => card,
   "L60, L62": card => card,
   L61: card => card,
+  // Agent review jobs (m7): a review starts and ends with its verdict or a restart. The rest change only what the stored
+  // job says (a kept or resolved hand-off, a requeue, a local repair merge), never the card.
+  L20: card => ({ ...card, reviewing: true }),
+  L21: card => card,
+  "L22 to L24": card => ({ ...card, reviewing: false }),
+  "L22 hand-off": card => card,
+  "L25, L26": card => ({ ...card, reviewing: false }),
+  L27: card => card,
+  "L55 hand-off": card => card,
+  L40: card => card,
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -549,6 +559,8 @@ const payloads: Record<string, LifecycleEvent[]> = {
   "pr-feedback": [{ type: "pr-feedback", feedback: { source: "ci", head: "head", failures: "lint failed" } }],
   "feedback-cursor": [{ type: "feedback-cursor", cursor: "ciReworkSha", value: "head" }],
   "drop-feedback": [{ type: "drop-feedback", ref: { source: "ci", headSha: "head", runId: run.id, prNumber: null } }],
+  "begin-review": [{ type: "begin-review", runId: run.id }],
+  "keep-handoff": [{ type: "keep-handoff", runId: run.id, fromRunId: "run-0", fingerprint: "fp", repair: true }],
   // A read that matches the model's card, so the row applies whenever the slot lets it (P5 is tested in lifecycle-m5a).
   "observe-pr": (["OPEN", "CLOSED"] as const).map(state => ({ type: "observe-pr", pr: { number: 1, url: "https://github.com/acme/test/pull/1", state },
     read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } })),
@@ -584,7 +596,8 @@ const idle = { ops: Object.fromEntries(kinds.map(kind => [kind, { phase: "idle" 
 
 function slotModel(initial: CardModel, mutation: Mutation = {}, taken = new Set<string>()): Model<SlotState> {
   const facts = (state: SlotState): Facts => ({
-    ...review, status: state.card.status, board: { ...review.board!, integration: "github-pr" },
+    // Agent review is on, so a Review card's review can begin (L20) and its verdict end it.
+    ...review, status: state.card.status, board: { ...review.board!, integration: "github-pr", autoReviewEnabled: true, autoReviewEnabledAt: "2025-01-01T00:00:00.000Z" },
     run: state.card.run ? { ...review.run!, status: state.card.run } : undefined,
     job: state.card.reviewing ? { state: "running", changes: "", handoff: "", requeued: 0, retry: "" } : undefined,
     approval: state.card.pending ? "pending" : state.card.merged === "local" ? "merged" : null,
@@ -685,11 +698,13 @@ test("model check: on the current table, holds never overlap (N3), held cards st
     assert.deepEqual(graph.edges.flatMap((edges, at) => edges.filter(edge => !n5(graph.states[at], graph.states[edge.to], edge.label)).map(edge => `${graph.keys[at]} ${edge.label}`)), [], name);
     assert.deepEqual(liveness(graph, e4), [], name);
     const statuses = new Set(graph.states.map(state => state.card.status));
-    // A reviewed card waits for the verdict (P1): no person's move takes it. Only GitHub closing its PR fails it (L64),
-    // and only a merge found outside Topiary (L43) finishes it, which archive can then hide. Every other card reaches
-    // Done, a running one once its run ends or a restart cuts it off.
-    if (name === "reviewing") assert.deepEqual([...statuses].sort(), ["archived", "done", "failed", initial.status].sort(), name);
-    else assert.ok(statuses.has("done"), `${name} reaches Done through a person's moves`);
+    // While an agent review runs, the card waits for the verdict (P1): no person's move takes it. Only GitHub closing its
+    // PR fails it (L64), and only a merge found outside Topiary (L43) finishes it, which archive can then hide. Once the
+    // verdict or a restart ends the review (L22 to L26), a person's moves take it on. Every card reaches Done, a running
+    // one once its run ends or a restart cuts it off.
+    const reviewing = new Set(graph.states.filter(state => state.card.reviewing).map(state => state.card.status));
+    assert.deepEqual([...reviewing].filter(status => !["archived", "done", "failed", "review"].includes(status)), [], name);
+    assert.ok(statuses.has("done"), `${name} reaches Done through a person's moves`);
     if (name === "review") {
       // The policy table drove the search: a claim aborted a readiness check, a push waited on one, and a late outcome arrived beside a newer hold.
       assert.ok(graph.states.some(state => state.slot?.kind === "readiness" && state.slot.aborted && state.waiting.includes("claim")));

@@ -1,7 +1,8 @@
 // The one owner of the card, run and pull request lifecycle; see docs/lifecycle.md. It derives a card's stage from
 // stored facts, holds each card's one operation slot, and applies events through the transition table. The table holds
 // card creation, a person's moves, run starts and ends, review comments and local approvals (m1 to m3), PR pushes and
-// observations (m4, m5a), merge settlement and cleanup (m5b), and automatic PR feedback with its cursors (m6).
+// observations (m4, m5a), merge settlement and cleanup (m5b), automatic PR feedback with its cursors (m6), and agent
+// review jobs (m7).
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
@@ -240,6 +241,7 @@ const actions = new Set([
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
   "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr", "merge-unproven", "external-merge",
   "pr-feedback", "feedback-cursor", "drop-feedback",
+  "begin-review", "keep-handoff", "finish-review", "send-back-handoff", "recover-review", "requeue-review", "resolve-handoff", "review-merged",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
 /** An operation's release event, applied only by `end`. */
@@ -260,6 +262,12 @@ type StartKind = "person" | "requested-changes" | "person-recovery" | "pickup" |
  */
 export type StartIntent = { kind: StartKind; why?: string; freshSession?: boolean; recoveryOf?: string | null; feedback?: FeedbackRef };
 const byPerson = (kind: StartKind) => kind === "person" || kind === "requested-changes" || kind === "person-recovery";
+/**
+ * Starts Topiary makes on its own, whatever run came before: what `runs.byPerson=0` records, and so what P13 may treat as
+ * Topiary's own CI fix or conflict repair. A queued start or a narration retry may replay a person's start, so until m8
+ * keeps a queued start's intent both count as a person's here; the capacity rules above still read `byPerson`.
+ */
+const provenAutomatic = (kind: StartKind) => kind === "pickup" || kind === "hook-fix" || kind === "send-back" || kind === "rework" || kind === "conflict-repair" || kind === "recovery";
 /**
  * What the caller found about capacity in the claim's transaction: the board's and the machine's run limits, each as
  * its refusal or null, and whether the board refuses pickup now (pickup off, its daily starts, budget, an integration
@@ -370,6 +378,25 @@ type Payloads = {
    * decided from a read the card has since moved past, or while approve, push or publish holds it, writes nothing (P5).
    */
   "drop-feedback": { observed?: Observed; ref: FeedbackRef; note?: string };
+  /** L20: the agent review of run `runId` starts. */
+  "begin-review": { runId: string };
+  /**
+   * L21: run `runId` keeps the hand-off on `fromRunId` at `fingerprint` instead of a review. `repair` is P13's keep: this
+   * run is Topiary's own CI fix or conflict repair and the hand-off still waits on a person; otherwise only main moved.
+   */
+  "keep-handoff": { runId: string; fromRunId: string; fingerprint: string; repair: boolean };
+  /** L22 to L24: the review of `runId` ended, with its columns already redacted. */
+  "finish-review": { runId: string; outcome: ReviewOutcome };
+  /** L22: the reviewer's requested rerun could not start, so the review becomes a hand-off with this text. */
+  "send-back-handoff": { runId: string; handoff: string; details: string };
+  /** L25, L26: a restart cut off the review of `runId`. */
+  "recover-review": { runId: string };
+  /** L27: Topiary changed the work of `runId`, so its finished review no longer counts. */
+  "requeue-review": { runId: string };
+  /** L55: a person's Approve pushed the pull request for the hand-off on `runId`, so it no longer waits. */
+  "resolve-handoff": { runId: string };
+  /** L40: the agent approval of `runId` merged into local main without Approve. */
+  "review-merged": { runId: string };
 } & { [K in OperationKind]: OperationInput } & { [K in Outcome]: { result?: OperationResult } };
 type EventOf<T extends EventType> = { type: T } & (T extends keyof Payloads ? Payloads[T] : unknown);
 /** Every input reaches the owner as one of these: an action, an operation's start (its kind), or its outcome. */
@@ -496,8 +523,8 @@ function claimRun(db: DatabaseSync, cardId: string, facts: Facts, event: EventOf
   // Later runs resume the session the card's latest run used, which is a fresh one after a recovery or a narration-free retry.
   const latest = db.prepare("SELECT sessionId FROM runs WHERE id=?").get(facts.run?.id ?? "") as { sessionId: string } | undefined;
   const sessionId = event.freshSession || event.recoveryOf ? `topiary-${cardId}-${attempt}` : latest?.sessionId ?? `topiary-${cardId}`;
-  db.prepare("INSERT INTO runs(id, cardId, attempt, status, sessionId, startedAt, startedBy, recoveryOf, turnsIncomplete, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, 0, 0, 0, 0, 0, 0)")
-    .run(runId, cardId, attempt, sessionId, facts.now, event.kind === "pickup" ? "auto" : "manual", event.recoveryOf ?? null);
+  db.prepare("INSERT INTO runs(id, cardId, attempt, status, sessionId, startedAt, startedBy, recoveryOf, byPerson, turnsIncomplete, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, cost) VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0)")
+    .run(runId, cardId, attempt, sessionId, facts.now, event.kind === "pickup" ? "auto" : "manual", event.recoveryOf ?? null, provenAutomatic(event.kind) ? 0 : 1);
   if (facts.feedback === "conflict") {
     if (facts.mergeFailure) {
       handOffFeedback(db, cardId, runId, "conflict");
@@ -795,6 +822,74 @@ function writeHookRefusal(db: DatabaseSync, cardId: string, facts: Facts, hook: 
   else if (!(refusal instanceof LifecycleRefusal && refusal.wait) && current.job?.state !== "running") clearFeedback(db, cardId);
 }
 
+// "Agent review jobs" (m7): the stored job of a run's agent review. Board keeps the readers, redaction and checklist
+// ticks; AutoReview keeps L21's Git check that only main moved.
+
+/** The card event a kept hand-off writes; Statistics counts each one as a `kept_handoff` intervention. */
+export const keptHandoffNote = "Kept the agent reviewer's hand-off";
+/** What an ended review stores (L22 to L24), already redacted and serialized. `verdict` replaces the last verdict's context. */
+type ReviewOutcome = {
+  state: "needs_human" | "approved" | "merged" | "pull_request"; details: string; fingerprint: string; work: string; changes: string | null; handoff: string;
+  humanChecks: string; reviewedWork: string; approvedTree: string; noVerdict: boolean;
+  verdict?: { verdict: string; reason: string; base: string; tree: string; requests: string; criteria: string };
+};
+/** L20 and L21: `runId` is the card's latest run and an agent review of it may begin now (`awaitsAutoReview`). */
+const reviewRefusal = (facts: Facts, { runId }: { runId: string }) =>
+  facts.run?.id === runId && awaitsAutoReview(facts) ? null : "Auto-review is not eligible for this card";
+function beginReview(db: DatabaseSync, cardId: string, facts: Facts, { runId }: EventOf<"begin-review">): undefined {
+  // A requeued job keeps its row, so the interrupted attempt's spend and agent still count. A real review of a reused
+  // hand-off counts as a review again.
+  db.prepare(`INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost) VALUES (?,?,'running',?,0,0,0,0,0)
+    ON CONFLICT(runId) DO UPDATE SET state='running', details='', fingerprint='', work='', reviewedWork='', reusedFrom='', approvedTree='', noVerdict=0, humanChecks='', humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, startedAt=excluded.startedAt, finishedAt=NULL, requeued=0 WHERE requeued=1`).run(cardId, runId, facts.now);
+}
+/**
+ * P13: the hand-off on `fromRunId` still waits on a person, and every attempt since the review that wrote it, `runId`
+ * included, is a proven automatic CI fix or conflict repair. The scan starts at that review's run (`reusedFrom` on a
+ * copy), so a person's attempt a copy was kept for still counts. A person's start of any kind, a start that may replay
+ * one, a send-back, or a resolved hand-off ends the wait.
+ */
+function handoffWaits(db: DatabaseSync, cardId: string, runId: string, fromRunId: string): boolean {
+  return !!db.prepare(`SELECT 1 FROM auto_review_jobs j JOIN runs f ON f.id=CASE WHEN j.reusedFrom<>'' THEN j.reusedFrom ELSE j.runId END JOIN runs r ON r.id=? AND r.cardId=j.cardId AND r.attempt>f.attempt
+    WHERE j.runId=? AND j.cardId=? AND j.state='needs_human' AND (j.changes='' OR j.handoff<>'')
+      AND NOT EXISTS (SELECT 1 FROM runs later WHERE later.cardId=j.cardId AND later.attempt>f.attempt AND (later.ciFix=0 OR later.byPerson=1))`).get(runId, fromRunId, cardId);
+}
+/** L21: `runId` keeps the hand-off on `fromRunId` (its own, or an earlier run's) and says why in the card's history. */
+function keepHandoff(db: DatabaseSync, cardId: string, facts: Facts, { runId, fromRunId, fingerprint, repair }: EventOf<"keep-handoff">, board: Writers): undefined {
+  if (repair && !handoffWaits(db, cardId, runId, fromRunId)) throw new LifecycleRefusal("The hand-off no longer waits on a person, or a person ran the card since");
+  const kept = runId === fromRunId
+    // The same run keeps its row, so its spend and ticked checks stay.
+    ? db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
+    // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
+    : db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,requests,criteria,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
+      SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
+      FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`).run(runId, fingerprint, facts.now, facts.now, fromRunId, cardId).changes === 1;
+  if (!kept) throw new LifecycleRefusal("The hand-off changed before it could be kept");
+  // In the same transaction: this event is how Statistics counts the keep.
+  const source = db.prepare("SELECT id, attempt FROM runs WHERE id=(SELECT CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END FROM auto_review_jobs WHERE runId=?)").get(runId) as { id: string; attempt: number } | undefined;
+  const on = source && source.id !== runId ? ` on attempt ${source.attempt}` : "";
+  const repairKind = (db.prepare("SELECT ciFix FROM runs WHERE id=?").get(runId) as { ciFix: number }).ciFix === 2 ? "conflict repair" : "CI fix";
+  board.noteCard(cardId, repair
+    ? `${keptHandoffNote}${on} without reviewing again: it still waits on a person, and attempt ${facts.run!.attempt} is Topiary's automatic ${repairKind}.`
+    : `${keptHandoffNote}${on} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
+}
+/** L22 to L24: a review without a verdict (it failed, or the work changed under it) leaves the last verdict's context in place. */
+function finishReview(db: DatabaseSync, _cardId: string, facts: Facts, { runId, outcome: o }: EventOf<"finish-review">): undefined {
+  const context = o.verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, requests=?, criteria=?" : "";
+  db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
+    .run(o.state, o.details, o.fingerprint, o.work, facts.now, o.changes, o.handoff, o.humanChecks, o.reviewedWork, o.state === "approved" || o.state === "pull_request" ? o.approvedTree : "", o.noVerdict ? 1 : 0,
+      ...(o.verdict ? [o.verdict.verdict, o.verdict.reason, o.verdict.base, o.verdict.tree, o.verdict.requests, o.verdict.criteria] : []), runId);
+}
+/**
+ * L25 and L26: a review cut off by a restart goes back in the queue once. A second interruption is left for a person,
+ * so a review that keeps taking the server down cannot loop (runs/I4).
+ */
+function recoverReview(db: DatabaseSync, _cardId: string, facts: Facts, { runId }: EventOf<"recover-review">): undefined {
+  db.prepare(`UPDATE auto_review_jobs SET state='needs_human', finishedAt=?, interruptions=interruptions+1,
+    requeued=CASE WHEN interruptions=0 THEN 1 ELSE 0 END, retry=CASE WHEN interruptions=0 THEN retry ELSE '' END,
+    details=CASE WHEN interruptions=0 THEN 'Server restarted during agent review; it will be reviewed again'
+      ELSE 'Server restarted during agent review twice; inspect manually' END WHERE runId=? AND state='running'`).run(facts.now, runId);
+}
+
 const publishReason = (pr: PublishResult["pr"]) => `Local merge published as pull request #${pr.number}; Done again once it merges`;
 const hookReason = (_facts: Facts, event: { result?: OperationResult }) => event.result && "hook" in event.result
   ? `Attempt ${(_facts.run?.attempt ?? 0) + 1} started ${event.result.hook.claim?.why ?? "to fix the failing hook"}` : "";
@@ -872,6 +967,21 @@ export const transitions: readonly Transition[] = [
   { id: "L58 to L60", from: stages, event: "pr-feedback", guard: feedbackRefusal, write: (db, id, facts, { observed, feedback }) => writeSendBack(db, id, facts.now, feedback, observed?.pr.number) },
   { id: "L60, L62", from: stages, event: "feedback-cursor", guard: feedbackRefusal, write: (db, id, _, { cursor, value }) => writeCursor(db, id, cursor, value) },
   { id: "L61", from: stages, event: "drop-feedback", guard: feedbackRefusal, write: dropFeedback },
+  // "Agent review jobs" (m7). None moves a card's status; each changes only the stored job the stage is derived from.
+  { id: "L20", from: reviewStages, event: "begin-review", guard: reviewRefusal, write: beginReview },
+  { id: "L21", from: reviewStages, event: "keep-handoff", guard: reviewRefusal, write: keepHandoff },
+  { id: "L22 to L24", from: stages, event: "finish-review", write: finishReview },
+  { id: "L22 hand-off", from: stages, event: "send-back-handoff",
+    write: (db, _id, _facts, { runId, handoff, details }) => { db.prepare("UPDATE auto_review_jobs SET handoff=?, details=? WHERE runId=?").run(handoff, details, runId); } },
+  { id: "L25, L26", from: stages, event: "recover-review", write: recoverReview },
+  // The checklist belongs to the review that no longer counts, so a save made on it before now is refused.
+  { id: "L27", from: stages, event: "requeue-review",
+    write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET requeued=1, retry='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1 WHERE runId=? AND state!='running'").run(runId); } },
+  // The person's Approve decides instead of a Review again still waiting, so that retry never runs.
+  { id: "L55 hand-off", from: stages, event: "resolve-handoff",
+    write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET state='pull_request', approvedTree='', noVerdict=0, handoffPending=0, requeued=0, retry='' WHERE runId=? AND state='needs_human'").run(runId); } },
+  { id: "L40", from: stages, event: "review-merged",
+    write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET state='merged' WHERE runId=? AND state='approved'").run(runId); } },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",

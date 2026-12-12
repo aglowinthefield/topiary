@@ -1,0 +1,1 @@
+- Topiary's own CI fix or conflict repair no longer pays for another agent review while the reviewer's hand-off still waits on a person; it keeps that hand-off. A person's start, or a queued start that may be one, gets no such keep and is reviewed as before.
