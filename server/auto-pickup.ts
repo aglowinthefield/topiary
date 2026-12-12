@@ -1,7 +1,6 @@
 import { DrainingError, type Board, type Card } from "./board.js";
-import { LifecycleRefusal } from "./lifecycle.js";
+import { byPerson, LifecycleRefusal, queuedRefusal } from "./lifecycle.js";
 import { atRunCapacity } from "./repo-limits.js";
-import { sendBackReason } from "./auto-review.js";
 import type { Worker } from "./worker.js";
 
 // The database claim is the final concurrency/cap guard. This timer only chooses eligible Ready cards, and Review
@@ -51,33 +50,32 @@ export class AutoPickup {
         }
       });
     }
-    // So does a reviewer send-back or a person's requested changes the run limit refused: the card is mid-review, and the
-    // changes wait on its run.
-    for (const { card, why } of this.board.listSlotQueuedStarts()) {
-      // Approved or rejected meanwhile: nothing is left to start. Any claimed run already consumed the entry.
-      if (!["ready", "failed", "review"].includes(card.status)) { this.board.cancelQueuedStart(card.id); continue; }
-      // Same guard as /start: a revision must not run beside a pushed PR that waits on GitHub. The entry and the
-      // requested changes stay until the checks finish.
-      if (card.reviewWait === "github") continue;
+    // So does any start the run limit or a restart queued (P10), with the intent that queued it: a reviewer send-back, a
+    // person's requested changes or start, a local conflict repair, or a restart's retry of a cut-off run.
+    for (const { card, kind, why } of this.board.listSlotQueuedStarts()) {
+      const queued = (current: Card) => { const facts = this.board.lifecycle.facts(current.id); return facts ? queuedRefusal(facts, kind) : "Card not found"; };
+      // Its intent no longer applies (approved or closed meanwhile, say): nothing is left to start. A wait keeps the
+      // entry: a pushed PR waiting on GitHub (as /start refuses), or unfinished dependencies (runs/I1, runs/I4), until
+      // which nothing is claimed, so it holds no slot and adds no attempt.
+      const refusal = queued(card);
+      if (typeof refusal === "string") { this.board.cancelQueuedStart(card.id); continue; }
+      if (refusal) continue;
       const repoBoard = this.board.boardForRepo(card.repo);
       // Its board was removed while it waited: nobody is looking at that board, so nothing should start there.
       if (!repoBoard) { this.board.cancelQueuedStart(card.id); continue; }
-      // A dependency hold keeps the entry too (runs/I1, runs/I4): it starts once the dependencies are Done. Nothing is
-      // claimed meanwhile, so it holds no slot and adds no attempt.
-      if (card.blocked) continue;
-      if ((repoBoard.autoPickupEnabled && atRunCapacity(repoBoard, this.board.runningCount(card.repo))) || this.board.atMachineCapacity()) continue;
+      // A person's start waits for the board's limit, never the machine's (runs/I3).
+      if ((repoBoard.autoPickupEnabled && atRunCapacity(repoBoard, this.board.runningCount(card.repo))) || (!byPerson(kind) && this.board.atMachineCapacity())) continue;
       this.startWhenFree(card, (fresh, waited) => {
-        if (waited && (!this.board.lifecycle.facts(card.id)?.queued?.untilSlot || !["ready", "failed", "review"].includes(fresh.status) ||
-          fresh.blocked || fresh.reviewWait === "github" || !this.board.boardForRepo(fresh.repo))) return;
+        if (waited && (queued(fresh) || !this.board.boardForRepo(fresh.repo))) return;
         try {
-          this.worker.start(fresh, { kind: "queued", why });
+          this.worker.start(fresh, { kind, why, fromQueue: true });
         } catch (error) {
           // Capacity, a dependency, or another restart keeps the authorized start.
           if ((error instanceof LifecycleRefusal && error.wait) || error instanceof DrainingError) return;
           this.board.cancelQueuedStart(card.id);
           // A reviewer send-back that cannot start becomes a handoff, so the card's pull request carries the findings.
           const runId = this.board.listRuns(card.id)[0]?.id;
-          if (why === sendBackReason && fresh.status === "review" && runId) this.board.handOffSendBack(runId, "no rerun could be started");
+          if (kind === "send-back" && fresh.status === "review" && runId) this.board.handOffSendBack(runId, "no rerun could be started");
           this.board.noteCard(card.id, `Topiary could not start the queued attempt: ${error instanceof Error ? error.message : String(error)}. Run it again, or review it yourself.`);
         }
       });

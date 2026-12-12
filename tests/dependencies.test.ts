@@ -353,7 +353,7 @@ test("a start queued during a restart drain survives the replay while a dependen
   const child = seed.setStatus(seed.createCard({ title: "Child", body: "", repo, triage: true }).id, "ready");
   seed.finish(seed.claim(child.id).id, "failed", "manual stop");
   const parent = seed.createCard({ title: "Parent", body: "", repo, triage: true });
-  seed.queueStart(child.id);
+  seed.queueStart(child.id, "person");
   seed.addDependency(child.id, parent.id);
   // Simulate a boot interrupted after reading the queue but before processing this card.
   assert.deepEqual(seed.listDrainQueuedStarts(), [child.id]);

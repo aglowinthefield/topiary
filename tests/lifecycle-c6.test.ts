@@ -1,6 +1,6 @@
-// Lifecycle c6: pins today's queued starts and the after-Done moves (L70 to L74) in docs/lifecycle.md, sections
-// "Queued starts" and "After Done". These tests describe current behaviour, gaps included; m8 (P10) updates the
-// assertions marked "today" when queued intents keep their row, intent and `byPerson`.
+// Lifecycle c6: pins queued starts and the after-Done moves (L70 to L74) in docs/lifecycle.md, sections "Queued starts"
+// and "After Done". m8 (P10) updated the queued-start assertions: a row keeps the intent that queued it, and with it
+// `byPerson`, until a claim takes it or something cancels it.
 //
 // Every queued row is written while its card could still be queued that way, and the card changes state afterwards,
 // because the routes refuse to queue some states (Triage, a PR waiting on GitHub).
@@ -8,6 +8,7 @@
 // Cells already pinned elsewhere, and not repeated here:
 // - tests/drain-start.test.ts: the start route writes a drain row while draining, and it survives the restart.
 // - tests/queued-start-replay.test.ts: the replay starts a drain row, notes a refusal, and re-queues a run-limit refusal as a slot row.
+// - tests/lifecycle-m8.test.ts: the migration of rows from before P10, each intent's statuses, and a waited drain start claimed once.
 // - tests/auto-pickup.test.ts: a slot row dropped when its board is removed, and a reviewer send-back started from a slot row.
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
@@ -125,23 +126,24 @@ test("queued starts: one row per card of either kind, drain listing leaves rows 
   const f = localBoard();
   try {
     const triage = f.board.createCard({ title: "Triage", body: "", repo: f.repo, triage: true });
-    assert.throws(() => f.board.queueStart(triage.id), /Move this card to Ready/);
+    assert.throws(() => f.board.queueStart(triage.id, "person"), /Move this card to Ready/);
 
-    // A second request is ignored whatever its kind: the first row and its `why` stay. (A drain row can meet a slot
-    // request when a server dies mid-drain and the restart retry queues the same card at the next boot.)
+    // A second request is ignored whatever its kind: the first row, its intent and its `why` stay. (A drain row can meet
+    // a slot request when a server dies mid-drain and the restart retry queues the same card at the next boot.)
     const drain = f.ready("Drain first");
-    f.board.queueStart(drain.id);
-    f.board.queueStart(drain.id, { why: "after a server restart cut off attempt 1" });
+    f.board.queueStart(drain.id, "person");
+    f.board.queueStart(drain.id, "restart-retry", { why: "after a server restart cut off attempt 1" });
     assert.equal(f.board.getCard(drain.id)!.startQueuedForSlot, false, "still a drain row");
+    assert.deepEqual(f.board.lifecycle.facts(drain.id)!.queued, { untilSlot: false, kind: "person" }, "still a person's start");
     const slot = f.ready("Slot first");
-    f.board.queueStart(slot.id, { why: "first" });
-    f.board.queueStart(slot.id);
-    f.board.queueStart(slot.id, { why: "second" });
-    assert.deepEqual(f.board.listSlotQueuedStarts().map(item => [item.card.id, item.why]), [[slot.id, "first"]]);
+    f.board.queueStart(slot.id, "person", { why: "first" });
+    f.board.queueStart(slot.id, "person");
+    f.board.queueStart(slot.id, "person", { why: "second" });
+    assert.deepEqual(f.board.listSlotQueuedStarts().map(item => [item.card.id, item.kind, item.why]), [[slot.id, "person", "first"]]);
 
     // During a drain the start route still queues an unblocked Done card, and the replay sorts it out later.
     const done = f.board.setStatus(f.ready("Done").id, "done");
-    f.board.queueStart(done.id);
+    f.board.queueStart(done.id, "person");
     assert.equal(f.board.isStartQueued(done.id), true);
 
     // Listing drain rows does not consume them. A claim consumes its card’s row of either kind.
@@ -152,17 +154,17 @@ test("queued starts: one row per card of either kind, drain listing leaves rows 
     assert.equal(f.board.isStartQueued(drain.id), false, "the claim used up the drain row");
 
     const waiting = f.ready("Waits for a slot");
-    f.board.queueStart(waiting.id, { why: "after a server restart cut off attempt 1" });
+    f.board.queueStart(waiting.id, "restart-retry", { why: "after a server restart cut off attempt 1" });
     assert.deepEqual(f.board.listDrainQueuedStarts(), [done.id], "the unclaimed row survives for replay");
     assert.deepEqual(f.board.listSlotQueuedStarts().map(item => item.card.id), [waiting.id], "slot rows stay for AutoPickup");
 
-    // Today a row records no intent and no `byPerson`; m8 adds both columns.
+    // Since m8 a row records the intent that queued it. `byPerson` follows from the intent, as it does for a claim.
     const columns = (f.board.sqlite.prepare("PRAGMA table_info(queued_starts)").all() as { name: string }[]).map(column => column.name);
-    assert.deepEqual(columns, ["cardId", "queuedAt", "untilSlot", "why"]);
+    assert.deepEqual(columns, ["cardId", "queuedAt", "untilSlot", "why", "intent"]);
   } finally { f.close(); }
 });
 
-test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, even for a person's changes, and drops a row on a wrong status or a start error", () => {
+test("slot queue: AutoPickup starts each row with its intent, waits on GitHub and the board's limit, lets only a person's start past the machine limit (runs/I3), and drops a row on a wrong status or a start error", () => {
   const f = localBoard();
   try {
     f.board.setRemoteUrl(f.repoBoard.id, "https://github.com/acme/widgets");
@@ -183,7 +185,7 @@ test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, e
     const requestChanges = (cardId: string, runId: string) => {
       f.board.addReviewComment(cardId, runId, "fingerprint", "", 0, "context", "", "Cover the empty case");
       f.board.requestChanges(cardId, runId, "fingerprint");
-      f.board.queueStart(cardId, { why: requested });
+      f.board.queueStart(cardId, "requested-changes", { why: requested });
     };
 
     // The pushed PR failed its checks, so the person could request changes; then its checks re-ran and it waits on
@@ -197,57 +199,68 @@ test("slot queue: AutoPickup waits on GitHub and on board or machine capacity, e
     assert.equal(f.board.getCard(github.card.id)!.reviewWait, "github");
     // A restart retry, then the person closed the card.
     const closed = f.ran("Closed meanwhile", "failed");
-    f.board.queueStart(closed.card.id, { why: "after a server restart cut off attempt 1" });
+    f.board.queueStart(closed.card.id, "restart-retry", { why: "after a server restart cut off attempt 1" });
     f.board.closeReview(closed.card.id);
     // Drain starts the replay re-queued at a run limit, and a person's changes.
     const runs = f.ran("Runs", "failed"), broken = f.ran("Start throws", "failed"), limited = f.ran("At a run limit", "review");
-    for (const item of [runs, broken]) f.board.queueStart(item.card.id, { why: replayed });
+    for (const item of [runs, broken]) f.board.queueStart(item.card.id, "person", { why: replayed });
     requestChanges(limited.card.id, limited.run.id);
     refuse.set(broken.card.id, new Error("worktree is gone"));
     refuse.set(limited.card.id, new RunLimitError("Repository is at its 1-run concurrency limit"));
 
     pickup.tick();
     assert.deepEqual(started.map(([id]) => id), [runs.card.id, broken.card.id, limited.card.id], "neither the GitHub wait nor the Done card is started");
-    assert.deepEqual(started[0], [runs.card.id, "queued", replayed], "started as a queued start: manual, with no byPerson");
+    assert.deepEqual(started[0], [runs.card.id, "person", replayed], "started with the intent that queued it");
     assert.equal(f.board.getCard(runs.card.id)!.status, "running");
+    const byPerson = (cardId: string) => (f.board.sqlite.prepare("SELECT byPerson FROM runs WHERE cardId=? ORDER BY attempt DESC LIMIT 1").get(cardId) as { byPerson: number }).byPerson;
+    assert.equal(byPerson(runs.card.id), 1, "a person's start, so byPerson");
     assert.equal(f.board.isStartQueued(github.card.id), true, "the GitHub wait keeps its row");
     assert.equal(f.board.isStartQueued(closed.card.id), false, "a wrong status drops the row");
     assert.equal(f.board.isStartQueued(broken.card.id), false, "another start error drops the row");
     assert.match(lastReason(f.board, broken.card.id), /Topiary could not start the queued attempt: worktree is gone/);
     assert.equal(f.board.isStartQueued(limited.card.id), true, "a run-limit refusal keeps the row");
 
-    // Capacity: the row waits without a start attempt. `runs` holds the only slot.
+    // Capacity: the row waits without a start attempt. `runs` holds the only slot. A reviewer send-back the run limit
+    // queued waits beside the person's requested changes.
     refuse.delete(limited.card.id);
     started.length = 0;
+    const sentBack = f.ran("Sent back", "review");
+    f.board.queueStart(sentBack.card.id, "send-back", { why: "to apply the agent reviewer's requested changes" });
     f.board.setAutoPickup(f.repoBoard.id, true, 1);
     pickup.tick();
-    assert.deepEqual(started, [], "the board's run limit holds the row");
+    assert.deepEqual(started, [], "the board's run limit holds every row");
     f.board.setAutoPickup(f.repoBoard.id, false);
     f.board.updateSettings({ maxActiveAgents: 1 });
     pickup.tick();
-    assert.deepEqual(started, [], "the machine limit holds a person's requested changes too (runs/I3 is not applied to the queue)");
-    assert.equal(f.board.isStartQueued(limited.card.id), true);
+    assert.deepEqual(started, [[limited.card.id, "requested-changes", requested]], "the machine limit never holds a person's requested changes (runs/I3)");
+    assert.equal(byPerson(limited.card.id), 1);
+    assert.equal(f.board.isStartQueued(sentBack.card.id), true, "the machine limit holds the send-back");
 
-    f.board.finish(f.board.listRuns(runs.card.id)[0].id, "review");
+    for (const card of [runs.card, limited.card]) f.board.finish(f.board.listRuns(card.id)[0].id, "review");
+    started.length = 0;
     pickup.tick();
-    assert.deepEqual(started, [[limited.card.id, "queued", requested]], "it starts once the slot frees");
-    assert.equal(f.board.isStartQueued(limited.card.id), false);
+    assert.deepEqual(started, [[sentBack.card.id, "send-back", "to apply the agent reviewer's requested changes"]], "it starts once the slot frees");
+    assert.equal(f.board.isStartQueued(sentBack.card.id), false);
+    assert.equal(byPerson(sentBack.card.id), 0, "Topiary's own send-back, so not byPerson");
   } finally { f.close(); }
 });
 
-test("drain replay: a person's start queued during the drain claims a run beside a PR now waiting on GitHub and past the machine limit, and Running, Triage, Done and Archived cards are skipped silently", processTest, async t => {
+test("drain replay: a person's start queued during the drain claims a run past the machine limit, waits with its intent while the card's PR waits on GitHub, and Running, Triage, Done and Archived cards are skipped silently", processTest, async t => {
   const f = fixture();
   let server: ReturnType<typeof startServer> | undefined;
   try {
     // The previous server's data. Each start was queued during its drain while the route still took it; the card changed after.
     // The board allows two runs but the machine one agent, so once startup pickup takes that agent only `byPerson` lets
-    // the replay start (runs/I3): without it the start would wait for a slot instead.
+    // the replay start (runs/I3): without it the start would wait for a slot instead. Pickup never restarts a Failed card.
     f.board.setAutoPickup(f.repoBoard.id, true, 2);
     f.board.updateSettings({ maxActiveAgents: 1 });
+    const failed = f.board.setStatus(f.board.createCard({ title: "Failed, run again", body: "", repo: f.repo }).id, "ready");
+    f.board.finish(f.board.claim(failed.id).id, "failed", "boom");
+    f.board.queueStart(failed.id, "person");
     const waiting = f.board.setStatus(f.board.createCard({ title: "Waits on GitHub", body: "", repo: f.repo }).id, "ready");
     const first = f.board.claim(waiting.id);
     f.board.finish(first.id, "review");
-    f.board.queueStart(waiting.id);
+    f.board.queueStart(waiting.id, "person");
     // Then its earlier push was observed: an open PR on this run, checks running.
     const url = "https://github.com/acme/widgets/pull/100";
     f.board.recordPullRequest(waiting.id, { number: 100, url, state: "OPEN" });
@@ -257,10 +270,10 @@ test("drain replay: a person's start queued during the drain claims a run beside
     assert.equal(f.board.getCard(waiting.id)!.reviewWait, "github");
     // A Ready card: startup pickup claims it before the replay, consuming its queued start (runs/I1).
     const picked = f.board.setStatus(f.board.createCard({ title: "Picked up first", body: "", repo: f.repo }).id, "ready");
-    f.board.queueStart(picked.id);
+    f.board.queueStart(picked.id, "person");
     const skipped = ["Back to Triage", "Closed", "Archived"].map(title => {
       const card = f.board.setStatus(f.board.createCard({ title, body: "", repo: f.repo }).id, "ready");
-      f.board.queueStart(card.id);
+      f.board.queueStart(card.id, "person");
       return card.id;
     });
     f.board.setStatus(skipped[0], "triage");
@@ -278,10 +291,10 @@ test("drain replay: a person's start queued during the drain claims a run beside
     // The replay logs its starts in the same tick as the listen line, so they are in the output before any Pi exits.
     await run(picked.id, "finished", 1);
     const pickupStarted = new RegExp(`\\] started card=${picked.id.slice(0, 8)} .* attempt=1 by=auto`);
-    const replayStarted = new RegExp(`\\] started card=${waiting.id.slice(0, 8)} .* attempt=2 by=manual`);
+    const replayStarted = new RegExp(`\\] started card=${failed.id.slice(0, 8)} .* attempt=2 by=manual`);
     assert.match(server.output(), pickupStarted, "pickup took the machine's only agent first");
-    assert.match(server.output(), replayStarted, "the replay started the waiting card past the machine limit");
-    await run(waiting.id, "finished", 2);
+    assert.match(server.output(), replayStarted, "the replay started the Failed card past the machine limit");
+    await run(failed.id, "finished", 2);
     const output = server.output();
     const pickupStart = output.search(pickupStarted), replayStart = output.search(replayStarted);
     const pickupFinish = output.search(new RegExp(`\\] finished card=${picked.id.slice(0, 8)} .* attempt=1\\b`));
@@ -292,16 +305,20 @@ test("drain replay: a person's start queued during the drain claims a run beside
     try {
       const runs = (cardId: string) => (db.prepare("SELECT startedBy FROM runs WHERE cardId=? ORDER BY attempt").all(cardId) as { startedBy: string }[]).map(row => row.startedBy);
       const reasons = (cardId: string) => (db.prepare("SELECT reason FROM card_events WHERE cardId=? ORDER BY id").all(cardId) as { reason: string }[]).map(row => row.reason);
-      // Today the replay never reads reviewWait (G4): attempt 2 started while the pushed PR waited on GitHub.
-      assert.deepEqual(runs(waiting.id), ["manual", "manual"], output);
-      assert.ok(reasons(waiting.id).includes("Attempt 2 started from a start queued during the last restart"), output);
+      assert.deepEqual(runs(failed.id), ["manual", "manual"], output);
+      assert.ok(reasons(failed.id).includes("Attempt 2 started from a start queued during the last restart"), output);
+      assert.deepEqual({ ...db.prepare("SELECT byPerson FROM runs WHERE cardId=? AND attempt=2").get(failed.id) }, { byPerson: 1 });
+      // P10 with G4: the replay waits while the pushed PR waits on GitHub, and the start moves to the slot queue as a
+      // person's, so AutoPickup claims it once the checks finish (lifecycle-m8).
+      assert.deepEqual(runs(waiting.id), ["manual"], output);
       assert.deepEqual({ ...db.prepare("SELECT prNumber, prState FROM cards WHERE id=?").get(waiting.id) }, { prNumber: 100, prState: "OPEN" }, "the PR is left as it was");
       assert.deepEqual(runs(picked.id), ["auto"], "pickup's run is the only one: the replay started no second attempt");
       for (const id of [picked.id, ...skipped]) {
         assert.equal(reasons(id).some(reason => /queued during the last restart/.test(reason)), false, "a skipped status says nothing");
       }
       for (const id of skipped) assert.deepEqual(runs(id), [], "a skipped status starts nothing");
-      assert.deepEqual(db.prepare("SELECT cardId FROM queued_starts").all(), [], "claimed and skipped drain rows were removed");
+      assert.deepEqual(db.prepare("SELECT cardId, untilSlot, intent, why FROM queued_starts").all().map(row => ({ ...row })),
+        [{ cardId: waiting.id, untilSlot: 1, intent: "person", why: "from a start queued during the last restart" }], "claimed and skipped drain rows were removed");
     } finally { db.close(); } // An open handle keeps the database locked on Windows.
   } finally {
     await server?.stop();

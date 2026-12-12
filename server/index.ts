@@ -14,7 +14,7 @@ import { homedir, hostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { join, extname, resolve, sep } from "node:path";
 import { approvalInProgress, Board, CardChangedError, DrainingError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
-import { LifecycleRefusal } from "./lifecycle.js";
+import { LifecycleRefusal, queuedRefusal } from "./lifecycle.js";
 import { buildStats } from "./stats.js";
 import { renderMetrics } from "./metrics.js";
 import { turboCacheUsage } from "./turbo-summary.js";
@@ -677,13 +677,13 @@ const routes = routeTable([
     if (item.reviewWait === "github") board.noteCard(id, "Changes are requested, but the pushed pull request is waiting on GitHub, so no new attempt started. Run it again once the checks finish to send Pi your feedback.");
     // No run starts while a dependency is unfinished (runs/I1); the comments stay requested for the next run.
     else if (item.blocked) board.noteCard(id, "Changes are requested, but this card waits on unfinished cards, so no new attempt started. Run it again once they are Done to send Pi your feedback.");
-    else if (draining.on) board.queueStart(id);
+    else if (draining.on) board.queueStart(id, "requested-changes");
     else {
       try { await worker.startWhenFree(board.getCard(id)!, { kind: "requested-changes" }); }
       catch (error) {
         // At a run limit the attempt waits for a slot, as automatic work does; AutoPickup starts it once a run finishes.
         if (error instanceof RunLimitError) {
-          board.queueStart(id, { why: "with your requested changes" });
+          board.queueStart(id, "requested-changes", { why: "with your requested changes" });
           board.noteCard(id, "Changes requested; the next attempt starts when a run slot frees.");
         } else {
           const message = error instanceof Error ? error.message : String(error);
@@ -699,7 +699,7 @@ const routes = routeTable([
     if (item.reviewWait === "github") throw new Error("Waiting on GitHub CI; run again once the checks finish");
     // During a restart drain, remember the start and replay it once the new server is up. Every start brings the
     // card's work up to date with main first (see `Worker.catchUp`).
-    if (draining.on) { board.queueStart(id); send(res, 202, { queued: true, cardId: id }); return; }
+    if (draining.on) { board.queueStart(id, "person"); send(res, 202, { queued: true, cardId: id }); return; }
     send(res, 202, await worker.startWhenFree(item, { kind: "person" }));
   }),
   route("DELETE", "/api/boards/:board/cards/:card/start", {}, ({ res, params }) => send(res, 200, { cancelled: board.cancelQueuedStart(cardOf(params).item.id) })),
@@ -841,15 +841,17 @@ server.listen(port, bindHost, () => { const bound = (server.address() as { port:
     updateTimer = setInterval(() => void updates.poll(idle()), 30_000);
   }
   // Starts queued while the previous server drained for a restart.
+  // Each keeps the intent it was queued with (P10), and a wait (a dependency, a PR waiting on GitHub, a run limit, a
+  // competing push) moves it to AutoPickup's slot queue with that intent. One whose card left the statuses its intent
+  // starts from is dropped silently.
   for (const cardId of board.listDrainQueuedStarts()) {
     void board.lifecycle.whenFree(cardId, "claim", () => {
-      if (draining.on || shuttingDown || !board.isStartQueued(cardId)) return;
-      const card = board.getCard(cardId);
-      if (!card || ["triage", "running", "done", "archived"].includes(card.status)) { board.cancelQueuedStart(cardId); return; }
-      const why = "from a start queued during the last restart";
-      // A dependency, run limit, or competing push keeps the entry for AutoPickup.
-      if (card.blocked || board.worktreeHeld(cardId)) { board.deferDrainStart(cardId, why); return; }
-      try { worker.start(card, { kind: "person", why }); }
+      const facts = board.lifecycle.facts(cardId), kind = facts?.queued?.kind;
+      if (draining.on || shuttingDown || !facts || !kind) return;
+      const why = "from a start queued during the last restart", refusal = queuedRefusal(facts, kind);
+      if (typeof refusal === "string") { board.cancelQueuedStart(cardId); return; }
+      if (refusal || board.worktreeHeld(cardId)) { board.deferDrainStart(cardId, why); return; }
+      try { worker.start(board.getCard(cardId)!, { kind, why, fromQueue: true }); }
       catch (error) {
         if (error instanceof DrainingError) return;
         if (error instanceof LifecycleRefusal && error.wait) { board.deferDrainStart(cardId, why); return; }

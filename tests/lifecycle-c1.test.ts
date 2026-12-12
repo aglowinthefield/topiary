@@ -224,19 +224,19 @@ test("L6, L17: a run whose Pi may still be alive is Interrupted at restart, and 
 
 test("L7, L8: an unblocked non-Triage card can queue a start, once, and cancelling drops only an unbound repair merge", withFixture(f => {
   const { board, repo } = f;
-  assert.throws(() => board.queueStart(board.createCard({ title: "Triage", body: "", repo }).id), /Move this card to Ready/);
+  assert.throws(() => board.queueStart(board.createCard({ title: "Triage", body: "", repo }).id, "person"), /Move this card to Ready/);
   const card = f.ready();
-  board.queueStart(card.id);
-  board.queueStart(card.id, { why: "later" });
+  board.queueStart(card.id, "person");
+  board.queueStart(card.id, "person", { why: "later" });
   assert.deepEqual({ ...f.queued(card.id) }, { untilSlot: 0, why: "" }, "a second request is ignored, so the first row's kind stays");
   assert.equal(f.statusOf(card.id), "ready", "queueing changes no status");
   assert.equal(board.getCard(card.id)!.startQueued, true);
   // Done and Running cards without blockers can still queue.
   const done = board.setStatus(f.ready("Done").id, "done");
-  board.queueStart(done.id);
+  board.queueStart(done.id, "person");
   const running = f.ready("Running");
   board.claim(running.id);
-  board.queueStart(running.id, { why: "beside its own run" });
+  board.queueStart(running.id, "person", { why: "beside its own run" });
   assert.ok(f.queued(done.id) && f.queued(running.id));
 
   assert.equal(board.cancelQueuedStart(card.id), true);
@@ -247,7 +247,7 @@ test("L7, L8: an unblocked non-Triage card can queue a start, once, and cancelli
   assert.equal(board.takeRepairMerge(repair.card.id), undefined, "an unbound repair merge goes even when no start was queued");
   board.recordRepairMerge(repair.card.id, "candidate", ["a.txt"]);
   const bound = board.claim(repair.card.id);
-  board.queueStart(repair.card.id, { why: "next" });
+  board.queueStart(repair.card.id, "person", { why: "next" });
   assert.equal(board.cancelQueuedStart(repair.card.id), true);
   assert.equal(board.repairMergeRun(repair.card.id), bound.id, "a repair merge bound to a run stays");
 }));
@@ -353,11 +353,11 @@ test("L10 person start: a manual claim during ready.backoff uses up the waiting 
 test("L10: a claim consumes either kind of queued start, binds a waiting repair merge unless a person started it, and sets a closed PR aside", withFixture(f => {
   const { board } = f;
   const slot = f.ran("review", "Slot").card;
-  board.queueStart(slot.id, { why: "with your requested changes" });
+  board.queueStart(slot.id, "requested-changes", { why: "with your requested changes" });
   board.claim(slot.id);
   assert.equal(f.queued(slot.id), undefined);
   const drain = f.ran("review", "Drain").card;
-  board.queueStart(drain.id);
+  board.queueStart(drain.id, "person");
   board.claim(drain.id);
   assert.equal(f.queued(drain.id), undefined);
 

@@ -948,7 +948,7 @@ export class Integration {
     try { this.startConflictRepair(this.board.getCard(card.id)!, why); }
     catch (error) {
       if (error instanceof RunLimitError) {
-        this.board.queueStart(card.id, { why });
+        this.board.queueStart(card.id, "conflict-repair", { why });
         this.board.noteCard(card.id, `The card conflicts with main in ${files.join(", ")}. Its automatic repair starts when an agent slot is free (${error.message}).`);
         return;
       }

@@ -122,7 +122,7 @@ test("a restart retry and a start queued during the drain each run once within a
     const waiting = before.createCard({ title: "Run again", body: "", repo });
     before.setStatus(waiting.id, "ready");
     before.finish(before.claim(waiting.id).id, "failed", "boom");
-    before.queueStart(waiting.id);
+    before.queueStart(waiting.id, "person");
     before.setAutoPickup(repoBoard.id, true, 1);
     before.close();
 

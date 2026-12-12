@@ -392,7 +392,7 @@ test("L29: requesting changes records the drafts on the current diff as requeste
     assert.throws(() => f.board.requestChanges(card.id, run.id, "fp"), /Changes already requested/);
     // The route then starts the next attempt (L10), or queues it (L7); a slot-queued one reads as a queued rerun.
     assert.deepEqual(f.stage(card.id), { status: "review", wait: null, action: "pr_ready" });
-    f.board.queueStart(card.id, { why: "with your requested changes" });
+    f.board.queueStart(card.id, "requested-changes", { why: "with your requested changes" });
     assert.equal(f.stage(card.id).wait, "rerun_queued");
     f.board.cancelQueuedStart(card.id);
 

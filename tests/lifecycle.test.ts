@@ -55,7 +55,7 @@ test("deriveStage: review sub-stages and the refinements of no wait", () => {
     [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, job: { state: "needs_human", changes: "", handoff: "Check", requeued: 1, retry: "" } }, "review.person"],
     [{ board: { ...enabled, integration: "github-pr" }, pr: { ...review.pr, state: "MERGED" } }, "review.github"],
     [{ board: { ...enabled, integration: "github-pr", autoReviewEnabled: false }, pr: { ...review.pr, state: "OPEN", pushedRunId: "run-1" }, feedback: "conflict" }, "review.ci_fix"],
-    [{ requestedChanges: true, queued: { untilSlot: true } }, "review.rerun_queued"],
+    [{ requestedChanges: true, queued: { untilSlot: true, kind: "requested-changes" } }, "review.rerun_queued"],
     [{ approval: "pending", mergeFailure: true }, "review.approving"],
     // Approve holds the card before it records its approval.
     [{ hold: "approve", mergeFailure: true }, "review.approving"],
@@ -513,6 +513,11 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   L27: card => card,
   "L55 hand-off": card => card,
   L40: card => card,
+  // Queued starts (m8) keep or drop a start, and move no card. Which statuses each intent starts from (P10, G5) is
+  // tested on `decide` in lifecycle-m8: modelling the queued intent here multiplies the state space past its bound.
+  L7: card => card,
+  "L7 defer": card => card,
+  L8: card => card,
 };
 const card = (status: CardStatus, run: CardModel["run"], extra: Partial<CardModel> = {}): CardModel => ({ status, run, reviewing: false, merged: null, hotspot: false, pending: false, draft: false, requested: false, ...extra });
 /** A card in each status the moved rows read, as the writers not moved yet (review, merge) leave it. */
@@ -566,6 +571,8 @@ const payloads: Record<string, LifecycleEvent[]> = {
     read: { generation: 0, overrideUrl: null, number: null, closedNumber: null, runId: run.id, pushedRunId: null, pushedHead: null } })),
   resolve: [{ type: "resolve", livePid: null }, { type: "resolve", livePid: 1 }],
   claim: [claim],
+  "queue-start": [{ type: "queue-start", kind: "send-back", why: "to apply the agent reviewer's requested changes", untilSlot: true }],
+  "defer-start": [{ type: "defer-start", why: "from a start queued during the last restart" }],
   finish: (["review", "failed"] as const).map(status => ({ type: "finish", run, status, error: null, failureKind: null, retryable: true, transferRepair: false })),
   "cut-off": [{ type: "cut-off", run, alive: false }, { type: "cut-off", run, alive: true }],
 };
