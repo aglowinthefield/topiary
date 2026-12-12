@@ -1,0 +1,1 @@
+- When Topiary brings a Review card up to date after a card it depends on merges, its Git write no longer freezes the server. A start, Approve or push on that card waits until the write finishes, and no agent review begins partway through it.

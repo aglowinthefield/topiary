@@ -146,7 +146,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
 export function reviewable(facts: ReviewFacts): boolean {
   const { board, run } = facts;
   return !!board?.autoReviewEnabled && run?.status === "review" && !!run.finishedAt && !!board.autoReviewEnabledAt && run.finishedAt > board.autoReviewEnabledAt &&
-    facts.hold !== "push" && facts.hold !== "readiness" && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments &&
+    facts.hold !== "push" && facts.hold !== "readiness" && facts.hold !== "dependent-update" && !approvalPending(facts) && !facts.mergeFailure && !facts.requestedChanges && !facts.draftComments &&
     // An unproven merge waits for a person (P6): no paid review, and so no automatic send-back.
     !facts.pr.mergeUnproven;
 }
@@ -1006,6 +1006,13 @@ export const transitions: readonly Transition[] = [
   { id: "L56 readiness outcome", from: stages, event: "readiness.end", write: (db, id, facts, { result }, board) => {
     if (result && "hook" in result && facts.status === "review") writeHookRefusal(db, id, facts, result.hook, board);
   }, reason: hookReason },
+  // P12: the dependent update's Git write holds the worktree slot, so a claim, Approve or push waits for it. A card that
+  // moved on skips the update; an approval or agent review defers it until that finishes (a `wait` refusal).
+  { id: "L27 write", from: stages, event: "dependent-update",
+    guard: (facts, { runId }) => facts.status !== "review" || !runId || facts.run?.id !== runId ? "the card changed while Topiary was checking it"
+      : approvalPending(facts) ? new LifecycleRefusal("an approval is in progress", true)
+      : facts.job?.state === "running" ? new LifecycleRefusal("an agent review is in progress", true) : null,
+    write: () => undefined },
   { id: "L72 start", from: stages, event: "publish",
     guard: facts => facts.status !== "done" || facts.pr.overrideUrl
       ? "Card changed while publishing; reload it and retry" : null,
