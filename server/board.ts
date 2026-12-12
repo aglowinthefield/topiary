@@ -1614,7 +1614,7 @@ export class Board {
       const result = unique.map(id => {
         const { files, bytes } = count.get(id) as { files: number; bytes: number };
         remove.run(id);
-        if (files) this.explain(id, `Purged ${files} attachment${files === 1 ? "" : "s"} (${bytes} bytes); this cannot be undone`);
+        if (files) this.noteCard(id, `Purged ${files} attachment${files === 1 ? "" : "s"} (${bytes} bytes); this cannot be undone`);
         return { cardId: id, files: Number(files), bytes: Number(bytes) };
       });
       this.db.exec("COMMIT");
@@ -1976,13 +1976,6 @@ export class Board {
       machine: this.atMachineCapacity() ? `Topiary is at its limit of ${machineAgentLimit(this.getSettings().maxActiveAgents)} agents at once across all boards` : null,
       pickupBlocked: intent.kind === "pickup" && (!repoBoard?.autoPickupEnabled || !!this.autoStartRefusal(repoBoard) || !!repoBoard.integrationError || !!this.autoPickupBlocker(repoBoard)),
     } };
-  }
-  /** Attaches a reason to the status change the card_status_events trigger just recorded for this card. */
-  private explain(cardId: string, text: string): void {
-    const reason = redact(text);
-    const event = this.db.prepare("SELECT fromStatus, toStatus FROM card_events WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus IS NOT NULL)").get(cardId) as { fromStatus: string | null; toStatus: string } | undefined;
-    logAfterCommit(this.db, `[card ${cardId.slice(0, 8)}] ${event ? `${event.fromStatus ?? "new"} -> ${event.toStatus}: ` : ""}${reason}`);
-    this.db.prepare("UPDATE card_events SET reason=? WHERE id=(SELECT MAX(id) FROM card_events WHERE cardId=? AND toStatus IS NOT NULL) AND reason=''").run(reason.slice(0, 2000), cardId);
   }
   /** Records something worth knowing about a card that did not change its status, such as a failed restart. */
   noteCard(cardId: string, text: string): void {
