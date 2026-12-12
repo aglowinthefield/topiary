@@ -132,7 +132,7 @@ test("github-pr: a reopened card squash-merged twice settles each merge, and its
     // The earlier settlement does not stand for this merge: Approve refuses, and so does a run, until sync settles it.
     await assert.rejects(approve(f, card.id), new RegExp(`#${second.number} has merged`));
     assert.equal(creates(f), 2, "no third pull request");
-    assert.equal(f.board.mergeUnsettled(card.id), true);
+    assert.equal(f.board.lifecycle.facts(card.id)?.mergeUnsettled, true);
     await f.sync.syncBoard(f.repoBoard.id);
     const settled = f.board.getCard(card.id)!;
     assert.equal(settled.status, "done", settled.prError ?? "");
@@ -214,6 +214,6 @@ test("the upgrade records which PR each earlier settlement was, leaving a reopen
     assert.equal(board.settledPullRequest(reopened), 101);
     assert.equal(board.settledPullRequest(followUp), null);
     assert.equal(board.settledPullRequest(stuck), null);
-    assert.deepEqual([settled, reopened, followUp, stuck].map(id => board.mergeUnsettled(id)), [false, false, false, true]);
+    assert.deepEqual([settled, reopened, followUp, stuck].map(id => board.lifecycle.facts(id)?.mergeUnsettled), [false, false, false, true]);
   } finally { board.close(); rmSync(dir, { recursive: true, force: true }); }
 });

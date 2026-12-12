@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutoReviewJob, CardRef, ReviewComment } from "../shared/api.js";
 import type { CardStatus, ProviderFailureKind, ReviewAction, ReviewWait, Run } from "../shared/wire.js";
-import type { Board, CiFeedbackSource, CloseReason, IntegrationMode } from "./board.js";
+import type { Board, CiFeedbackSource, CloseReason, IntegrationMode, StoppedReview } from "./board.js";
 import { redact } from "./secrets.js";
 import { handoffAction } from "../shared/card-state.js";
 import { isProviderFailureKind } from "./provider-failure.js";
@@ -52,7 +52,7 @@ export type Facts = {
   /** The cards this one depends on that are not Done or archived, oldest first. No run starts while one is left (runs/I1). */
   waitingOn: CardRef[];
   /**
-   * The linked PR merged and GitHub sync has not settled that very merge yet (`Board.mergeUnsettled`). A merge sync
+   * The linked PR merged and GitHub sync has not settled that very merge yet. A merge sync
    * found unproven is decided: it waits for a person, who may run the card again.
    */
   mergeUnsettled: boolean;
@@ -242,7 +242,7 @@ const actions = new Set([
   "comment", "delete-comment", "request-changes", "accept-findings", "check-local-approval", "record-approval", "prepare-merge", "cancel-approval", "complete-approval",
   "record-pr-push", "hook-refused", "claim-auto-pr", "recover-push", "observe-pr", "merge-unproven", "external-merge",
   "pr-feedback", "feedback-cursor", "drop-feedback",
-  "begin-review", "keep-handoff", "finish-review", "send-back-handoff", "recover-review", "requeue-review", "resolve-handoff", "review-merged",
+  "begin-review", "keep-handoff", "finish-review", "send-back-handoff", "recover-review", "requeue-review", "review-again", "cancel-review-again", "resolve-handoff", "review-merged",
   "queue-start", "defer-start", "cancel-start",
 ] as const);
 type Action = typeof actions extends Set<infer T> ? T : never;
@@ -423,6 +423,10 @@ type Payloads = {
   "recover-review": { runId: string };
   /** L27: Topiary changed the work of `runId`, so its finished review no longer counts. */
   "requeue-review": { runId: string };
+  /** L27 again: a person's Review again of `runId`, repeating `stopped`, its latest review that stopped without a verdict. */
+  "review-again": { runId: string; stopped: StoppedReview | null };
+  /** L27 again cancelled: the work of `runId` changed before its Review again ran, so the job goes back to the stopped review. */
+  "cancel-review-again": { runId: string };
   /** L55: a person's Approve pushed the pull request for the hand-off on `runId`, so it no longer waits. */
   "resolve-handoff": { runId: string };
   /** L40: the agent approval of `runId` merged into local main without Approve. */
@@ -605,7 +609,7 @@ function autoRetry(facts: Facts, event: EventOf<"finish">): { at: string; retrie
 /** The card event a server restart writes when it queues the cut-off run's card to start again: an automatic retry (L15). */
 export const restartRetryNote = "The server restarted while Pi was running; its process is gone, so the card was released and will start again";
 
-function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushResult, board: Writers): undefined {
+function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushResult): undefined {
   if (facts.run?.id !== result.runId) throw new LifecycleRefusal("The run changed while pushing; refresh the card");
   if (result.pr) {
     const sameMerge = result.pr.state === "MERGED" && db.prepare("SELECT 1 FROM cards WHERE id=? AND prNumber=?").get(cardId, result.pr.number);
@@ -616,7 +620,7 @@ function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushR
     db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
   }
   db.prepare("UPDATE cards SET prPushedRunId=?, prPushedSha=?, prPushedHead=? WHERE id=?").run(result.runId, result.sha, result.head, cardId);
-  if (result.failed !== null) board.settleConflictRepair(cardId, result.runId, result.failed);
+  if (result.failed !== null) settleRepair(db, cardId, result.runId, result.failed);
 }
 
 /** What `observe-pr` compares, read from the card's facts. */
@@ -669,7 +673,7 @@ function writeSettlement(db: DatabaseSync, cardId: string, facts: Facts, merge: 
     ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, mergeCommit=excluded.mergeCommit, integratedAt=excluded.integratedAt, prNumber=excluded.prNumber`)
     .run(cardId, runId, merge.head, merge.mergeCommit, facts.now, merge.pr.number);
   db.prepare("UPDATE cards SET status='done', prError=NULL, updatedAt=? WHERE id=?").run(facts.now, cardId);
-  clearMergeFailure(db, cardId, board);
+  clearMergeFailure(db, cardId);
   if (runId === facts.run!.id) return;
   const pushed = (db.prepare("SELECT attempt FROM runs WHERE id=?").get(runId) as { attempt: number } | undefined)?.attempt;
   board.noteCard(cardId, `Pull request #${merge.pr.number} merged without attempt ${facts.run!.attempt}, which is newer than the attempt Topiary pushed${pushed ? ` (attempt ${pushed})` : ""}. ` +
@@ -703,21 +707,21 @@ function queueRow(db: DatabaseSync, cardId: string, facts: Facts, { kind, why, u
  * L8: drops the card's queued start, and a repair merge no run has taken. A cancelled automatic conflict repair loses its
  * merge without Approve, and its round counts as failed.
  */
-function cancelQueued(db: DatabaseSync, cardId: string, board: Writers): undefined {
+function cancelQueued(db: DatabaseSync, cardId: string): undefined {
   db.prepare("DELETE FROM repair_merges WHERE cardId=? AND runId IS NULL").run(cardId);
   const removed = db.prepare("DELETE FROM queued_starts WHERE cardId=?").run(cardId).changes > 0;
   const repair = db.prepare("SELECT c.conflictRepairRunId FROM cards c JOIN ci_feedback f ON f.cardId=c.id AND f.source='conflict' WHERE c.id=?").get(cardId) as { conflictRepairRunId: string | null } | undefined;
-  if (removed && repair?.conflictRepairRunId) board.settleConflictRepair(cardId, repair.conflictRepairRunId, true);
+  if (removed && repair?.conflictRepairRunId) settleRepair(db, cardId, repair.conflictRepairRunId, true);
 }
 /** L43: a local board's latest run reached main outside Topiary. */
 function externalMergeRefusal(facts: Facts, { runId }: EventOf<"external-merge">): string | null {
   return (facts.status !== "review" && facts.status !== "failed") || facts.run?.id !== runId || facts.hold || approvalPending(facts) ||
     facts.externalIntegration || facts.approval === "merged" ? "Card changed during external merge reconciliation" : null;
 }
-function writeExternalMerge(db: DatabaseSync, cardId: string, facts: Facts, { runId, candidate, mergeCommit }: EventOf<"external-merge">, board: Writers): undefined {
+function writeExternalMerge(db: DatabaseSync, cardId: string, facts: Facts, { runId, candidate, mergeCommit }: EventOf<"external-merge">): undefined {
   db.prepare("INSERT INTO external_integrations(cardId, runId, candidate, mergeCommit, integratedAt) VALUES (?, ?, ?, ?, ?)").run(cardId, runId, candidate, mergeCommit, facts.now);
   moveTo("done")(db, cardId, facts);
-  clearMergeFailure(db, cardId, board);
+  clearMergeFailure(db, cardId);
 }
 
 function mergedApproval(db: DatabaseSync, cardId: string): { candidate: string; runId: string } | undefined {
@@ -732,7 +736,7 @@ function currentPublishIntent(db: DatabaseSync, cardId: string, intentId: string
     .get(cardId, intentId) as PushIntent | undefined;
 }
 
-function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidate, head, remoteUrl, intentId, pr }: PublishResult, board: Writers): undefined {
+function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidate, head, remoteUrl, intentId, pr }: PublishResult): undefined {
   const remote = db.prepare("SELECT b.remoteUrl FROM boards b JOIN cards c ON c.repo=b.repo WHERE c.id=? AND b.archived=0").get(cardId);
   if (remote?.remoteUrl !== remoteUrl) throw new LifecycleRefusal("The board's remote changed while publishing; reload it and retry");
   const approval = mergedApproval(db, cardId);
@@ -747,7 +751,7 @@ function writePublish(db: DatabaseSync, cardId: string, facts: Facts, { candidat
     prPushedSha=CASE WHEN prPushedRunId=? AND prPushedSha=? THEN prPushedSha END, prPushedRunId=?, prPushedHead=?, updatedAt=? WHERE id=?`)
     .run(pr.number, pr.url, pr.state ?? "OPEN", approval.runId, head, approval.runId, head, facts.now, cardId);
   db.prepare("DELETE FROM push_intents WHERE cardId=?").run(cardId);
-  clearMergeFailure(db, cardId, board);
+  clearMergeFailure(db, cardId);
 }
 
 function recoverPush(db: DatabaseSync, cardId: string, facts: Facts, { intentId, observation }: EventOf<"recover-push">, board: Writers): undefined {
@@ -770,7 +774,7 @@ function recoverPush(db: DatabaseSync, cardId: string, facts: Facts, { intentId,
     // An observed head is not proof Git moved the branch (delivery/I5). Keep proof from a prior push of this exact run.
     const earlier = head === intent.candidate && db.prepare("SELECT 1 FROM cards WHERE id=? AND prPushedRunId=? AND prPushedSha=?").get(cardId, intent.runId, head);
     writePush(db, cardId, facts, { runId: intent.runId, head, sha: intent.moved || earlier ? head : null,
-      failed: intent.failedRepair === null ? null : !!intent.failedRepair, pr: observation.pr }, board);
+      failed: intent.failedRepair === null ? null : !!intent.failedRepair, pr: observation.pr });
   }
 }
 
@@ -809,10 +813,21 @@ function storeMergeFailure(db: DatabaseSync, cardId: string, files: string[], de
   db.prepare("INSERT INTO merge_failures(cardId, files, details) VALUES (?, ?, ?) ON CONFLICT(cardId) DO UPDATE SET files=excluded.files, details=excluded.details")
     .run(cardId, JSON.stringify(files), redact(details));
 }
+/**
+ * Records the outcome of the conflict repair `runId` holds, once: `failed` counts it toward
+ * `loopGuards.failedConflictRepairs`. Does nothing when `runId` holds no repair, so a run never settles a repair
+ * queued after it, and a second call changes nothing.
+ */
+function settleRepair(db: DatabaseSync, cardId: string, runId: string, failed: boolean): void {
+  const settled = db.prepare(`UPDATE cards SET conflictRepairFailures=conflictRepairFailures+?, conflictRepairRunId=NULL,
+    conflictRepairMain=NULL, conflictRepairKey=CASE WHEN ? THEN conflictRepairKey ELSE NULL END WHERE id=? AND conflictRepairRunId=?`)
+    .run(failed ? 1 : 0, failed ? 1 : 0, cardId, runId);
+  if (settled.changes) db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source='conflict'").run(cardId);
+}
 /** The conflict is gone or settled: its diagnostics go, and so does a repair still waiting to be handed to a run. */
-function clearMergeFailure(db: DatabaseSync, cardId: string, board: Writers): void {
+function clearMergeFailure(db: DatabaseSync, cardId: string): void {
   if ((db.prepare("SELECT source FROM ci_feedback WHERE cardId=?").get(cardId) as { source: string } | undefined)?.source === "conflict") {
-    if (db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId)) cancelQueued(db, cardId, board);
+    if (db.prepare("SELECT 1 FROM queued_starts WHERE cardId=?").get(cardId)) cancelQueued(db, cardId);
     clearFeedback(db, cardId);
   }
   db.prepare("DELETE FROM merge_failures WHERE cardId=?").run(cardId);
@@ -954,6 +969,28 @@ function recoverReview(db: DatabaseSync, _cardId: string, facts: Facts, { runId 
       ELSE 'Server restarted during agent review twice; inspect manually' END WHERE runId=? AND state='running'`).run(facts.now, runId);
 }
 
+/**
+ * L27 again: one write sets the queue flag and keeps the stopped review in `retry`, so no crash can leave a retry that is
+ * not bound to that work (see `AutoReview.process`). The checklist belongs to the stopped review, so a save made on it
+ * before now is refused, as on any requeue.
+ */
+function queueReviewAgain(db: DatabaseSync, cardId: string, facts: Facts, { runId, stopped }: EventOf<"review-again">, board: Writers): undefined {
+  const queued = !!stopped && db.prepare(`UPDATE auto_review_jobs SET requeued=1, retry=?, humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1
+    WHERE runId=? AND cardId=? AND state='needs_human' AND requeued=0 AND noVerdict=1 AND fingerprint=?`).run(JSON.stringify(stopped), runId, cardId, stopped.fingerprint).changes === 1;
+  if (!queued) throw new LifecycleRefusal("Only a Review card whose latest agent review stopped without a verdict, on work unchanged since, can be reviewed again");
+  board.noteCard(cardId, `Queued another agent review of attempt ${facts.run?.id === runId ? facts.run.attempt : "?"}, since the last one stopped without a verdict.`);
+}
+/** L27 again cancelled: the job, waiting or just claimed, goes back to the stopped review its retry repeats. */
+function cancelReviewAgain(db: DatabaseSync, cardId: string, _facts: Facts, { runId }: EventOf<"cancel-review-again">, board: Writers): undefined {
+  const job = db.prepare("SELECT state, requeued, retry FROM auto_review_jobs WHERE runId=? AND cardId=?").get(runId, cardId) as Pick<AutoReviewJob, "state" | "requeued" | "retry"> | undefined;
+  if (!job?.retry || (job.state !== "running" && !(job.state === "needs_human" && job.requeued === 1))) return;
+  const stopped = JSON.parse(job.retry) as StoppedReview;
+  const { changes } = db.prepare(`UPDATE auto_review_jobs SET state='needs_human', requeued=0, retry='', noVerdict=1, fingerprint=?, details=?, startedAt=?, finishedAt=?,
+    humanChecks='', humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1 WHERE runId=? AND retry=?`)
+    .run(stopped.fingerprint, stopped.details, stopped.startedAt, stopped.finishedAt, runId, job.retry);
+  if (changes) board.noteCard(cardId, "Cancelled Review again: the work changed after it was queued, so the agent reviewer did not run. Review the changes yourself, or run the card again.");
+}
+
 const publishReason = (pr: PublishResult["pr"]) => `Local merge published as pull request #${pr.number}; Done again once it merges`;
 const hookReason = (_facts: Facts, event: { result?: OperationResult }) => event.result && "hook" in event.result
   ? `Attempt ${(_facts.run?.attempt ?? 0) + 1} started ${event.result.hook.claim?.why ?? "to fix the failing hook"}` : "";
@@ -990,7 +1027,7 @@ export const transitions: readonly Transition[] = [
   { id: "L54", from: stages, event: "record-pr-push", write: writePush },
   { id: "L55 to L57", from: stages, event: "push.end",
     write: (db, id, facts, { result }, board) => {
-      if (result && "push" in result) writePush(db, id, facts, result.push, board);
+      if (result && "push" in result) writePush(db, id, facts, result.push);
       if (result && "merged" in result && (facts.status === "review" || facts.status === "failed")) writeObservation(db, id, facts, { ...result.merged, state: "MERGED" });
       if (result && "hook" in result && facts.status === "review") {
         db.prepare("DELETE FROM push_intents WHERE cardId=?").run(id);
@@ -1014,11 +1051,12 @@ export const transitions: readonly Transition[] = [
       : facts.job?.state === "running" ? new LifecycleRefusal("an agent review is in progress", true) : null,
     write: () => undefined },
   { id: "L72 start", from: stages, event: "publish",
-    guard: facts => facts.status !== "done" || facts.pr.overrideUrl
-      ? "Card changed while publishing; reload it and retry" : null,
+    guard: facts => facts.board?.integration !== "github-pr" ? "Switch this board to GitHub pull requests before publishing a card as a pull request"
+      : facts.status !== "done" ? "Only a Done card that was merged into local main can be published as a pull request"
+        : facts.pr.overrideUrl ? `This card is linked to ${facts.pr.overrideUrl}. Topiary only pushes the card's own topiary/<card id> branch; clear the link first` : null,
     write: () => undefined },
-  { id: "L72", from: stages, event: "publish.end", write: (db, id, facts, { result }, board) => {
-    if (result && "publish" in result) writePublish(db, id, facts, result.publish, board);
+  { id: "L72", from: stages, event: "publish.end", write: (db, id, facts, { result }) => {
+    if (result && "publish" in result) writePublish(db, id, facts, result.publish);
   }, reason: (_, { result }) => result && "publish" in result ? publishReason(result.publish.pr) : "" },
   { id: "P9", from: stages, event: "recover-push", write: recoverPush },
   { id: "L63, L64", from: stages, event: "observe-pr", guard: observationRefusal, write: (db, id, facts, { pr }) => writeObservation(db, id, facts, pr),
@@ -1048,6 +1086,8 @@ export const transitions: readonly Transition[] = [
   // The checklist belongs to the review that no longer counts, so a save made on it before now is refused.
   { id: "L27", from: stages, event: "requeue-review",
     write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET requeued=1, retry='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1 WHERE runId=? AND state!='running'").run(runId); } },
+  { id: "L27 again", from: stages, event: "review-again", write: queueReviewAgain },
+  { id: "L27 again cancelled", from: stages, event: "cancel-review-again", write: cancelReviewAgain },
   // The person's Approve decides instead of a Review again still waiting, so that retry never runs.
   { id: "L55 hand-off", from: stages, event: "resolve-handoff",
     write: (db, _id, _facts, { runId }) => { db.prepare("UPDATE auto_review_jobs SET state='pull_request', approvedTree='', noVerdict=0, handoffPending=0, requeued=0, retry='' WHERE runId=? AND state='needs_human'").run(runId); } },
@@ -1057,7 +1097,7 @@ export const transitions: readonly Transition[] = [
   { id: "L7", from: stages, event: "queue-start", guard: queueRefusal, write: queueRow },
   { id: "L7 defer", from: stages, event: "defer-start",
     write: (db, id, _facts, { why }) => { db.prepare("UPDATE queued_starts SET untilSlot=1, why=? WHERE cardId=? AND untilSlot=0").run(why, id); } },
-  { id: "L8", from: stages, event: "cancel-start", write: (db, id, _facts, _event, board) => cancelQueued(db, id, board) },
+  { id: "L8", from: stages, event: "cancel-start", write: (db, id, _facts, _event) => cancelQueued(db, id) },
   { id: "L1", from: ["triage", ...readyStages], event: "move-to-ready", guard: moveGuard, write: moveTo("ready"), reason: (_, event) => event.reason ?? "Moved to Ready" },
   {
     id: "L2", from: readyStages, event: "move-to-triage", write: moveTo("triage"), reason: (_, event) => event.reason ?? "Moved back to Triage",
@@ -1105,17 +1145,17 @@ export const transitions: readonly Transition[] = [
     // A running run's card is Running in every state a writer leaves (they all refuse a running card), but the run moves
     // its card from any stage, as it always has.
     id: "L11 to L13", from: stages, event: "finish",
-    write: (db, cardId, facts, event, board) => {
+    write: (db, cardId, facts, event) => {
       // A temporary provider failure of an automatic run goes back to Ready and waits out a backoff instead of pausing
       // pickup. Past the last delay, or for any other failure, the card fails and waits in Failed.
       const retry = autoRetry(facts, event), kind = event.status === "failed" && isProviderFailureKind(event.failureKind) ? event.failureKind : null;
       db.prepare("UPDATE runs SET status=?, error=?, failureKind=?, retryScheduled=?, finishedAt=? WHERE id=? AND status='running'").run(event.status, event.error, kind, retry ? 1 : 0, facts.now, event.run.id);
       if (retry) db.prepare("UPDATE cards SET status='ready', autoRetries=?, autoRetryAt=?, updatedAt=? WHERE id=?").run(retry.retries, retry.at, facts.now, cardId);
       else db.prepare(`UPDATE cards SET status=?, ${event.status === "review" ? "autoRetries=0, autoRetryAt=NULL, " : ""}updatedAt=? WHERE id=?`).run(event.status, facts.now, cardId);
-      if (event.status === "review") clearMergeFailure(db, cardId, board);
+      if (event.status === "review") clearMergeFailure(db, cardId);
       // A conflict repair whose run failed (a fetch error, a stop, the time or cost limit) did not resolve its conflict.
       // One that reached Review is judged once its result is on the pull request (`recordPullRequestPush`).
-      if (event.status === "failed" && !event.transferRepair && !retry) board.settleConflictRepair(cardId, event.run.id, true);
+      if (event.status === "failed" && !event.transferRepair && !retry) settleRepair(db, cardId, event.run.id, true);
     },
     reason: (facts, event) => {
       const attempt = event.run.attempt, retry = autoRetry(facts, event), error = event.error ?? "unknown error";
@@ -1132,10 +1172,10 @@ export const transitions: readonly Transition[] = [
     // send-back, so a restart never starts more runs than the board and machine allow. A running run whose card left
     // Running (only a database edit does that) is closed, and its card left alone.
     id: "L15 to L17", from: stages, event: "cut-off",
-    write: (db, cardId, facts, event, board) => {
+    write: (db, cardId, facts, event) => {
       db.prepare("UPDATE runs SET status='interrupted', error='Server restarted while this run was active', finishedAt=datetime('now') WHERE id=?").run(event.run.id);
       if (facts.status !== "running") return;
-      if (event.alive || facts.previousRun === "interrupted") board.settleConflictRepair(cardId, event.run.id, true);
+      if (event.alive || facts.previousRun === "interrupted") settleRepair(db, cardId, event.run.id, true);
       db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(event.alive ? "interrupted" : "failed", facts.now, cardId);
       if (!event.alive && facts.previousRun !== "interrupted") queueRow(db, cardId, facts, { kind: "restart-retry", why: `after a server restart cut off attempt ${event.run.attempt}`, untilSlot: true });
     },
@@ -1196,10 +1236,10 @@ export const transitions: readonly Transition[] = [
     guard: (facts, { runId }) => !latestReview(facts, runId) ? approvalRefusal
       : facts.approval === "pending" ? "Approval already in progress"
         : liveReviewRefusal(facts) ?? (facts.requestedChanges ? changesRequested : null),
-    write: (db, cardId, _facts, { runId, candidate }, board) => {
+    write: (db, cardId, _facts, { runId, candidate }) => {
       db.prepare("INSERT INTO approvals(cardId, runId, candidate, merged) VALUES (?, ?, ?, 0) ON CONFLICT(cardId) DO UPDATE SET runId=excluded.runId, candidate=excluded.candidate, preparedHead=NULL, merged=0")
         .run(cardId, runId, candidate);
-      clearMergeFailure(db, cardId, board);
+      clearMergeFailure(db, cardId);
     },
   },
   {
@@ -1212,11 +1252,11 @@ export const transitions: readonly Transition[] = [
   {
     id: "L34", from: reviewStages, event: "complete-approval",
     guard: (facts, event) => latestReview(facts, event.runId) && sameApproval(facts, event) ? null : approvalChanged,
-    write: (db, cardId, facts, { runId }, board) => {
+    write: (db, cardId, facts, { runId }) => {
       moveTo("done")(db, cardId, facts);
       db.prepare("UPDATE auto_review_jobs SET retry='', requeued=0 WHERE runId=? AND retry<>''").run(runId);
       db.prepare("UPDATE approvals SET merged=1 WHERE cardId=?").run(cardId);
-      clearMergeFailure(db, cardId, board);
+      clearMergeFailure(db, cardId);
       db.prepare("DELETE FROM repair_merges WHERE cardId=?").run(cardId);
     },
     reason: facts => `Attempt ${facts.run!.attempt} approved and merged into local main`,
@@ -1293,8 +1333,8 @@ type NewCard = { id: string; title: string; body: string; repo: string; source: 
   /** Starts the card in Triage whatever its source, for a card its author is unsure of. */ triage?: boolean };
 /** What a Lifecycle reads from GitHub sync's merge of the card's PR, which Board keeps. */
 type Memory = (cardId: string) => Pick<Facts, "merging">;
-/** Board's writers the moved rows still call: conflict repair outcomes and card notes. */
-type Writers = Pick<Board, "settleConflictRepair" | "noteCard">;
+/** Board's writer the moved rows still call: card notes. */
+type Writers = Pick<Board, "noteCard">;
 
 /** The token for a card's slot, holding what the operation read when it began. Only this object ends the operation. */
 export type Operation = { readonly cardId: string; readonly kind: OperationKind; readonly token: number; readonly signal: AbortSignal; readonly facts: Facts };
@@ -1368,9 +1408,11 @@ export class Lifecycle {
     transaction(this.db, () => storeFeedback(this.db, cardId, feedback.source, feedback.headSha, feedback.failures, new Date().toISOString(), true));
   }
   clearFeedback(cardId: string): void { clearFeedback(this.db, cardId); }
+  /** Records the outcome of the conflict repair `runId` holds, once; see `settleRepair`. */
+  settleConflictRepair(cardId: string, runId: string, failed: boolean): void { transaction(this.db, () => settleRepair(this.db, cardId, runId, failed)); }
   /** Stores the card's current conflict; Board logs its files for the hotspot count in the same transaction. */
   recordMergeFailure(cardId: string, files: string[], details: string): void { storeMergeFailure(this.db, cardId, files, details); }
-  clearMergeFailure(cardId: string): void { transaction(this.db, () => clearMergeFailure(this.db, cardId, this.writers!)); }
+  clearMergeFailure(cardId: string): void { transaction(this.db, () => clearMergeFailure(this.db, cardId)); }
   /**
    * A local card's conflict is going to an automatic repair run: `candidate` is the card's work as it stood and `files`
    * the paths that conflicted. The claim binds it to the run Topiary starts next (L10); a person's start, or cancelling

@@ -361,6 +361,7 @@ export class Worker {
   }
   private startRun(card: Card, intent: StartIntent, recoverFrom?: Run, refusal?: { op: Operation; hook: HookRefusal }): Run | undefined {
     if (this.draining) throw new DrainingError("Topiary is waiting for active runs to finish before restarting to load code changes; start this run after the restart");
+    // First, so a Triage card hears that before any workspace check; the claim refuses it again.
     if (card.status === "triage") throw new Error("Move this card to Ready before starting a run");
     // Validate the workspace before claiming. Never run an agent in the app's own directory by default.
     const root = git("worker.start.repo-root", card.repo, "rev-parse", "--show-toplevel");
@@ -1199,7 +1200,7 @@ export class Worker {
       else if (blocked) this.retryWithoutNarration(card, run, worktree, launched?.taskPrompt.replace(NARRATION, PLAIN_RETRY), spec.phase, retryFeedback, restarting);
       else this.recoverAfterRejection(card, run, retryFeedback, restarting);
       // If the retry claimed this repair its id changed; otherwise this was its terminal failure.
-      if (transferRepair) this.board.settleConflictRepair(card.id, run.id, true);
+      if (transferRepair) this.board.lifecycle.settleConflictRepair(card.id, run.id, true);
     };
     this.active.set(run.id, owned);
     // A secret registered after the shim started reaches it over its socket, never through a file, so the shim hides it
