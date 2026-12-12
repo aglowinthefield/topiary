@@ -408,7 +408,7 @@ test("after Done: the publish writer moves the same approved candidate to Review
     f.board.setIntegration(f.repoBoard.id, "github-pr");
     f.board.setArchived(f.repo, [card.id], true);
     await assert.rejects(integration.publishLocalMerge(f.board.getCard(card.id)!, github), /Only a Done card/);
-    assert.throws(() => publish("candidate"), /Card changed while publishing/);
+    assert.throws(() => publish("candidate"), /Only a Done card/, "the start itself refuses");
     f.board.setArchived(f.repo, [card.id], false);
     // The writer's own guard: the same approved candidate is still merged.
     assert.throws(() => publish("another"), /Card changed while publishing/);
@@ -422,7 +422,7 @@ test("after Done: the publish writer moves the same approved candidate to Review
     assert.equal(published.locallyMerged, false);
     assert.equal(f.board.wasIntegrated(card.id), false);
     assert.match(lastReason(f.board, card.id), /Local merge published as pull request #9/);
-    assert.throws(() => publish("candidate"), /Card changed while publishing/, "once only");
+    assert.throws(() => publish("candidate"), /Only a Done card/, "once only");
   } finally { f.close(); }
 });
 

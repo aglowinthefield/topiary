@@ -512,6 +512,8 @@ const effects: Record<string, (card: CardModel, event: LifecycleEvent) => CardMo
   "L22 hand-off": card => card,
   "L25, L26": card => ({ ...card, reviewing: false }),
   L27: card => card,
+  "L27 again": card => card,
+  "L27 again cancelled": card => card,
   "L55 hand-off": card => card,
   L40: card => card,
   // Queued starts (m8) keep or drop a start, and move no card. Which statuses each intent starts from (P10, G5) is

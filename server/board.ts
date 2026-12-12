@@ -305,7 +305,7 @@ export class Board {
       // No retry was retained. Do not let a later start claim that same repair for free.
       const stranded = this.db.prepare(`SELECT cards.id, conflictRepairRunId FROM cards JOIN runs ON runs.id=conflictRepairRunId
         WHERE cards.status='failed' AND runs.status='failed'`).all() as { id: string; conflictRepairRunId: string }[];
-      for (const card of stranded) this.settleConflictRepair(card.id, card.conflictRepairRunId, true);
+      for (const card of stranded) this.lifecycle.settleConflictRepair(card.id, card.conflictRepairRunId, true);
       const runs = this.db.prepare("SELECT * FROM runs WHERE status='running' AND id NOT IN (SELECT value FROM json_each(?))").all(JSON.stringify(keep)) as Run[];
       for (const run of runs) this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: runProcessAlive(run.pid, run.worktree) });
     });
@@ -468,8 +468,6 @@ export class Board {
   setPullRequestOverride(cardId: string, url: string): Card {
     const card = this.getCard(cardId);
     if (!card) throw new Error("Card not found");
-    if (card.status === "done" || card.status === "archived") throw new Error("This card is already Done");
-    if (this.merging.has(cardId) || this.mergeUnsettled(cardId)) throw new Error("Wait for the pull request merge to finish");
     const { value, pr } = pullRequestLink(url);
     const board = this.boardForRepo(card.repo), repo = board && githubRepo(board.remoteUrl);
     if (pr && repo && pr.repo.toLowerCase() !== repo.toLowerCase()) throw new Error(`Pull request is in ${pr.repo}, but this board's remote is ${repo}`);
@@ -572,17 +570,6 @@ export class Board {
   /** The main tip `runId`, the run holding the card's conflict repair, repairs against: what it was told and is judged on. */
   pinConflictRepair(cardId: string, runId: string, mainTip: string): void {
     this.db.prepare("UPDATE cards SET conflictRepairMain=? WHERE id=? AND conflictRepairRunId=?").run(mainTip, cardId, runId);
-  }
-  /**
-   * Records the outcome of the conflict repair `runId` holds, once: `failed` counts it toward
-   * `loopGuards.failedConflictRepairs`. Does nothing when `runId` holds no repair, so a run never settles a repair
-   * queued after it, and a second call changes nothing.
-   */
-  settleConflictRepair(cardId: string, runId: string, failed: boolean): void {
-    const settled = this.db.prepare(`UPDATE cards SET conflictRepairFailures=conflictRepairFailures+?, conflictRepairRunId=NULL,
-      conflictRepairMain=NULL, conflictRepairKey=CASE WHEN ? THEN conflictRepairKey ELSE NULL END WHERE id=? AND conflictRepairRunId=?`)
-      .run(failed ? 1 : 0, failed ? 1 : 0, cardId, runId);
-    if (settled.changes) this.db.prepare("DELETE FROM ci_feedback WHERE cardId=? AND source='conflict'").run(cardId);
   }
   /**
    * People asked Topiary for changes on the PR (`requests`, as JSON). Keeps them for the card's next run and moves the
@@ -1035,12 +1022,9 @@ export class Board {
    * The auto-review tick starts it when the board has a free reviewer slot.
    */
   reviewAgain(cardId: string, runId: string): void {
-    const job = this.reviewAgainJob(cardId), stopped: StoppedReview | undefined = job && { fingerprint: job.fingerprint, details: job.details, startedAt: job.startedAt, finishedAt: job.finishedAt };
-    // The checklist belongs to the stopped review, so a save made on it before now is refused, as on any requeue.
-    const queued = !!stopped && job?.runId === runId && this.db.prepare(`UPDATE auto_review_jobs SET requeued=1, retry=?, humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1
-      WHERE runId=? AND cardId=? AND state='needs_human' AND requeued=0 AND noVerdict=1 AND fingerprint=?`).run(JSON.stringify(stopped), runId, cardId, stopped.fingerprint).changes === 1;
-    if (!queued) throw new Error("Only a Review card whose latest agent review stopped without a verdict, on work unchanged since, can be reviewed again");
-    this.noteCard(cardId, `Queued another agent review of attempt ${this.getRun(runId)?.attempt ?? "?"}, since the last one stopped without a verdict.`);
+    const job = this.reviewAgainJob(cardId);
+    const stopped = job?.runId === runId ? { fingerprint: job.fingerprint, details: job.details, startedAt: job.startedAt, finishedAt: job.finishedAt } : null;
+    this.lifecycle.apply(cardId, { type: "review-again", runId, stopped });
   }
   /** The stopped review a person's Review again on `runId` repeats, while that retry is queued or starting. */
   queuedRetry(runId: string): StoppedReview | undefined {
@@ -1050,16 +1034,10 @@ export class Board {
   /**
    * Cancels a person's Review again whose work changed before the reviewer started, whether it still waits or was just
    * claimed: the job goes back to the stopped review it repeats, with that review's details and fingerprint, so the
-   * card returns to its hand-off and Review again comes back if the work does. False when no such retry exists.
+   * card returns to its hand-off and Review again comes back if the work does. Does nothing when no such retry exists.
    */
-  cancelReviewAgain(cardId: string, runId: string): boolean {
-    const job = this.getAutoReviewJob(runId), stopped = this.queuedRetry(runId);
-    if (job?.cardId !== cardId || !stopped || (job.state !== "running" && !(job.state === "needs_human" && job.requeued === 1))) return false;
-    const cancelled = this.db.prepare(`UPDATE auto_review_jobs SET state='needs_human', requeued=0, retry='', noVerdict=1, fingerprint=?, details=?, startedAt=?, finishedAt=?,
-      humanChecks='', humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1 WHERE runId=? AND retry=?`)
-      .run(stopped.fingerprint, stopped.details, stopped.startedAt, stopped.finishedAt, runId, job.retry).changes === 1;
-    if (cancelled) this.noteCard(cardId, "Cancelled Review again: the work changed after it was queued, so the agent reviewer did not run. Review the changes yourself, or run the card again.");
-    return cancelled;
+  cancelReviewAgain(cardId: string, runId: string): void {
+    this.lifecycle.apply(cardId, { type: "cancel-review-again", runId });
   }
   /** The run finished after auto-review was enabled and nothing (a person, an earlier job) has handled it yet. */
   private awaitsAutoReview(repoBoard: RepoBoard, cardId: string, run: Run): boolean {
@@ -1935,15 +1913,6 @@ export class Board {
   /** The pull request whose merge GitHub sync settled for this card most recently, or null. */
   settledPullRequest(cardId: string): number | null {
     return (this.db.prepare("SELECT prNumber FROM external_integrations WHERE cardId=?").get(cardId) as { prNumber: number | null } | undefined)?.prNumber ?? null;
-  }
-  /**
-   * The card's linked PR merged and GitHub sync has not settled that very merge yet, so nothing may run, push or relink
-   * until it does. An earlier PR's settlement doesn't count; a merge into local main does.
-   */
-  mergeUnsettled(cardId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM cards WHERE id=? AND prState='MERGED' AND prMergeUnproven=0
-      AND NOT EXISTS (SELECT 1 FROM approvals WHERE cardId=cards.id AND merged=1)
-      AND NOT EXISTS (SELECT 1 FROM external_integrations WHERE cardId=cards.id AND prNumber=cards.prNumber)`).get(cardId);
   }
   wasIntegrated(cardId: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM approvals WHERE cardId=? AND merged=1 UNION SELECT 1 FROM external_integrations WHERE cardId=?").get(cardId, cardId);

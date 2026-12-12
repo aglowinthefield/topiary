@@ -1298,14 +1298,11 @@ export class Integration {
    * the result says whether it can be reset, which needs a separate confirmation.
    */
   async publishLocalMerge(card: Card, github: GitHub): Promise<{ card: Card; main: MainRecovery | null }> {
-    const repoBoard = this.board.boardForRepo(card.repo);
-    if (repoBoard?.integration !== "github-pr") throw new Error("Switch this board to GitHub pull requests before publishing a card as a pull request");
-    if (card.status !== "done") throw new Error("Only a Done card that was merged into local main can be published as a pull request");
-    if (card.prOverrideUrl) throw new Error(`This card is linked to ${card.prOverrideUrl}. Topiary only pushes topiary/${card.id}; clear the link first`);
-    const slug = boardGithubRepo(repoBoard);
     let publish: (() => Promise<void>) | undefined;
+    // The start refuses a local board, a card that is not Done, and a linked pull request, before any Git or GitHub call.
     const op = this.board.lifecycle.begin(card.id, "publish");
     const published = await this.trackPush(card.id, async (step, push) => {
+      const repoBoard = this.board.boardForRepo(card.repo)!, slug = boardGithubRepo(repoBoard);
       step("Checking GitHub access");
       await github.check();
       const repo = card.repo;
@@ -1525,7 +1522,6 @@ export class Integration {
     // Before any Git call: Approve may be running this card's `git add` (and its clean filters) right now.
     if (this.board.approvalPending(card.id)) throw new Error(approvalInProgress);
     const { run } = this.location(card);
-    if (this.board.getAutoReviewJob(run.id)?.state === "running") throw new Error("Agent review is in progress; wait for its result");
     const inspected = this.snapshot(card, false, { measureChars: false });
     if (!reviewedFingerprint || inspected.fingerprint !== reviewedFingerprint) throw new Error("Work changed since review; refresh the diff before accepting");
     return this.board.acceptFindings(card.id, run.id, inspected.paths.length);
