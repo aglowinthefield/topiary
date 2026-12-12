@@ -1001,22 +1001,23 @@ export class AutoReview {
     await Promise.all(started);
   }
   /**
-   * A card out of reviewer send-backs whose text is unchanged and that differs from what the reviewer last handed to a
-   * person only by main moving under it would get the same hand-off again. That is this run's own hand-off requeued
-   * because Topiary brought it up to date with main, or the previous one under a CI fix or conflict repair that merged
-   * newer main in and changed none of the card's own changes. It keeps that hand-off for the new fingerprint instead.
-   * A manual retry is always reviewed, even with the same files. Returns whether it kept one.
+   * Lifecycle row L21: keeps the reviewer's last hand-off for this run's work instead of paying for a review that would
+   * repeat it. That happens when the card's text is unchanged and either
+   * - the card is out of reviewer send-backs and only main moved under its changes since that review: this run's own
+   *   hand-off requeued because Topiary brought it up to date with main, or an earlier one under a CI fix or conflict
+   *   repair that merged newer main in and changed none of the card's own changes; or
+   * - this run is a proven automatic CI fix or conflict repair, the earlier hand-off still waits on a person, and every
+   *   attempt since the review that wrote it is one too (P13; the lifecycle checks the wait).
+   * Only the first branch covers a person's start, and only a CI fix or repair: a person's retry with the same files is
+   * reviewed. Returns whether it kept one.
    */
   private keepHandoff(card: Card, run: Run): boolean {
     const previous = this.board.listAutoReviewJobs(card.id)[0];
-    if (
-      previous?.state !== "needs_human" ||
-      !previous.reviewedWork ||
-      !this.board.outOfReviewerSendBacks(card.id)
-    )
-      return false;
+    if (previous?.state !== "needs_human" || !previous.reviewedWork) return false;
     // A run of this card's own is a candidate again only through `requeueAutoReview`.
     if (previous.runId !== run.id && !run.ciFix) return false;
+    const outOfSendBacks = this.board.outOfReviewerSendBacks(card.id), repair = previous.runId !== run.id;
+    if (!outOfSendBacks && !repair) return false;
     const reviewed = JSON.parse(previous.reviewedWork) as {
       base: string;
       tree: string;
@@ -1029,13 +1030,20 @@ export class AutoReview {
     } catch {
       return false;
     } // The review that runs instead reports what is wrong.
-    return (
+    if (
+      outOfSendBacks &&
       now.onlyMainMoved &&
+      this.board.keepAutoReview(card.id, run.id, previous.runId, now.fingerprint)
+    )
+      return true;
+    return (
+      repair &&
       this.board.keepAutoReview(
         card.id,
         run.id,
         previous.runId,
         now.fingerprint,
+        true,
       )
     );
   }

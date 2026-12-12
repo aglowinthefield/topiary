@@ -9671,6 +9671,9 @@
           "ciFix": {
             "type": "number"
           },
+          "byPerson": {
+            "type": "number"
+          },
           "report": {
             "type": [
               "string",
@@ -9796,6 +9799,7 @@
           "agent",
           "lastActivityAt",
           "ciFix",
+          "byPerson",
           "report",
           "failureKind",
           "recoveryOf",

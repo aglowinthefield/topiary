@@ -24,7 +24,7 @@ import { repoColors, repoIcons, type RepoColor, type RepoIcon } from "../src/rep
 import { parseTime, type StatsInput, type StatsIntervention } from "./stats.js";
 import type { ActiveWork } from "./metrics.js";
 import { migrate } from "./migrate.js";
-import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Observed, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
+import { awaitsAutoReview, deriveStage, handoffText, hookSendBacksCapped, keptHandoffNote, Lifecycle, LifecycleRefusal, logAfterCommit, restartRetryNote, reviewable, RunLimitError, transaction, waitingOnText, type HookRefusal, type Observed, type Operation, type PrObservation, type ReviewFacts, type StartIntent } from "./lifecycle.js";
 import type { Card, CardPriority, CardSource, CardStatus, ReviewWait, Run } from "../shared/wire.js";
 export type { Card, CardPriority, CardSource, CardStatus, Run };
 import type { Attachment, AutoReviewJob, CardRef, Chat, ChatMessage, ChatPart, DiscussionMessage, MergeFailure, RepoBoard, ReviewComment, TopiarySettings } from "../shared/api.js";
@@ -184,7 +184,6 @@ const boardFields = "id, repo, icon, color, remoteUrl, autoReviewEnabled, autoRe
 export type CardOrigin = "ui" | "api";
 const now = () => new Date().toISOString();
 /** How the card event `keepAutoReview` writes begins: a kept hand-off, which Statistics counts from it. */
-const keptHandoffNote = "Kept the agent reviewer's hand-off";
 /**
  * The start lines of the automatic retries that start at once (server/worker.ts): the narration-free retry and the
  * automatic fresh-session recovery. The group that matched holds the attempt retried.
@@ -320,14 +319,12 @@ export class Board {
     this.pendingOutput.delete(id);
     this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: uncertain });
   }
+  /** Ends every agent review a restart cut off (lifecycle rows L25 and L26). Only the server calls this, under its exclusive data-directory lock. */
   recoverAutoReviews(): void {
-    // Only the server may call this, after obtaining its exclusive data-directory lock.
-    // A review cut off by a restart goes back in the queue once. A second interruption is left for a person, so a
-    // review that keeps taking the server down cannot loop.
-    this.db.prepare(`UPDATE auto_review_jobs SET state='needs_human', finishedAt=?, interruptions=interruptions+1,
-      requeued=CASE WHEN interruptions=0 THEN 1 ELSE 0 END, retry=CASE WHEN interruptions=0 THEN retry ELSE '' END,
-      details=CASE WHEN interruptions=0 THEN 'Server restarted during agent review; it will be reviewed again'
-        ELSE 'Server restarted during agent review twice; inspect manually' END WHERE state='running'`).run(now());
+    this.transaction(() => {
+      for (const job of this.db.prepare("SELECT cardId, runId FROM auto_review_jobs WHERE state='running'").all() as { cardId: string; runId: string }[])
+        this.lifecycle.apply(job.cardId, { type: "recover-review", runId: job.runId });
+    });
   }
   /**
    * Remember a run start asked for during a restart drain; the next server process replays it. With `untilSlot`, the
@@ -1029,8 +1026,7 @@ export class Board {
   requeueAutoReview(cardId: string, runId: string): boolean {
     const card = this.getCard(cardId), run = this.getRun(runId), repoBoard = card && this.boardForRepo(card.repo);
     if (!repoBoard?.autoReviewEnabled || !run) return false;
-    // The checklist belongs to the review that no longer counts, so a save made on it before now is refused.
-    this.db.prepare("UPDATE auto_review_jobs SET requeued=1, retry='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1 WHERE runId=? AND state!='running'").run(runId);
+    this.lifecycle.apply(cardId, { type: "requeue-review", runId });
     return this.awaitsAutoReview(repoBoard, cardId, run);
   }
   /**
@@ -1239,17 +1235,12 @@ export class Board {
     return (this.db.prepare("SELECT * FROM auto_review_jobs WHERE cardId=? ORDER BY startedAt DESC").all(cardId) as AutoReviewJob[])
       .map(job => ({ ...job, changes: redactedJson(job.changes), requests: redactedJson(job.requests), criteria: redactedJson(job.criteria) }));
   }
-  beginAutoReview(cardId: string, runId: string): void {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const candidate = this.listAutoReviewCandidates().find(item => item.card.id === cardId && item.run.id === runId);
-      if (!candidate) throw new Error("Auto-review is not eligible for this card");
-      // A requeued job keeps its row, so the interrupted attempt's spend and agent still count. A real review of a
-      // reused hand-off counts as a review again.
-      this.db.prepare(`INSERT INTO auto_review_jobs(cardId,runId,state,startedAt,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost) VALUES (?,?,'running',?,0,0,0,0,0)
-        ON CONFLICT(runId) DO UPDATE SET state='running', details='', fingerprint='', work='', reviewedWork='', reusedFrom='', approvedTree='', noVerdict=0, humanChecks='', humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, startedAt=excluded.startedAt, finishedAt=NULL, requeued=0 WHERE requeued=1`).run(cardId, runId, now());
-      this.db.exec("COMMIT");
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  /** Claims the agent review of `runId` (lifecycle row L20); throws when the run is no longer a candidate. */
+  beginAutoReview(cardId: string, runId: string): void { this.lifecycle.apply(cardId, { type: "begin-review", runId }); }
+  /** Applies a review-job event to the card that owns `runId`'s job; nothing when the run has no job. */
+  private applyToJob(runId: string, event: Parameters<Lifecycle["apply"]>[1]): void {
+    const job = this.getAutoReviewJob(runId);
+    if (job) this.lifecycle.apply(job.cardId, event);
   }
   /**
    * Ends the review of `runId`. `verdict` is the context of the verdict it reached, which replaces the last one's; a
@@ -1257,37 +1248,25 @@ export class Board {
    */
   finishAutoReview(runId: string, state: "needs_human" | "approved" | "merged" | "pull_request", details: string, fingerprint = "", changes?: Finding[], handoff = "",
     { humanChecks, verdict, reviewedWork = "", work = "", approvedTree = "", noVerdict = false }: { humanChecks?: string[]; verdict?: VerdictContext; reviewedWork?: string; work?: string; approvedTree?: string; noVerdict?: boolean } = {}): void {
-    const context = verdict ? ", verdict=?, verdictReason=?, reviewedBase=?, reviewedTree=?, requests=?, criteria=?" : "";
-    this.db.prepare(`UPDATE auto_review_jobs SET state=?, details=?, fingerprint=?, work=?, finishedAt=?, changes=COALESCE(?, changes), handoff=?, humanChecks=?, humanChecksTicked='', humanChecksRevision=humanChecksRevision+1, humanChecksGeneration=humanChecksGeneration+1, reviewedWork=?, approvedTree=?, noVerdict=?, retry=''${context} WHERE runId=? AND state='running'`)
-      .run(state, redact(details).slice(0, 4000), fingerprint, work, now(), changes ? JSON.stringify(redactValue(changes)) : null, redact(handoff), humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, state === "approved" || state === "pull_request" ? approvedTree : "", noVerdict ? 1 : 0,
-        ...(verdict ? [verdict.verdict, redact(verdict.reason).slice(0, 4000), verdict.reviewed.base, verdict.reviewed.tree, JSON.stringify(redactValue(verdict.requests ?? [])), verdict.criteria?.length ? JSON.stringify(redactValue(verdict.criteria)) : ""] : []), runId);
+    this.applyToJob(runId, { type: "finish-review", runId, outcome: {
+      state, details: redact(details).slice(0, 4000), fingerprint, work, changes: changes ? JSON.stringify(redactValue(changes)) : null, handoff: redact(handoff),
+      humanChecks: humanChecks?.length ? JSON.stringify(redactValue(humanChecks)) : "", reviewedWork, approvedTree, noVerdict,
+      verdict: verdict && { verdict: verdict.verdict, reason: redact(verdict.reason).slice(0, 4000), base: verdict.reviewed.base, tree: verdict.reviewed.tree,
+        requests: JSON.stringify(redactValue(verdict.requests ?? [])), criteria: verdict.criteria?.length ? JSON.stringify(redactValue(verdict.criteria)) : "" },
+    } });
   }
   /**
-   * Keeps the reviewer hand-off on `fromRunId` (this run's own, or the card's previous run's) for `runId` at `fingerprint`
-   * instead of starting an agent review, and says why in the card's history. False when the run is no longer a candidate.
+   * Keeps the reviewer hand-off on `fromRunId` for `runId` at `fingerprint` instead of starting an agent review, and says
+   * why in the card's history (lifecycle row L21). Without `repair` only main moved under the card's own changes; with it
+   * `runId` is Topiary's own CI fix or conflict repair and the hand-off still waits on a person (P13). False when the run
+   * is no longer a candidate or the hand-off no longer qualifies.
    */
-  keepAutoReview(cardId: string, runId: string, fromRunId: string, fingerprint: string): boolean {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const kept = this.listAutoReviewCandidates().some(item => item.card.id === cardId && item.run.id === runId) && (runId === fromRunId
-        // The same run keeps its row, so its spend and ticked checks stay.
-        ? this.db.prepare("UPDATE auto_review_jobs SET fingerprint=?, requeued=0, retry='' WHERE runId=? AND requeued=1 AND state='needs_human'").run(fingerprint, runId).changes === 1
-        // A new run gets a copy marked reused: it cost nothing, names no agent, asks for no rerun, and is not a review.
-        : this.db.prepare(`INSERT OR IGNORE INTO auto_review_jobs(cardId,runId,state,details,fingerprint,startedAt,finishedAt,handoff,humanChecks,requests,criteria,verdict,verdictReason,reviewedBase,reviewedTree,reviewedWork,reusedFrom,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,cost)
-          SELECT cardId, ?, 'needs_human', details, ?, ?, ?, handoff, humanChecks, requests, criteria, verdict, verdictReason, reviewedBase, reviewedTree, reviewedWork, CASE WHEN reusedFrom<>'' THEN reusedFrom ELSE runId END, 0, 0, 0, 0, 0
-          FROM auto_review_jobs WHERE runId=? AND cardId=? AND state='needs_human'`)
-          .run(runId, fingerprint, now(), now(), fromRunId, cardId).changes === 1);
-      // In the same transaction: this event is how Statistics counts the keep.
-      const source = this.getRun(this.getAutoReviewJob(runId)?.reusedFrom || runId);
-      if (kept) this.noteCard(cardId, `${keptHandoffNote}${source && source.id !== runId ? ` on attempt ${source.attempt}` : ""} without reviewing again: the card is out of reviewer send-backs, and only main moved under its changes since that review.`);
-      this.db.exec("COMMIT");
-      return kept;
-    } catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  keepAutoReview(cardId: string, runId: string, fromRunId: string, fingerprint: string, repair = false): boolean {
+    try { this.lifecycle.apply(cardId, { type: "keep-handoff", runId, fromRunId, fingerprint, repair }); return true; }
+    catch (error) { if (error instanceof LifecycleRefusal) return false; throw error; }
   }
   /** The agent reviewer's approval of this run merged it into local main without Approve (a repaired conflict). */
-  markAutoReviewMerged(runId: string): void {
-    this.db.prepare("UPDATE auto_review_jobs SET state='merged' WHERE runId=? AND state='approved'").run(runId);
-  }
+  markAutoReviewMerged(runId: string): void { this.applyToJob(runId, { type: "review-merged", runId }); }
   /** Ticks or unticks one of the checks the agent reviewer left for a person on this run. Ticks belong to the run. */
   tickHumanCheck(cardId: string, runId: string, revision: number, index: number, ticked: boolean): AutoReviewJob {
     const job = this.getAutoReviewJob(runId);
@@ -1314,14 +1293,12 @@ export class Board {
     if (!job) return;
     const findings = findingsMarkdown(this.getReviewerChanges(runId));
     const reason = redact(job.details.replace(/^Sent back to the implementer: /, ""));
-    this.db.prepare("UPDATE auto_review_jobs SET handoff=?, details=? WHERE runId=?")
-      .run(`The agent reviewer asked for changes, but Topiary could not start the rerun (${why}):\n\n${reason}${findings ? `\n\n${findings}` : ""}`, `Agent requested changes, but the rerun could not start: ${reason}`.slice(0, 4000), runId);
+    this.lifecycle.apply(job.cardId, { type: "send-back-handoff", runId,
+      handoff: `The agent reviewer asked for changes, but Topiary could not start the rerun (${why}):\n\n${reason}${findings ? `\n\n${findings}` : ""}`,
+      details: `Agent requested changes, but the rerun could not start: ${reason}`.slice(0, 4000) });
   }
   /** The operator approved the PR opened for a handoff: the person has decided, so the handoff no longer waits. */
-  resolveHandoff(runId: string): void {
-    // The person's Approve decides instead of a Review again still waiting, so that retry never runs.
-    this.db.prepare("UPDATE auto_review_jobs SET state='pull_request', approvedTree='', noVerdict=0, handoffPending=0, requeued=0, retry='' WHERE runId=? AND state='needs_human'").run(runId);
-  }
+  resolveHandoff(runId: string): void { this.applyToJob(runId, { type: "resolve-handoff", runId }); }
   /** Marks the handoff's findings comment on an existing pull request as not yet posted, or as posted. */
   setHandoffPending(runId: string, pending: boolean): void {
     this.db.prepare("UPDATE auto_review_jobs SET handoffPending=? WHERE runId=?").run(pending ? 1 : 0, runId);
