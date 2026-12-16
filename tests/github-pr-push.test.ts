@@ -216,6 +216,7 @@ test("github-pr: a refused push's hook output goes to the card's next run, which
     const prompt = readFileSync(promptFile, "utf8");
     assert.match(prompt, /pre-push hook refused it/);
     assert.match(prompt, /Unused files \(1\)/);
+    assert.match(prompt, /rerun the failing command if the repository allows it locally/i);
     assert.match(prompt, /Do not skip or bypass the hook/);
     assert.doesNotMatch(prompt, /run the checks it runs before you finish|full local verification/);
     assert.doesNotMatch(prompt, /failed CI/);

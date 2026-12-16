@@ -280,7 +280,9 @@ test("github-pr: a PR failing CI goes back to the agent with the failures, once 
     assert.match(prompt, /authorized to change that pull request \(#100, https:\/\/github.com\/acme\/widgets\/pull\/100\) with `gh pr edit`/);
     assert.match(prompt, /gh run rerun <run-id> --failed/);
     assert.match(prompt, /repository's instructions and linked skills/);
-    assert.doesNotMatch(prompt, /reproducing all of CI|run the matching checks locally/);
+    assert.match(prompt, /run the matching local checks the repository calls for/i);
+    assert.match(prompt, /Do anything you can do in this worktree yourself/);
+    assert.doesNotMatch(prompt, /reproducing all of CI/);
     assert.deepEqual(f.comments(), [], "routine progress is not a new comment");
     assert.equal(f.status().length, 1);
     assert.match(f.status()[0], new RegExp(`^CI failed at ${pushed.slice(0, 12)}: \`CI / lint\`\\. Topiary sent this back .*automatic fix run 1 of 3`));
