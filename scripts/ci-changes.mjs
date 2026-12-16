@@ -33,7 +33,6 @@ const macosSensitive = [
   /^public\//,
   /^index\.html$/,
   /^vite\.config\.ts$/,
-  /^tests\/[\w-]+-ui\.test\.tsx?$/,
   /^desktop\//,
   /^src-tauri\//,
 ];
@@ -43,8 +42,8 @@ const macosSensitive = [
 // main's Windows suite for two days. The process-tree and fresh-base tests count too, and so does the Herdr plugin,
 // which starts topiary through npm's .cmd shim there.
 const windowsSensitive = [...processCode, /^tests\/(kill-tree-callers|fresh-base|herdr-plugin)\.test\.ts$/, /^herdr\//];
-// UI tests and their fixtures (`chat-ui.test.ts`, `chat-ui-fixture.ts`) drive the browser, not processes.
-const uiTests = /^tests\/[\w-]+-ui(-[\w-]+)?(\.test)?\.ts$/;
+// Browser tests and fixtures such as chat-ui-fixture.ts can share a prefix with a process module.
+const uiTests = /^tests\/[\w-]+-ui(\.test|-[\w-]+)?\.tsx?$/;
 
 const linux = "ubuntu-latest";
 const macos = "macos-latest";
@@ -63,9 +62,9 @@ export function plan(files) {
   // No diff to go on means we can't tell what changed, so test everywhere.
   if (!files.length) return { test: true, os: [linux, macos, windows] };
   if (files.every((file) => docsOnly.some((pattern) => pattern.test(file)) && !testedDocs.includes(file))) return { test: false, os: [] };
-  const needs = (patterns, paths = files) => paths.some((file) => patterns.some((pattern) => pattern.test(file)));
-  const windowsNeeded = needs(windowsSensitive, files.filter((file) => !uiTests.test(file)));
-  return { test: true, os: [linux, ...(needs(macosSensitive) ? [macos] : []), ...(windowsNeeded ? [windows] : [])] };
+  const platformFiles = files.filter((file) => !uiTests.test(file));
+  const needs = (patterns) => platformFiles.some((file) => patterns.some((pattern) => pattern.test(file)));
+  return { test: true, os: [linux, ...(needs(macosSensitive) ? [macos] : []), ...(needs(windowsSensitive) ? [windows] : [])] };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

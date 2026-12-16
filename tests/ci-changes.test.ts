@@ -37,9 +37,15 @@ test("a test and a dev dependency run on Linux only", () => {
 });
 
 test("the UI and desktop shell add macOS only", () => {
-  for (const file of ["src/review.tsx", "shared/wire.ts", "desktop/index.html", "src-tauri/Cargo.toml", "tests/chat-ui.test.ts"]) {
+  for (const file of ["src/review.tsx", "shared/wire.ts", "desktop/index.html", "src-tauri/Cargo.toml"]) {
     assert.deepEqual(plan(["README.md", file]), { test: true, os: [linux, macos] }, file);
   }
+});
+
+test("browser tests and fixtures alone need only the Linux checks", () => {
+  const browserFiles = ["tests/density-ui.test.ts", "tests/chat-ui.test.ts", "tests/chat-ui-fixture.ts", "tests/sidebar-ui.test.tsx"];
+  assert.deepEqual(plan(browserFiles), { test: true, os: [linux] });
+  assert.deepEqual(plan([...browserFiles, "server/chat.ts"]), { test: true, os: [linux, macos, windows] });
 });
 
 test("a change to the CI plan itself runs everywhere, and an empty diff is not skipped", () => {
