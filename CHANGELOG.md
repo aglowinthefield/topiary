@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.21 - 2026-12-16
+
+- No user-facing changes.
+
 ## 0.2.20 - 2026-12-16
 
 - No user-facing changes.
