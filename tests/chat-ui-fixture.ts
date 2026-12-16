@@ -1,6 +1,6 @@
 import type { Page, Route } from "playwright";
 
-// Shared by chat-ui.test.ts and chat-pane-ui.test.ts, which are split by topic so CI's shards can run them in parallel.
+// Shared by chat-ui.test.ts and chat-pane-ui.test.ts, which run in parallel.
 
 export const boards = [{ id: "b1", repo: "/tmp/b1", remoteUrl: "" }];
 export const chat = { id: "c1", boardId: "b1", title: "What is blocked?", model: "openai/gpt-6.1-sol", thinking: "low", createdAt: "2025-01-01T00:00:00Z", updatedAt: "2025-01-01T00:00:00Z" };

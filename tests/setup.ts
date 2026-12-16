@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { chromium, webkit, type Page } from "playwright";
+import type { Page } from "playwright";
 import { posixShell } from "../server/platform.js";
 
 // Tests that start `server/index.ts` reach it on http://127.0.0.1:<port>. When the suite runs inside a Topiary agent, the
@@ -56,7 +56,7 @@ function startAppOnNavigation(page: Page): void {
   }
 }
 
-// Loaded by `npm test` before every test file. Tests wait for conditions, not for fixed deadlines: under load (a
+// Browser tests wait for conditions, not for fixed deadlines: under load (a
 // reviewer's full suite beside other agent runs) an element can take far longer than usual. Playwright's own limit sits
 // just under the test runner's 120 s (`--test-timeout` in package.json) only as a backstop for a call that never
 // returns. The runner's timeout fails a test without stopping it, so its `finally` never closes the page and the stuck
@@ -67,28 +67,31 @@ function startAppOnNavigation(page: Page): void {
 // Tests keep calling `chromium.launch()`; set TOPIARY_TEST_BROWSER=chromium (in the shell, or at the top of a test file
 // that needs Chromium-only features such as clipboard permissions) to get real Chromium back, or
 // TOPIARY_TEST_BROWSER=webkit to run WebKit on another platform.
-const launchChromium = chromium.launch.bind(chromium);
-chromium.launch = async (...args) => {
-  const useWebkit = process.env.TOPIARY_TEST_BROWSER === "webkit" || (process.platform === "darwin" && process.env.TOPIARY_TEST_BROWSER !== "chromium");
-  const browser = await (useWebkit ? webkit.launch() : launchChromium(...args));
-  const newContext = browser.newContext.bind(browser);
-  // Browser.newPage creates its context through this, so pages opened either way get the limit. Service workers are
-  // blocked: the app registers public/sw.js at startup, and once it controls a page WebKit sends that page's requests
-  // through it, past the `page.route` mocks, so every test that reloaded a page failed on macOS. tests/push-ui.test.ts
-  // fakes the service worker API instead.
-  browser.newContext = async (options = {}) => {
-    const context = await newContext({ serviceWorkers: "block", ...options });
-    context.setDefaultTimeout(100_000);
-    context.setDefaultNavigationTimeout(100_000);
-    // Pages a test opens itself, and those the app opens (window.open), both start through this.
-    const newPage = context.newPage.bind(context), started = new WeakSet<Page>();
-    const start = (page: Page) => { if (!started.has(page)) { started.add(page); startAppOnNavigation(page); } return page; };
-    context.on("page", start);
-    context.newPage = async () => start(await newPage());
-    return context;
+if (/-ui\.test\.tsx?$/.test(process.argv[1])) {
+  const { chromium, webkit } = await import("playwright");
+  const launchChromium = chromium.launch.bind(chromium);
+  chromium.launch = async (...args) => {
+    const useWebkit = process.env.TOPIARY_TEST_BROWSER === "webkit" || (process.platform === "darwin" && process.env.TOPIARY_TEST_BROWSER !== "chromium");
+    const browser = await (useWebkit ? webkit.launch() : launchChromium(...args));
+    const newContext = browser.newContext.bind(browser);
+    // Browser.newPage creates its context through this, so pages opened either way get the limit. Service workers are
+    // blocked: the app registers public/sw.js at startup, and once it controls a page WebKit sends that page's requests
+    // through it, past the `page.route` mocks, so every test that reloaded a page failed on macOS. tests/push-ui.test.ts
+    // fakes the service worker API instead.
+    browser.newContext = async (options = {}) => {
+      const context = await newContext({ serviceWorkers: "block", ...options });
+      context.setDefaultTimeout(100_000);
+      context.setDefaultNavigationTimeout(100_000);
+      // Pages a test opens itself, and those the app opens (window.open), both start through this.
+      const newPage = context.newPage.bind(context), started = new WeakSet<Page>();
+      const start = (page: Page) => { if (!started.has(page)) { started.add(page); startAppOnNavigation(page); } return page; };
+      context.on("page", start);
+      context.newPage = async () => start(await newPage());
+      return context;
+    };
+    return browser;
   };
-  return browser;
-};
+}
 
 // Fake `pi`, `wt` and `gh` binaries are `#!/bin/sh` or `#!/usr/bin/env node` scripts, which Windows cannot spawn.
 // Tests make them executable with chmodSync, so on Windows that call also writes an npm-style `<name>.cmd` shim

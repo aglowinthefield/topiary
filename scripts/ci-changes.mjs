@@ -11,8 +11,7 @@ import { fileURLToPath } from "node:url";
 const docsOnly = [/\.md$/i, /^docs\/(?!openapi\.json$)/, /^\.github\/ISSUE_TEMPLATE\//];
 const testedDocs = ["docs/troubleshooting.md"];
 
-// Code that behaves differently on macOS: platform shims, spawning processes and creating worktrees, and the UI,
-// which the tests drive in WebKit only on macOS (tests/setup.ts), with shared/, which the UI bundles. Their tests and the CI setup count too.
+// macOS checks platform shims, process spawning, worktrees and the web build. Browser tests run separately.
 // These server modules spawn child processes or handle worktrees; a test file or test helper named after one
 // (`chat.test.ts`, `chat-images.test.ts`, `github-pr-fixture.ts`) counts with it.
 const processModules = [
@@ -27,20 +26,13 @@ const processCode = [
   /^\.github\/workflows\/ci\.yml$/,
   /^scripts\/ci-changes\.mjs$/,
 ];
-// Tests that launch Playwright without the `-ui.test.ts` suffix (grep -l playwright tests/*.ts).
-const browserTests = [
-  "attempt-path", "compline-theme", "density", "lane-status", "repo-appearance", "review-navigation",
-  "review-notification", "theme",
-];
 const macosSensitive = [
   ...processCode,
-  new RegExp(`^tests/(${browserTests.join("|")})\\.test\\.ts$`),
   /^src\//,
   /^shared\//,
   /^public\//,
   /^index\.html$/,
   /^vite\.config\.ts$/,
-  /^tests\/[\w-]+-ui\.test\.ts$/,
   /^desktop\//,
   /^src-tauri\//,
 ];
@@ -50,8 +42,8 @@ const macosSensitive = [
 // main's Windows suite for two days. The process-tree and fresh-base tests count too, and so does the Herdr plugin,
 // which starts topiary through npm's .cmd shim there.
 const windowsSensitive = [...processCode, /^tests\/(kill-tree-callers|fresh-base|herdr-plugin)\.test\.ts$/, /^herdr\//];
-// UI tests and their fixtures (`chat-ui.test.ts`, `chat-ui-fixture.ts`) drive the browser, not processes.
-const uiTests = /^tests\/[\w-]+-ui(-[\w-]+)?(\.test)?\.ts$/;
+// Browser tests and fixtures such as chat-ui-fixture.ts can share a prefix with a process module.
+const uiTests = /^tests\/[\w-]+-ui(\.test|-[\w-]+)?\.tsx?$/;
 
 const linux = "ubuntu-latest";
 const macos = "macos-latest";
@@ -70,9 +62,9 @@ export function plan(files) {
   // No diff to go on means we can't tell what changed, so test everywhere.
   if (!files.length) return { test: true, os: [linux, macos, windows] };
   if (files.every((file) => docsOnly.some((pattern) => pattern.test(file)) && !testedDocs.includes(file))) return { test: false, os: [] };
-  const needs = (patterns, paths = files) => paths.some((file) => patterns.some((pattern) => pattern.test(file)));
-  const windowsNeeded = needs(windowsSensitive, files.filter((file) => !uiTests.test(file)));
-  return { test: true, os: [linux, ...(needs(macosSensitive) ? [macos] : []), ...(windowsNeeded ? [windows] : [])] };
+  const platformFiles = files.filter((file) => !uiTests.test(file));
+  const needs = (patterns) => platformFiles.some((file) => patterns.some((pattern) => pattern.test(file)));
+  return { test: true, os: [linux, ...(needs(macosSensitive) ? [macos] : []), ...(needs(windowsSensitive) ? [windows] : [])] };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
