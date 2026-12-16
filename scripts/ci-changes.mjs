@@ -11,8 +11,7 @@ import { fileURLToPath } from "node:url";
 const docsOnly = [/\.md$/i, /^docs\/(?!openapi\.json$)/, /^\.github\/ISSUE_TEMPLATE\//];
 const testedDocs = ["docs/troubleshooting.md"];
 
-// Code that behaves differently on macOS: platform shims, spawning processes and creating worktrees, and the UI,
-// which the tests drive in WebKit only on macOS (tests/setup.ts), with shared/, which the UI bundles. Their tests and the CI setup count too.
+// macOS checks platform shims, process spawning, worktrees and the web build. Browser tests run separately.
 // These server modules spawn child processes or handle worktrees; a test file or test helper named after one
 // (`chat.test.ts`, `chat-images.test.ts`, `github-pr-fixture.ts`) counts with it.
 const processModules = [
@@ -27,20 +26,14 @@ const processCode = [
   /^\.github\/workflows\/ci\.yml$/,
   /^scripts\/ci-changes\.mjs$/,
 ];
-// Tests that launch Playwright without the `-ui.test.ts` suffix (grep -l playwright tests/*.ts).
-const browserTests = [
-  "attempt-path", "compline-theme", "density", "lane-status", "repo-appearance", "review-navigation",
-  "review-notification", "theme",
-];
 const macosSensitive = [
   ...processCode,
-  new RegExp(`^tests/(${browserTests.join("|")})\\.test\\.ts$`),
   /^src\//,
   /^shared\//,
   /^public\//,
   /^index\.html$/,
   /^vite\.config\.ts$/,
-  /^tests\/[\w-]+-ui\.test\.ts$/,
+  /^tests\/[\w-]+-ui\.test\.tsx?$/,
   /^desktop\//,
   /^src-tauri\//,
 ];

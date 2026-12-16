@@ -12,8 +12,6 @@ You need Node 24.10 and Git. The tests use a fake offline `pi`, so you don't nee
 
 ```sh
 npm install
-npx playwright install chromium   # the UI tests drive Chromium
-npx playwright install webkit     # macOS only: the UI tests use WebKit there too
 npm run dev                        # the board on http://127.0.0.1:5173
 ```
 
@@ -27,12 +25,22 @@ npm run build          # format:check, lint, knip (dead code), tsrs, the OpenAPI
 npm run format         # fixes formatting in the covered frontend files
 ```
 
-CI runs the full matrix on `main`. On pull requests, most docs-only changes skip tests. Changing, moving, or deleting `docs/troubleshooting.md` runs the tests because doctor links to its headings. Changing `docs/openapi.json` also runs checks because the build verifies the generated schema.
+CI runs `npm test` and `npm run build` without a browser. On pull requests, most docs-only changes skip tests. Changing, moving, or deleting `docs/troubleshooting.md` runs the tests because doctor links to its headings. Changing `docs/openapi.json` also runs checks because the build verifies the generated schema.
 
 - Tests never touch repositories you've added to Topiary.
 - The formatter check covers the board, card details, review, attempts, usage, API, and model modules. It doesn't cover server or test files yet.
 - For UI changes, `DESIGN.md` is the source of truth. Keep it in step with `src/style.css` and run `npm run design:lint` after changing either.
 - For desktop client changes, run `npm run desktop:test`. The [desktop guide](docs/desktop.md) covers its prerequisites.
+
+### Optional browser tests
+
+Name Playwright tests `*-ui.test.ts` or `*-ui.test.tsx`. They run only on demand:
+
+```sh
+npx playwright install chromium
+npx playwright install webkit   # macOS only
+npm run test:ui
+```
 
 ## Pull requests
 

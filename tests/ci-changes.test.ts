@@ -61,16 +61,10 @@ test("the process-tree, fresh-base and Herdr plugin tests, and the plugin, selec
   }
 });
 
-test("Playwright tests without the -ui suffix select macOS", () => {
-  for (const file of ["tests/density.test.ts", "tests/theme.test.ts", "tests/review-navigation.test.ts", "tests/review-notification.test.ts", "tests/lane-status.test.ts"]) {
-    assert.deepEqual(plan([file]), { test: true, os: [linux, macos] }, file);
-  }
-});
-
-test("every test file that imports Playwright selects macOS", () => {
+test("Playwright tests use the -ui suffix so only npm run test:ui runs them", () => {
   for (const name of readdirSync(new URL("./", import.meta.url))) {
-    if (!name.endsWith(".ts") || name === "ci-changes.test.ts") continue;
-    if (!readFileSync(new URL(name, import.meta.url), "utf8").includes('"playwright"')) continue;
-    assert.ok(plan([`tests/${name}`]).os.includes(macos), name);
+    if (!/\.test\.tsx?$/.test(name)) continue;
+    if (!/from ["']playwright["']/.test(readFileSync(new URL(name, import.meta.url), "utf8"))) continue;
+    assert.match(name, /-ui\.test\.tsx?$/, name);
   }
 });

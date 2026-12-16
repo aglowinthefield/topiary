@@ -1,6 +1,6 @@
 import { createServer, type ViteDevServer } from "vite";
 
-// `npm test` starts one Vite dev server for every UI test file to share (see tests/vite.ts). When each file started
+// `npm run test:ui` starts one Vite dev server for every UI test file to share (see tests/vite.ts). When each file started
 // its own, four cold servers at once, each transforming the app and running Tailwind, pushed page loads on a 3-core
 // macOS runner past their timeouts. Warming up main.tsx transforms the app before the first page asks for it.
 let server: ViteDevServer | undefined;

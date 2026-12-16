@@ -325,10 +325,10 @@ flowchart TB
 | Component | Directory | Files |
 | --- | --- | --- |
 | Board view | `src/` | `api.ts` `approve-all.tsx` `card-lint.ts` `close-card.tsx` `command-palette.tsx` `entry.tsx` `local-merges.tsx` `main.tsx` `model.ts` `page-header.tsx` `plan.ts` `pull-requests.tsx` `ready-check.tsx` `remote-link.ts` `repo-appearance.ts` `repo-badge.tsx` `route.ts` `run-kinds.ts` `stale-review.ts` `today.tsx` |
-| Board view | `tests/` | `app-startup-ui` `approve-all-ui` `archive-ui` `auto-retry-ui` `card-activity-ui` `card-chips.test.tsx` `card-lint` `card-search-ui` `card-sort-ui` `card-source-ui` `close-reason-ui` `command-palette-ui` `dependencies-ui` `drag-dependencies-ui` `drag-move-ui` `empty-plan-ui` `global-setup.ts` `interventions-ui` `keyboard-shortcuts-ui` `lane-status` |
-| Board view | `tests/` | `new-card-lane-ui` `new-cards-flows-ui` `new-cards-ui` `new-tab-repo-ui` `page-fade-ui` `plan` `priority-ui` `pull-requests-ui` `ready-check-ui` `remote-link` `repo-appearance` `repository-path-ui` `route` `run-kinds` `setup.ts` `sidebar-*` `stale-review` `today-live-ui` `today-ui` `vite.ts` |
+| Board view | `tests/` | `app-startup-ui` `approve-all-ui` `archive-ui` `auto-retry-ui` `card-activity-ui` `card-chips.test.tsx` `card-lint` `card-search-ui` `card-sort-ui` `card-source-ui` `close-reason-ui` `command-palette-ui` `dependencies-ui` `drag-dependencies-ui` `drag-move-ui` `empty-plan-ui` `global-setup.ts` `interventions-ui` `keyboard-shortcuts-ui` `lane-status-ui` |
+| Board view | `tests/` | `new-card-lane-ui` `new-cards-flows-ui` `new-cards-ui` `new-tab-repo-ui` `page-fade-ui` `plan` `priority-ui` `pull-requests-ui` `ready-check-ui` `remote-link` `repo-appearance-ui` `repository-path-ui` `route` `run-kinds` `setup.ts` `sidebar-*` `stale-review` `today-live-ui` `today-ui` `vite.ts` |
 | Card details | `src/` | `attachments.tsx` `attempts.tsx` `card-details.tsx` `card-history.tsx` `diff-lines.ts` `diff-themes.ts` `discussion.tsx` `pr-dialog.tsx` `pr-title.ts` `push-progress.tsx` `review-diff.ts` `review-patch.ts` `review.tsx` |
-| Card details | `tests/` | `attachments-ui` `attempt-count-ui` `attempt-path` `card-body-sections-ui` `card-history-ui` `failure-summary-ui` `findings-ui` `known-gaps-ui` `merge-reload-ui` `pr-dialog-ui` `pr-draft-reopen-ui` `request-changes-ui` `review-attachments-ui` `review-diff` `review-findings-ui` `review-lanes-ui` `review-large-diff-ui` `review-navigation` |
+| Card details | `tests/` | `attachments-ui` `attempt-count-ui` `attempt-path-ui` `card-body-sections-ui` `card-history-ui` `failure-summary-ui` `findings-ui` `known-gaps-ui` `merge-reload-ui` `pr-dialog-ui` `pr-draft-reopen-ui` `request-changes-ui` `review-attachments-ui` `review-diff` `review-findings-ui` `review-lanes-ui` `review-large-diff-ui` `review-navigation-ui` |
 | Card details | `tests/` | `review-thread-block-ui` `rework-cost-ui` `send-back-ui` |
 | Chat | `src/` | `chat-format.ts` `chat-sidebar.ts` `chat.tsx` |
 | Chat | `tests/` | `chat-format` `chat-pane-ui` `chat-ui-fixture.ts` `chat-ui` |
@@ -341,7 +341,7 @@ flowchart TB
 | Presentation | `docs/` | `images/**` |
 | Presentation | `public/` | `favicon.png` `icons/**` |
 | Presentation | `src/` | `apply-theme.ts` `brand-icon.tsx` `components/**` `confirm.tsx` `dialog.tsx` `error-message.tsx` `fonts/**` `grow.tsx` `lib/utils.ts` `markdown-view.tsx` `markdown.ts` `style.css` `styles/**` `theme-palettes.css` `themes.ts` `window-controls.tsx` |
-| Presentation | `tests/` | `compline-theme` `density` `markdown-ui` `markdown` `readable-errors.test.tsx` `theme` |
+| Presentation | `tests/` | `compline-theme-ui` `density-ui` `markdown-ui` `markdown` `readable-errors.test.tsx` `theme-ui` |
 
 </details>
 

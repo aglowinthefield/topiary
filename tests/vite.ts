@@ -3,7 +3,7 @@ import { createServer as createViteServer, type InlineConfig, type ViteDevServer
 export type { ViteDevServer } from "vite";
 
 /**
- * UI tests import `createServer` from here instead of "vite". Under `npm test` it returns the one dev server that
+ * UI tests import `createServer` from here instead of "vite". Under `npm run test:ui` it returns the one dev server that
  * tests/global-setup.ts started for the whole run, and the test's `listen` and `close` do nothing. A file run on its
  * own gets its own server, as before. A test that reloads modules or needs its own config imports from "vite".
  */
