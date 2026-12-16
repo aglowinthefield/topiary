@@ -2,6 +2,12 @@ name: Feature request
 description: Suggest an improvement to Topiary.
 labels: [enhancement]
 body:
+  - type: input
+    id: blocked-card
+    attributes:
+      label: Which real card did the lack of this block?
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
