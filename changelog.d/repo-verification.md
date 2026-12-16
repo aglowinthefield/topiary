@@ -1,1 +1,0 @@
-- Card runs and reviews follow the repository's local checks instead of trying to reproduce all of CI. This also applies when you retry a timed-out card.
