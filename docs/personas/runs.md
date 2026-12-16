@@ -22,6 +22,8 @@ What this domain refuses. Each id is written in full as `runs/I1` elsewhere. Ids
 
 ## Proposed invariants
 
+- The repository and card decide which checks run locally. Topiary does not add a full CI run to implementation, review or repair, even when a resumed session still has that instruction.
+
 - A server restart never ends a card run off Windows and never applies a run's events twice: each batch of events is applied in the same transaction that records how far into the run's event log the board got, and a reattaching server replays up to that offset with effects off. `tests/run-reattach.test.ts` enforces it with a restart mid-run and a run that finished while the server was down.
 
 - No attempt starts on a base main has moved past (origin/main fetched at start on a pull-request board, local main otherwise). `Worker.catchUp` brings the worktree up to date first, keeping uncommitted work uncommitted, or the prompt opens with `currentMainInstructions`. A conflict repair merges main as its task. `tests/fresh-base.test.ts` covers a send-back and a person's Run again; promote once a person confirms it.

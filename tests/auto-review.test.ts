@@ -791,7 +791,9 @@ test("a board's diff limits send big diffs to a person, and 0 turns a limit off"
 });
 
 test("the reviewer prompt has it run checks itself and hand person-only evidence to a person", () => {
-  const text = reviewerPrompt({ title: "Port the feed", body: "Run verify:pr and attach screenshots" }, "DIFF");
+  const text = reviewerPrompt({ title: "Port the feed", body: "Run verify:pr and attach screenshots" }, "DIFF", {}, true, [], { name: "origin/main", sha: "abc" });
+  assert.doesNotMatch(text, /run the build and tests|run builds, tests/);
+  assert.match(text, /repository's instructions and linked skills/);
   assert.match(text, /run it and judge the result/);
   assert.match(text, /Never send the work back only because the implementer did not report running it/);
   assert.match(text, /passes when you rerun it alone is not a failing check when nothing in the diff changes the test, its fixtures or the code it exercises/);

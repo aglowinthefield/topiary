@@ -210,12 +210,14 @@ test("github-pr: a refused push's hook output goes to the card's next run, which
     f.board.dropCiFeedback(card.id);
     assert.ok(f.board.getCiFeedback(card.id), "a CI sync does not drop hook output");
     const worker = new Worker(f.board, f.data, fixPi);
-    worker.start(f.board.getCard(card.id)!);
-    await waitFor(() => f.board.getCard(card.id)!.status === "review");
+    const run = worker.start(f.board.getCard(card.id)!);
+    await waitForRun(f.board, run.id);
+    assert.equal(f.board.getCard(card.id)!.status, "review");
     const prompt = readFileSync(promptFile, "utf8");
     assert.match(prompt, /pre-push hook refused it/);
     assert.match(prompt, /Unused files \(1\)/);
-    assert.match(prompt, /pushes this work through the repository's pre-push hook .* run the checks it runs before you finish/, "every github-pr run is told to run the hook's checks first");
+    assert.match(prompt, /Do not skip or bypass the hook/);
+    assert.doesNotMatch(prompt, /run the checks it runs before you finish|full local verification/);
     assert.doesNotMatch(prompt, /failed CI/);
     assert.equal(f.board.listRuns(card.id)[0].ciFix, 0, "its result is not pushed without Approve");
     assert.equal(f.board.getCiFeedback(card.id), undefined);
