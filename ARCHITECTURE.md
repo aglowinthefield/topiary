@@ -89,13 +89,13 @@ Follow a container link to its calls, files and tests. Dependencies include call
 | --- | --- | --- | --- | --- |
 | Requests | [Server](#server) | Routes, host checks, uploads, API schema | [`index.ts`](server/index.ts) | Card, Run, Review, Delivery, Card reports, Health, Conversation, Notifications |
 | Card | [Server](#server) | Boards, lifecycle, settings, history | [`board.ts`](server/board.ts)<br>[`lifecycle.ts`](server/lifecycle.ts) | Records, Run, Review, Delivery, Board view |
-| Run | [Server](#server) | Pickup, worktrees, Pi runs, replay | [`worker.ts`](server/worker.ts) | Card, Run custody, Git, Worktrunk, Pi |
+| Run | [Server](#server) | Pickup, worktrees, Pi runs, replay | [`worker.ts`](server/worker.ts) | Card, Records, Run custody, Git, Worktrunk, Pi |
 | Review | [Server](#server) | Review evidence, verdicts, readiness | [`auto-review.ts`](server/auto-review.ts) | Card, Delivery, Run, Git, Pi |
 | Delivery | [Server](#server) | Diff, push, PR, repair, merge | [`integration.ts`](server/integration.ts)<br>[`github.ts`](server/github.ts) | Card, Review, Run, Git, GitHub, Pi |
 | Card reports | [Server](#server) | Keyed task state, usage, activity | [`task-state.ts`](server/task-state.ts) | Card, Review |
 | Health | [Server](#server) | Startup, locks, diagnostics, updates | [`doctor.ts`](server/doctor.ts) | Git, Updater, host filesystem |
 | Conversation | [Server](#server) | Chat and Discuss | [`chat.ts`](server/chat.ts) | Card, Pi |
-| Notifications | [Server](#server) | Push, webhooks, telemetry | [`push.ts`](server/push.ts) | Card, Web Push, webhook receiver, telemetry collector |
+| Notifications | [Server](#server) | Push, webhooks, telemetry | [`push.ts`](server/push.ts) | Card, Records, Web Push, webhook receiver, telemetry collector |
 | Records | [SQLite](#sqlite) | Schema, migrations, backups | [`migrate.ts`](server/migrate.ts)<br>[`backup.ts`](server/backup.ts) | SQLite, filesystem |
 | Run custody | [Run keeper](#run-keeper) | Pi process, limits, event log and redaction | [`pi-shim.mjs`](server/pi-shim.mjs) | Pi, filesystem, process groups |
 | Wrap-up | [Run keeper](#run-keeper) | Wrap-up message and session record | [`pi-wrap-up.mjs`](scripts/pi-wrap-up.mjs) | Pi, mailbox file |
@@ -198,6 +198,8 @@ flowchart LR
     db["Records (migrate.ts)"]
   end
   b["Card (board.ts)"] -->|reads and writes, SQL| db
+  run["Run (worker.ts)"] -->|stores and checks identities, SQL| db
+  n["Notifications (push.ts)"] -->|tracks subscriptions and notices, SQL| db
   cli["Commands (topiary.mjs)"] -->|backs up, SQLite API| db
 ```
 
@@ -318,7 +320,7 @@ flowchart TB
 <details>
 <summary>Browser files and tests</summary>
 
-[Board view](src/main.tsx) schedules its next poll two seconds after the current one finishes. Card details also polls while a push is active.
+[Board view](src/main.tsx) and [Card details](src/card-details.tsx) each wait two seconds between polls. An open card checks push progress in that poll and again every 700 ms while busy or pushing.
 
 | Component | Directory | Files |
 | --- | --- | --- |
