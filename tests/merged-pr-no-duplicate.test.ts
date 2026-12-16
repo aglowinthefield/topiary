@@ -8,7 +8,7 @@ import settledPullRequest from "../server/migrations/20261210T0502-settled-pull-
 import { Worker } from "../server/worker.js";
 import { Integration } from "../server/integration.js";
 import { GitHubSync } from "../server/github.js";
-import { approve, externalRow, fixture, git, reviewedCard, waitFor, waitForRun, type Fixture } from "./github-pr-fixture.js";
+import { approve, externalRow, fixture, git, reviewedCard, waitForRun, type Fixture } from "./github-pr-fixture.js";
 
 // A squash merge leaves the card's branch out of origin/main's ancestry, so the merged PR, not Git, says the work
 // landed. Until GitHub sync records that merge, nothing may push the branch or open a second PR from it.
@@ -47,7 +47,8 @@ test("github-pr: a PR squash-merged while sync pushes a CI fix settles the card 
     const lint = { name: "lint", workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE", startedAt: done, completedAt: done, detailsUrl: "https://ci.example/lint" };
     f.setPrs([{ ...pr, headRefOid: pushed, statusCheckRollup: [lint] }]);
     await sync.syncBoard(f.repoBoard.id);
-    await waitFor(() => f.board.getCard(card.id)!.status === "review");
+    await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
+    assert.equal(f.board.getCard(card.id)!.status, "review");
     assert.equal(f.board.listRuns(card.id)[0].ciFix, 1, "a CI fix run is waiting to be pushed");
 
     // Someone squash-merges the PR on GitHub just after this pass read it as open, before the fix is pushed.
@@ -62,6 +63,7 @@ test("github-pr: a PR squash-merged while sync pushes a CI fix settles the card 
       return found;
     };
     await sync.syncBoard(f.repoBoard.id);
+    await sync.finishCiPushes();
     f.github.cardPullRequests = read;
     assert.ok(merge, "the merge landed during the pass");
     assert.equal(isAncestor(f.origin, pushed, merge), false, "a squash merge: the PR head is not an ancestor of main");

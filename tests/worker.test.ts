@@ -1529,6 +1529,12 @@ else {
   return { dir, board, worker, card, settled, called, timeOut, cleanup: () => { board.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+test("a continuation replaces Topiary's old verification directions in the saved session", () => {
+  const prompt = continuationMessage({ attempt: 1 });
+  assert.match(prompt, /replace.*earlier Topiary instructions about local checks/i);
+  assert.match(prompt, /repository's instructions and linked skills/);
+});
+
 test("the attempt after a run timeout continues the same Pi session with a continuation message, not the whole task", async () => {
   const f = timeoutFixture(["hang", "ok"]);
   try {

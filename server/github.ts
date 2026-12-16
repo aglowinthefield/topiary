@@ -1727,7 +1727,7 @@ export class GitHubSync {
     }
     // A cancelled check (fail-fast stopping the other legs, say) never ran, so it may hide more failures behind these.
     const cancelled = latestChecks(pr).filter(check => outcome(check) === "CANCELLED").map(checkName).filter(Boolean);
-    if (cancelled.length) sections.push(`### Not run\nThese checks were cancelled before they finished, so they may hide further failures: ${cancelled.slice(0, 12).join(", ")}. Run the repository's full local verification, not only the checks that failed above, so this round fixes everything.`);
+    if (cancelled.length) sections.push(`### Not run\nThese checks were cancelled before they finished, so they may hide further failures: ${cancelled.slice(0, 12).join(", ")}.`);
     if (this.board.hasReviewHandoff(card.id)) return {};
     if (!this.wrote(() => this.board.recordCiFailure(card.id, head, sections.join("\n\n"), observed))) return {};
     const ref = this.board.lifecycle.facts(card.id)?.feedbackRef;

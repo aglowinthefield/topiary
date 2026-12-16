@@ -273,13 +273,16 @@ test("github-pr: a PR failing CI goes back to the agent with the failures, once 
     f.setPrs([{ ...pr, headRefOid: pushed, statusCheckRollup: [lint, { ...lint, name: "test", conclusion: "SUCCESS", detailsUrl: "" }] }]);
     await sync.syncBoard(f.repoBoard.id);
     assert.deepEqual(started, [card.id]);
-    await waitFor(() => f.board.getCard(card.id)!.status === "review");
+    await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
     const latest = f.board.listRuns(card.id)[0]; assert.equal(latest.status, "review", `${latest.error} ${latest.output}`);
     const prompt = readFileSync(promptFile, "utf8");
     assert.match(prompt, new RegExp(`failed CI at ${pushed}`));
     assert.match(prompt, /authorized to change that pull request \(#100, https:\/\/github.com\/acme\/widgets\/pull\/100\) with `gh pr edit`/);
     assert.match(prompt, /gh run rerun <run-id> --failed/);
+    assert.match(prompt, /repository's instructions and linked skills/);
+    assert.match(prompt, /run the matching local checks the repository calls for/i);
     assert.match(prompt, /Do anything you can do in this worktree yourself/);
+    assert.doesNotMatch(prompt, /reproducing all of CI/);
     assert.deepEqual(f.comments(), [], "routine progress is not a new comment");
     assert.equal(f.status().length, 1);
     assert.match(f.status()[0], new RegExp(`^CI failed at ${pushed.slice(0, 12)}: \`CI / lint\`\\. Topiary sent this back .*automatic fix run 1 of 3`));
@@ -305,8 +308,9 @@ test("github-pr: a PR failing CI goes back to the agent with the failures, once 
     f.setPrs([{ ...pr, headRefOid: fixed, statusCheckRollup: [lint] }]);
     await sync.syncBoard(f.repoBoard.id);
     assert.deepEqual(started, [card.id, card.id]);
-    await waitFor(() => f.board.getCard(card.id)!.status === "review");
+    await waitForRun(f.board, f.board.listRuns(card.id)[0].id);
     current = f.board.getCard(card.id)!;
+    assert.equal(current.status, "review");
     assert.equal(current.ciReworks, 2);
     // Send-back, push and the second send-back are three lines on one status comment, not three comments.
     const timeline = f.status();
@@ -397,6 +401,7 @@ test("github-pr: a CI fix run starts from origin/main merged in, and hears about
     const prompt = readFileSync(promptFile, "utf8");
     assert.match(prompt, new RegExp(`Topiary already merged origin/main \\(${tip}\\)`));
     assert.match(prompt, /### Not run\nThese checks were cancelled before they finished.*: CI \/ test\./);
+    assert.doesNotMatch(prompt, /full local verification/, "cancelled checks do not change the repository's local checks");
   } finally { f.cleanup(); }
 });
 

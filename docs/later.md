@@ -8,7 +8,6 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Look up one card's merge commit for `show --key` instead of building a map of every merge in the repository.
 - Use one strict finding validator for reviews and task state. Keep older stored findings readable.
 - Write card notes in the lifecycle transaction without calling back into `Board` through `Writers`.
-- In `tests/merged-pr-no-duplicate.test.ts`, wait for `finishCiPushes()` before checking a squash merge during a CI fix.
 - Separate shared rules from browser-only code so restart detection can stop scanning the server's imports at startup.
 - Read the run log outside the write transaction. Let `Board` apply each batch and save its replay offset together.
 - Share the Git fetch code for run start, PR sync and local approval. Keep each caller's failure policy.
