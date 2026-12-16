@@ -13,3 +13,6 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Read the run log outside the write transaction. Let `Board` apply each batch and save its replay offset together.
 - Share the Git fetch code for run start, PR sync and local approval. Keep each caller's failure policy.
 - Give one poller responsibility for push progress in card details. Keep the faster refresh during a push.
+- On first run, collapse passing checks into one row so the repository field stays in view. Show warnings and fixes.
+- Shorten the repository hint to "Git folder on the server with at least one commit." Keep the permissions link.
+- Offer a Browse button beside the repository path to navigate folders on the server without typing a starting path.
