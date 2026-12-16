@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.19 - 2026-12-16
+
+- No user-facing changes.
+
 ## 0.2.18 - 2026-12-12
 
 - Purging an archived card's attachments adds a line to the card's history, saying how many files and bytes went.
