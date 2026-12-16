@@ -79,9 +79,7 @@ Both clients connect to a Topiary server you already run. The Tauri desktop clie
 
 ## What's next
 
-- Read-only Linear import into local cards, keyed by issue ID. Topiary won't write to Linear.
-- Better process identity checks for interrupted runs on macOS and Windows, beyond PID liveness. Linux already checks the process's working directory.
-- External CI before approval and automatic card creation.
+Features are frozen. See [Topiary's scope and freeze rules](AGENTS.md#scope).
 
 ## License
 
