@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { githubMarkdown } from "../server/github-markdown.js";
+import { asRole, githubMarkdown } from "../server/github-markdown.js";
 import { pullRequestBody } from "../server/pr-draft.js";
 import { postPullRequestComment, type GitHub } from "../server/github.js";
 
@@ -60,4 +60,21 @@ test("PR comments end in a text-only Posted by Topiary line, with Topiary links 
   await postPullRequestComment(github, "o/r", 7, "creator", `CI failed.\n${shot}`);
   assert.deepEqual(posted, [["o/r", 7, `${githubMarkdown(`🛠️ CI failed.\n${shot}`)}\n\nPosted by Topiary`]]);
   assert.doesNotMatch(String(posted[0][2]), /<img|https?:|\/api\//);
+});
+
+test("asRole keeps a body's opening block markdown intact, and marks it once (card f6e2f73d)", () => {
+  const cases: [string, string][] = [
+    ["## Summary\n\n- Adds x.", "## 🛠️ Summary\n\n- Adds x."],
+    ["- Adds x.", "🛠️\n\n- Adds x."],
+    ["1. Adds x.", "🛠️\n\n1. Adds x."],
+    ["> quoted", "🛠️\n\n> quoted"],
+    ["```ts\nx\n```", "🛠️\n\n```ts\nx\n```"],
+    ["CI failed.", "🛠️ CI failed."],
+    ["#296 merged.", "🛠️ #296 merged."],
+  ];
+  for (const [body, marked] of cases) {
+    assert.equal(asRole("creator", body), marked, body);
+    assert.equal(asRole("creator", marked), marked, `already marked: ${body}`);
+  }
+  assert.equal(asRole(null, "## Summary"), "## Summary");
 });

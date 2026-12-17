@@ -36,5 +36,15 @@ export function githubMarkdown(text: string): string {
  */
 const roleIcons = { reviewer: "🔍", creator: "🛠️" } as const;
 export type Role = keyof typeof roleIcons;
-/** `body` opening with `role`'s icon, or unchanged for none or when it already does (a reused PR draft, say). */
-export const asRole = (role: Role | null, body: string) => role && !body.startsWith(roleIcons[role]) ? `${roleIcons[role]} ${body}` : body;
+/**
+ * `body` opening with `role`'s icon, or unchanged for none or when it already does (a reused PR draft, say). The icon
+ * goes inside an opening heading and on its own line before other block syntax, so it never turns `## Summary` or a
+ * list into plain text.
+ */
+export const asRole = (role: Role | null, body: string) => {
+  if (!role) return body;
+  const icon = roleIcons[role], heading = /^#{1,6} /.exec(body)?.[0];
+  if (heading) return body.startsWith(`${heading}${icon}`) ? body : `${heading}${icon} ${body.slice(heading.length)}`;
+  if (body.startsWith(icon)) return body;
+  return /^([-*+>|] |\d+[.)] |```|~~~)/.test(body) ? `${icon}\n\n${body}` : `${icon} ${body}`;
+};

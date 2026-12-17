@@ -1,0 +1,1 @@
+- A pull request body or comment that opens with a heading or a list keeps its formatting on GitHub. Topiary's role icon now goes inside the heading, or on its own line before a list, instead of turning `## Summary` into plain text.
