@@ -1366,7 +1366,7 @@ export class GitHubSync {
   /**
    * delivery/I5: on a board with Merge automatically on, squash-merges the card's PR once the agent reviewer approved the
    * exact tree at the PR head on the latest attempt, every check it left for a person is ticked, the head is the commit
-   * Topiary pushed for that attempt, the card has no local work beyond it, and GitHub reports, live, that the PR still
+   * Topiary pushed for that attempt (or an earlier one, when later runs changed nothing), the card has no local work beyond it, and GitHub reports, live, that the PR still
    * targets main at that head with no conflict, no merge queue and passing combined checks, while main is not paused.
  * Unresolved review threads that GitHub says block the merge wait for the operator to resolve them, and refuse nothing;
  * so does a blocked PR whose threads Topiary could not all read.
@@ -1418,7 +1418,7 @@ export class GitHubSync {
     // A method changed during the lookups was not the one they were made for; the next pass decides with the new one.
     const currentBoard = this.board.getBoard(repoBoard.id);
     if (currentBoard?.remoteUrl !== repoBoard.remoteUrl || currentBoard.mergeMethod !== method) return {};
-    const why = `the agent reviewer approved attempt ${run.attempt} at this exact tree, ${forPerson ? `all ${forPerson} of its checks for a person are ticked` : "it left no checks for a person"}, the head ${short} is the commit Topiary pushed for that attempt, GitHub reported no conflict with main, and the head's combined checks passed`;
+    const why = `the agent reviewer approved attempt ${run.attempt} at this exact tree, ${forPerson ? `all ${forPerson} of its checks for a person are ticked` : "it left no checks for a person"}, the head ${short} is the commit Topiary pushed, GitHub reported no conflict with main, and the head's combined checks passed`;
     if (method !== "direct") return this.queue(repoBoard, card.id, pr, head, repo, method, why, pushes, first.job.approvedTree);
     if (!this.board.beginAutoMerge(card.id)) return {};
     let after: MergeState;

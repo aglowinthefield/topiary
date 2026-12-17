@@ -1,0 +1,1 @@
+- A pull request whose later fix run changed nothing now merges or queues automatically once the agent reviewer approves it and you tick its checks, as long as its head is still the commit Topiary pushed. Before, it waited on GitHub until a person merged it.

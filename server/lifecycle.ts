@@ -629,6 +629,16 @@ function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushR
   if (result.failed !== null) settleRepair(db, cardId, result.runId, result.failed);
 }
 
+/**
+ * L54: a later run that changed nothing (a CI fix or conflict repair, whoever started it) counts as pushed at the PR head. It keeps the proof of Topiary's earlier push
+ * only when that push moved the branch to this exact head (delivery/I5); any other head stays unproven. Card 45e20de0
+ * waited on GitHub with an agent-approved PR because the unchanged run dropped that proof.
+ */
+function writeUnchangedPush(db: DatabaseSync, cardId: string, facts: Facts, result: PushResult): undefined {
+  const proved = result.head !== null && !!db.prepare("SELECT 1 FROM cards WHERE id=? AND prPushedSha=?").get(cardId, result.head);
+  return writePush(db, cardId, facts, { ...result, sha: result.sha ?? (proved ? result.head : null) });
+}
+
 /** What `observe-pr` compares, read from the card's facts. */
 function linkRead(facts: Facts): LinkRead {
   const { pr } = facts;
@@ -1030,7 +1040,7 @@ export const transitions: readonly Transition[] = [
   { id: "L52", from: stages, event: "claim-auto-pr",
     guard: (facts, { runId }) => facts.status !== "review" || facts.run?.id !== runId ? "The run changed before the automatic pull request" : null,
     write: (db, id, facts, { runId }) => { db.prepare("INSERT INTO auto_pull_requests(runId, cardId, at) VALUES (?, ?, ?)").run(runId, id, facts.now); } },
-  { id: "L54", from: stages, event: "record-pr-push", write: writePush },
+  { id: "L54", from: stages, event: "record-pr-push", write: writeUnchangedPush },
   { id: "L55 to L57", from: stages, event: "push.end",
     write: (db, id, facts, { result }, board) => {
       if (result && "push" in result) writePush(db, id, facts, result.push);
