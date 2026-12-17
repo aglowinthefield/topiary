@@ -97,7 +97,12 @@ test("auto-merge: every check for a person must be ticked", async () => {
     f.board.tickHumanCheck(card.id, run.id, f.board.getAutoReviewJob(run.id)!.humanChecksRevision, 0, true);
     await sync(f);
     assert.deepEqual(merges(f), [], "one of two checks for a person is unticked");
+    assert.equal(f.board.getCard(card.id)!.reviewWait, null, "the unticked check is the person's turn, not GitHub's");
+    // As after a real run, whose changed files are counted; the fixture leaves the count unknown.
+    db(f, handle => handle.prepare("UPDATE runs SET changedFiles=1 WHERE id=?").run(run.id));
+    assert.equal(f.board.getCard(card.id)!.reviewAction, "needs_you");
     f.board.tickHumanCheck(card.id, run.id, f.board.getAutoReviewJob(run.id)!.humanChecksRevision, 1, true);
+    assert.equal(f.board.getCard(card.id)!.reviewWait, "github", "with every check ticked, the merge is GitHub's again");
     await sync(f);
     assert.deepEqual(merges(f).map(call => call.at(-1)), [head]);
     assert.match(f.comments().at(-1)!.body, /all 2 of its checks for a person are ticked/);
@@ -647,6 +652,8 @@ test("auto-merge: a ready handoff stays Needs you with passing checks and the ex
     setChecks(f, { [head]: "SUCCESS", [mainSha(f)]: "SUCCESS" });
     await sync(f);
     assert.deepEqual(merges(f), []);
+    // As after a real run, whose changed files are counted; the fixture leaves the count unknown.
+    db(f, handle => handle.prepare("UPDATE runs SET changedFiles=1 WHERE id=?").run(run.id));
     assert.equal(f.board.getCard(card.id)!.reviewAction, "needs_you");
   } finally { f.cleanup(); }
 });

@@ -64,7 +64,7 @@ First a base wait, tested in order. On a pull-request board:
 3. The PR is open, `prPushedRunId` is the latest run, and `autoReviewHandoff` is not null: no wait (`review.person`, the reviewer handoff). This beats step 6 even when checks are pending or green.
 4. The PR is not open, or there is no override and `prPushedRunId` is not the latest run: no wait (`review.person`, work not pushed).
 5. `conflict` or `comment` feedback: `ci_fix` (`review.ci_fix`).
-6. Checks not failing: `github` (`review.github`), except passing checks with `prUnresolvedThreads` above 0 (the sync found unresolved review threads were all that blocked the merge): no wait (`review.person`, the person resolves them).
+6. Checks not failing: `github` (`review.github`), except passing checks with `prUnresolvedThreads` above 0 (the sync found unresolved review threads were all that blocked the merge): no wait (`review.person`, the person resolves them). Passing checks with unticked checks for a person on the latest run's agent review also mean no wait: automatic merging waits for the ticks.
 7. Failing checks with `prCiPending=1` or `ci` feedback: `ci_fix`. Otherwise no wait.
 
 On a local board, step 1 without the `prState` condition, otherwise no wait.
