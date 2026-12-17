@@ -463,3 +463,10 @@ test("a verdict whose context cannot be stored does not publish approval", () =>
   const job = board.getAutoReviewJob(run.id)!;
   assert.deepEqual([job.state, job.approvedTree, job.finishedAt], ["running", "", null]);
 }));
+
+test("checks for a person exclude what CI, the merge queue, or an agent can confirm, since they hold the merge", () => {
+  const prompt = reviewerPrompt(openCard, "DIFF");
+  assert.match(prompt, /humanChecks.*only for what needs a person's eyes or judgement/);
+  assert.match(prompt, /leave out anything CI or a merge queue already enforces/);
+  assert.match(prompt, /and anything you can confirm with the tools and access you have/);
+});
