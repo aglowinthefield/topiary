@@ -659,12 +659,12 @@ class ReviewWithdrawn extends Error {}
 class RetryCancelled extends Error {}
 
 /**
- * The details of a review whose approved work changed as Topiary committed it for the pull request, so the run went back
- * in the review queue. A run is queued again this way once, across restarts (its `committed-work-changed:<run>` key in
- * `Board.firstTime`); a second time the card goes to a person (runs/I2).
+ * The details of a review whose approved work changed before Topiary pushed it for the pull request (`ReviewedWorkChanged`),
+ * so the run went back in the review queue. A run is queued again this way once, across restarts (its
+ * `committed-work-changed:<run>` key in `Board.firstTime`); a second time the card goes to a person (runs/I2).
  */
-const committedWorkChanged =
-  "The work changed as Topiary committed it for the pull request (a commit hook may have rewritten files), so the agent reviewer reviews the committed work again";
+const approvedWorkChanged =
+  "The work changed after the agent reviewer approved it, before Topiary pushed it for the pull request (something edited the card worktree, or a commit hook rewrote files), so the agent reviewer reviews the work again";
 
 /** The reviewer's findings as text for a person: the reason, then each requested change. */
 function findingsText(verdict: ReviewerVerdict): string {
@@ -1402,16 +1402,16 @@ export class AutoReview {
         this.board.finishAutoReview(
           run.id,
           "needs_human",
-          `${committedWorkChanged}: ${error.message}`,
+          `${approvedWorkChanged}: ${error.message}`,
           fingerprint,
           undefined,
           "The agent review stopped before a verdict: Topiary hit an error; see the card's auto-review details",
           approved,
         );
         if (this.board.requeueAutoReview(card.id, run.id)) {
-          this.board.noteCard(card.id, `${committedWorkChanged}.`);
+          this.board.noteCard(card.id, `${approvedWorkChanged}.`);
           console.log(
-            `Auto-review queued card ${card.id} again: its work changed as Topiary committed it`,
+            `Auto-review queued card ${card.id} again: its work changed between the approval and the push`,
           );
         } else
           console.error(

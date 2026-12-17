@@ -287,8 +287,8 @@ export class CommitHookError extends Error {
   constructor(message: string, readonly output: string) { super(message); }
 }
 /**
- * The work `commitReviewed` would commit, or did commit, is not the tree that was reviewed: the worktree changed since,
- * or a commit hook rewrote files (a formatter run by lint-staged, say).
+ * The work `openPullRequest` would push is not the work that was reviewed: the worktree changed since (another writer
+ * edited it, say), or a commit hook rewrote files as `commitReviewed` committed it (a formatter run by lint-staged, say).
  */
 export class ReviewedWorkChanged extends Error {}
 
@@ -1045,7 +1045,7 @@ export class Integration {
       if (this.board.hasRequestedChanges(card.id, run.id)) throw new Error("Changes requested; review a new attempt before approving");
       if (this.board.hasDraftReviewComments(card.id, run.id)) throw new Error("Submit or remove draft review comments before approving");
       const inspected = this.snapshot(card, false);
-      if (!reviewedFingerprint || inspected.fingerprint !== reviewedFingerprint) throw new Error("Work changed since review; refresh the diff before approving");
+      if (!reviewedFingerprint || inspected.fingerprint !== reviewedFingerprint) throw new ReviewedWorkChanged("Work changed since review; refresh the diff before approving");
       const branch = `topiary/${card.id}`;
       // An open PR keeps its title and body; only a new one must pass the repository's title check.
       const existing = await github.findByBranch(slug, branch);

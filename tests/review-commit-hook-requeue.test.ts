@@ -41,7 +41,7 @@ test("a commit hook that rewrites the approved work queues the agent review agai
 
     await auto.tick();
     const job = f.board.getAutoReviewJob(run.id)!;
-    assert.match(job.details, /^The work changed as Topiary committed it for the pull request.*: Committed work changed since review/);
+    assert.match(job.details, /^The work changed after the agent reviewer approved it.*: Committed work changed since review/);
     assert.equal(job.requeued, 1, "the review is queued again");
     assert.equal(f.board.getCard(card.id)!.reviewWait, "agent_review", "the card waits on the agent reviewer, not a person");
     assert.deepEqual(f.prs(), [], "no pull request was opened");
