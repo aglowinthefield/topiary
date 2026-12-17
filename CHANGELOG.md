@@ -4,7 +4,7 @@ Changes since the last release are in [changelog.d](changelog.d), one file per c
 
 ## 0.2.23 - 2026-12-17
 
-- No user-facing changes.
+- A card whose pull request passes but has unticked checks for a person now shows as your turn and asks you to tick them, instead of Waiting on GitHub.
 
 ## 0.2.22 - 2026-12-16
 
