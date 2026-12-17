@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.29 - 2026-12-17
+
+- When an agent-approved card's work no longer matches the reviewed tree as Topiary commits and pushes it for its pull request (because something else edited the card worktree, say), the agent reviewer reviews it once more instead of handing the card to you. If it changes again, the card is left for you, as before.
+
 ## 0.2.28 - 2026-12-17
 
 - A pull request body or comment that opens with a heading or a list keeps its formatting on GitHub. Topiary's role icon now goes inside the heading, or on its own line before a list, instead of turning `## Summary` into plain text.
