@@ -1290,10 +1290,8 @@ export class GitHubSync {
       this.dropStaleFeedback(card.id, pr.headRefOid, observed);
       const fresh = this.board.getCard(card.id) ?? card;
       const comments = await this.sendBackComments(fresh, pr, repo, observed);
-      // A conflict with main is repaired even while a reviewer hand-off waits on a person: merging main in is mechanical, and
-      // the repair run's review keeps that hand-off (P13). Failing CI waits for the person.
-      const sentBack = comments && !comments.blockMerge ? comments :
-        await this.sendBackConflict(fresh, pr, repo, observed) ?? (this.board.hasReviewHandoff(card.id) ? {} : pr.checksError ? { error: `GitHub could not return the pull request's checks, so Topiary checks them again on the next sync: ${pr.checksError}` } : await this.sendBackFailingCi(fresh, pr, repo, observed));
+      const sentBack = comments && !comments.blockMerge ? comments : this.board.hasReviewHandoff(card.id) ? {} :
+        await this.sendBackConflict(fresh, pr, repo, observed) ?? (pr.checksError ? { error: `GitHub could not return the pull request's checks, so Topiary checks them again on the next sync: ${pr.checksError}` } : await this.sendBackFailingCi(fresh, pr, repo, observed));
       const ci: { rework?: () => unknown; error?: string; pending?: boolean } = sentBack.rework || sentBack.error || sentBack.pending || comments?.blockMerge || this.board.hasReviewHandoff(card.id)
         ? sentBack : await this.autoMerge(repoBoard, fresh, pr, repo, checks, read);
       if (this.board.worktreeHeld(card.id) || this.board.getCard(card.id)?.prState === "MERGED") return;
@@ -1676,6 +1674,7 @@ export class GitHubSync {
       await commentOnPullRequest(this.github, repo, pr.number, "creator", `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary stopped repairing it automatically because ${refusal}. A person needs to resolve it.`);
       return said(`The pull request conflicts with main${files.length ? ` in ${files.join(", ")}` : ""}; ${refusal}, so a person needs to resolve it.`);
     }
+    if (this.board.hasReviewHandoff(card.id)) return {};
     if (!this.wrote(() => this.board.recordConflictRepair(card.id, key, head, files, details || "GitHub reports a conflict with main", observed))) return {};
     const ref = this.board.lifecycle.facts(card.id)?.feedbackRef, { failedConflictRepairs, conflictRepairs } = loopGuards;
     await updatePullRequestStatus(this.github, this.board, card.id, repo, pr.number, `This pull request conflicts with main at ${short}${files.length ? ` in ${files.map(file => `\`${file}\``).join(", ")}` : ""}. Topiary sent it back to its coding agent to merge main in (automatic conflict repair ${card.conflictRepairs + 1}; it hands the pull request to a person after ${failedConflictRepairs} repairs that don't resolve the conflict, or ${conflictRepairs} in all). The resolution will be pushed here when it's ready.`);
@@ -1787,7 +1786,7 @@ export class GitHubSync {
     return { rework: () => {
       const fresh = this.board.getCard(card.id);
       if (fresh?.status !== "review") return;
-      if (!conflict && this.board.hasReviewHandoff(card.id) && this.board.getCiFeedback(card.id)?.source !== "comment") return;
+      if (this.board.hasReviewHandoff(card.id) && this.board.getCiFeedback(card.id)?.source !== "comment") return;
       if (conflict && (this.board.getCiFeedback(card.id)?.source !== "conflict" || !this.board.getMergeFailure(card.id))) return;
       // The claim takes exactly this feedback row, or refuses if it changed since (P11).
       return rework(fresh, feedback); } };
