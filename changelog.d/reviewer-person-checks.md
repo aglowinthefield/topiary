@@ -1,1 +1,1 @@
-- The agent reviewer no longer asks you to tick checks that CI, the merge queue, or an agent can confirm. Those checks held automatic merging until a person ticked them.
+- The agent reviewer is now told to leave out checks for a person that CI or the merge queue already enforces, or that it can confirm itself. Unticked checks hold automatic merging.
