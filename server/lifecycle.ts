@@ -630,7 +630,7 @@ function writePush(db: DatabaseSync, cardId: string, facts: Facts, result: PushR
 }
 
 /**
- * L54: a CI fix run that changed nothing counts as pushed at the PR head. It keeps the proof of Topiary's earlier push
+ * L54: a later run that changed nothing (a CI fix or conflict repair, whoever started it) counts as pushed at the PR head. It keeps the proof of Topiary's earlier push
  * only when that push moved the branch to this exact head (delivery/I5); any other head stays unproven. Card 45e20de0
  * waited on GitHub with an agent-approved PR because the unchanged run dropped that proof.
  */
