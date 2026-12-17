@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.27 - 2026-12-17
+
+- A pull request whose later fix run changed nothing now merges or queues automatically once the agent reviewer approves it and you tick its checks, as long as its head is still the commit Topiary pushed. Before, it waited on GitHub until a person merged it.
+
 ## 0.2.26 - 2026-12-17
 
 - The agent reviewer follows a repository's own review and verification instructions, such as what needs a person or what CI covers, over Topiary's defaults.
