@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.28 - 2026-12-17
+
+- A pull request body or comment that opens with a heading or a list keeps its formatting on GitHub. Topiary's role icon now goes inside the heading, or on its own line before a list, instead of turning `## Summary` into plain text.
+
 ## 0.2.27 - 2026-12-17
 
 - A pull request whose later fix run changed nothing now merges or queues automatically once the agent reviewer approves it and you tick its checks, as long as its head is still the commit Topiary pushed. Before, it waited on GitHub until a person merged it.
