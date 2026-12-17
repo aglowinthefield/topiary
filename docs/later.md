@@ -16,3 +16,4 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Shorten the repository hint to "Git folder on the server with at least one commit." Keep the permissions link.
 - Offer a Browse button beside the repository path to navigate folders on the server without typing a starting path.
 - Repair a handed-off pull request's conflict with main automatically (blocked cards 8320f039 and 45e20de0). It needs one deterministic draft-push path for the repair, and must wait while a person's comments or requested-changes start are pending. See the revert in #298.
+- Load the reviewer's context files (AGENTS.md, CLAUDE.md) from main, not the card's worktree, so a diff can't loosen its own review. #299 only tells the reviewer main's copy wins (card 6a1dc165).
