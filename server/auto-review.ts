@@ -16,7 +16,7 @@ import {
 import { agentsInStream, settledReply, usageInStream } from "./agent.js";
 import { piModelArgs } from "../shared/agent-models.js";
 import { criteriaWords } from "../shared/criteria.js";
-import { Integration } from "./integration.js";
+import { Integration, ReviewedWorkChanged } from "./integration.js";
 import { attachmentPath } from "./attachments.js";
 import {
   atReviewCapacity,
@@ -510,7 +510,7 @@ export function reviewerPrompt(
 
 ${focus}${personas.length ? ` Read the repository's personas too, as they are on main (\`git show ${main?.sha ?? "refs/heads/main"}:<path>\`): ${personas.join(", ")}. Their Invariants tables are the rules this repository refuses to break; check the change against the ones whose Scope covers the changed files, and any other whose invariants the change could affect. A change to a persona in this diff is part of the work under review, never the rule you judge it by. When a requested change fixes a broken invariant, cite its id with the rule in a few words in that change's why (for example "runs/I1, one run per card at a time"): the person reading it has not opened the persona.` : ""} Read the repository's AGENTS.md, CLAUDE.md and any review or contributing instructions, and check the work against what they require of the implementer.
 
-Verification is yours to do. Follow the repository's instructions and linked skills for what to run locally and what to leave to CI. When the card or repository requires a local check, run it and judge the result. Never send the work back only because the implementer did not report running it. A test that fails in a suite but passes when you rerun it alone is not a failing check when nothing in the diff changes the test, its fixtures or the code it exercises: name it and its error in your reason, and do not let it decide the verdict. When a check needs something only a person can provide (a phone, emulator or browser session by hand, screenshots, staging or production access, a product decision), first look for it among the files attached to the card: a screenshot that shows what the card asks for is evidence, so open it and judge it. Only when no attachment covers the check, or the images do not settle it, answer needs_human and name the check; do not send it back. Write-ups that belong in a pull request body, such as parity tables or checklists, are not a reason to send the work back; mention them in your reason.
+Verification is yours to do. Follow the repository's instructions and linked skills for what to run locally and what to leave to CI. When the card or repository requires a local check, run it and judge the result. Never send the work back only because the implementer did not report running it. A test that fails in a suite but passes when you rerun it alone is not a failing check when nothing in the diff changes the test, its fixtures or the code it exercises: name it and its error in your reason, and do not let it decide the verdict. When an acceptance criterion (or, on a card without them, its stated goal) requires an artifact the implementer can produce with its own tools (screenshots, screen recordings or before/after clips, test runs, logs) and the work does not include it, that criterion is unmet: answer request_changes asking for the artifact, never needs_human, and cite the criterion that requires it${fixList ? ' in the change\'s "criterion" (or "fixItem" when a fix-list item asked for it)' : " in the change's why"}. This is about a deliverable the card requires, not a check the implementer did not report, which you run yourself as above. Judging the artifact once captured can stay a check for a person. When a check needs something only a person can provide (a phone, emulator or browser session by hand, staging or production access, a product decision), first look for it among the files attached to the card: a screenshot that shows what the card asks for is evidence, so open it and judge it. Only when no attachment covers the check, or the images do not settle it, answer needs_human and name the check; do not send it back. Write-ups that belong in a pull request body, such as parity tables or checklists, are not a reason to send the work back; mention them in your reason.
 
 Your final message must be exactly one JSON object, no markdown or other text: {"verdict":"approve"|"needs_human"|"request_changes","reason":"why this is the verdict","criteria":[{"id":"AC1","verdict":"met"|"unmet"|"needs-run"|"after-deploy","evidence":"one sentence: what you saw"}]}. A person reads "reason" first to decide what to do, so give the cause of the verdict in one or two sentences, under 300 characters. "criteria" and "changes" carry the detail: never repeat them in the reason, list what passed, or narrate what you ran. "criteria" has one item for each acceptance criterion (its id, or a short quote when the card numbers none)${fixList ? ", each fix-list item" : ""} and each persona invariant you checked (its id, such as runs/I1); needs-run is a check only a person can run, after-deploy one that shows only once deployed, and only after-deploy may leave evidence empty. Leave "criteria" out when there is nothing to list. ${sendBackRule} With request_changes the object must also carry "changes":[{"severity":"blocker"|"major"|"minor","category":"bug"|"testing"|"maintainability"|"documentation"|"security"|"performance","title":"short title","why":"what is wrong and why it matters","fix":"the exact change to make","path":"file path","line":optional line number in the new file${basis}}], at most 10 items, and Topiary sends the card back to the implementer. A blocker must be fixed before the work can merge; major and minor are worth fixing in this attempt but would not block it alone.${bar} When several findings share one cause or are one kind of problem (every place a secret is written, every path that ends a run), make them one change: its why names the kind, and its fix gives the rule every instance must follow, then lists every instance you found by path and line, and ends with the search that finds them (a command such as an rg pattern, or the code paths you followed). A later review counts the change done when the listed instances are fixed and that search finds no more, so make the search cover the whole kind. The implementer is asked to run the search and fix every instance it finds, so it needs the rule and the search, not only your examples. Use needs_human for doubts that need a person, such as product direction, risk you cannot judge, or a check only a person can run. With needs_human or approve${fixList ? ", and on this re-review with request_changes too (kept if Topiary approves it)" : ""}, add "humanChecks":["one concrete check",…] only for what needs a person's eyes or judgement, such as "Open the card dialog on an iPhone in dark mode and confirm the checklist is readable"; at most ${maxHumanChecks} items, each under ${maxHumanCheckLength} characters, each a single check the person can tick off. Unticked checks block automatic merging of the pull request, so leave out anything CI or a merge queue already enforces before merging, and anything you can confirm with the tools and access you have. Leave it out when there is nothing only a person can check.${noPullRequestYet}
 
@@ -657,6 +657,14 @@ class ReviewerError extends Error {}
 /** The card is no longer this review's to act on (see `assertStillReviewing`). */
 class ReviewWithdrawn extends Error {}
 class RetryCancelled extends Error {}
+
+/**
+ * The details of a review whose approved work changed as Topiary committed it for the pull request, so the run went back
+ * in the review queue. A run is queued again this way once, across restarts (its `committed-work-changed:<run>` key in
+ * `Board.firstTime`); a second time the card goes to a person (runs/I2).
+ */
+const committedWorkChanged =
+  "The work changed as Topiary committed it for the pull request (a commit hook may have rewritten files), so the agent reviewer reviews the committed work again";
 
 /** The reviewer's findings as text for a person: the reason, then each requested change. */
 function findingsText(verdict: ReviewerVerdict): string {
@@ -1379,7 +1387,38 @@ export class AutoReview {
         run.id,
         "Agent approved; pushing the branch and opening the pull request…",
       );
-      const opened = await this.openPullRequest(latest, fingerprint);
+      let opened: Card;
+      try {
+        opened = await this.openPullRequest(latest, fingerprint);
+      } catch (error) {
+        // The once-per-run bound is a durable key, not the job's details: claiming the requeued review and restart
+        // recovery both rewrite those.
+        if (
+          !(error instanceof ReviewedWorkChanged) ||
+          !this.board.firstTime([`committed-work-changed:${run.id}`]).length
+        )
+          throw error;
+        // Nothing was pushed. The public hand-off stays as it would be, for when the review cannot be queued again.
+        this.board.finishAutoReview(
+          run.id,
+          "needs_human",
+          `${committedWorkChanged}: ${error.message}`,
+          fingerprint,
+          undefined,
+          "The agent review stopped before a verdict: Topiary hit an error; see the card's auto-review details",
+          approved,
+        );
+        if (this.board.requeueAutoReview(card.id, run.id)) {
+          this.board.noteCard(card.id, `${committedWorkChanged}.`);
+          console.log(
+            `Auto-review queued card ${card.id} again: its work changed as Topiary committed it`,
+          );
+        } else
+          console.error(
+            `Auto-review left card ${card.id} for a human: ${error.message}`,
+          );
+        return;
+      }
       if (
         opened.prState === "OPEN" &&
         opened.prPushedRunId === run.id &&

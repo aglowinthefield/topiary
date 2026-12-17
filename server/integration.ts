@@ -286,6 +286,11 @@ export class PushHookError extends PushError {
 export class CommitHookError extends Error {
   constructor(message: string, readonly output: string) { super(message); }
 }
+/**
+ * The work `commitReviewed` would commit, or did commit, is not the tree that was reviewed: the worktree changed since,
+ * or a commit hook rewrote files (a formatter run by lint-staged, say).
+ */
+export class ReviewedWorkChanged extends Error {}
 
 /** Kills a child started with `detached`, and what it started, such as a hook's test run. */
 function killGroup(child: ChildProcess) {
@@ -1443,14 +1448,14 @@ export class Integration {
   private async commitReviewed(card: Card, worktree: string, reviewedTree: string): Promise<string> {
     // Every Git call here that reads the index runs `fsmonitor`, and `add` runs clean filters, so all run off the event loop.
     await gitCommandAsync(worktree, ["add", "-A"]);
-    if (await readGit(worktree, "write-tree") !== reviewedTree) throw new Error("Worktree changed since review; refresh the diff before approving");
+    if (await readGit(worktree, "write-tree") !== reviewedTree) throw new ReviewedWorkChanged("Worktree changed since review; refresh the diff before approving");
     if (await hasStagedChanges(worktree)) {
       await gitCommandAsync(worktree, ["diff", "--cached", "--check"], false, undefined, checkOutputLimit);
       await gitAsync(worktree, [...commitIdentityArgs(worktree), "commit", "-m", `Topiary card: ${card.title.slice(0, 70)}`]);
     }
     if (await readGit(worktree, "status", "--porcelain")) throw new Error("Card worktree changed while committing; inspect it and retry");
     const candidate = await readGit(worktree, "rev-parse", "HEAD");
-    if (await readGit(worktree, "rev-parse", "HEAD^{tree}") !== reviewedTree) throw new Error("Committed work changed since review; refresh the diff before approving");
+    if (await readGit(worktree, "rev-parse", "HEAD^{tree}") !== reviewedTree) throw new ReviewedWorkChanged("Committed work changed since review; refresh the diff before approving");
     return candidate;
   }
 
