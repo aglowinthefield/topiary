@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.25 - 2026-12-17
+
+- Fewer cards stop for a person. When a commit hook rewrites agent-approved work as Topiary commits it for its pull request, the agent reviewer reviews the committed work once more instead of handing the card to you. The reviewer sends a card back for missing evidence it requires that the implementer can produce, such as screenshots, clips, test runs or logs, instead of handing it to you.
+
 ## 0.2.24 - 2026-12-17
 
 - The agent reviewer is now told to leave out checks for a person that CI or the merge queue already enforces, or that it can confirm itself. Unticked checks hold automatic merging.
