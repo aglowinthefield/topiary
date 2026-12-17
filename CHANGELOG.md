@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.24 - 2026-12-17
+
+- The agent reviewer is now told to leave out checks for a person that CI or the merge queue already enforces, or that it can confirm itself. Unticked checks hold automatic merging.
+
 ## 0.2.23 - 2026-12-17
 
 - A card whose pull request passes but has unticked checks for a person now shows as your turn and asks you to tick them, instead of Waiting on GitHub.
