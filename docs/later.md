@@ -17,3 +17,10 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Offer a Browse button beside the repository path to navigate folders on the server without typing a starting path.
 - Repair a handed-off pull request's conflict with main automatically (blocked cards 8320f039 and 45e20de0). It needs one deterministic draft-push path for the repair, and must wait while a person's comments or requested-changes start are pending. See the revert in #298.
 - Load the reviewer's context files (AGENTS.md, CLAUDE.md) from main, not the card's worktree, so a diff can't loosen its own review. #299 only tells the reviewer main's copy wins (card 6a1dc165).
+- Count ticking every check on a reviewer hand-off as Approve. On card 45e20de0 Tom ticked all three and expected the draft PR to move; nothing happened until Approve.
+- Carry a person's ticks over to a re-review's identical checks on the same work. After Approve on 45e20de0, attempt 4's review asked again for the clip comparison Tom had just ticked.
+- Show who a Mergify-held PR waits on. Its Merge Protections summary says "waiting on 🙋 you" while Topiary showed "Waiting on GitHub" (cards 6a1dc165 and 45e20de0).
+- Give checks for a person a kind (CI-enforced, agent-verifiable, needs a person) so automatic merging can ignore the first two in code. v0.2.24 and v0.2.26 only ask the reviewer in its prompt.
+- Keep push proof in push recovery (`recover-push`) when the head is the exact commit Topiary recorded, whichever run recorded it, as #300 did for record-pr-push and the reviewer's no-op push.
+- Name the error when an agent review stops before a verdict. Card 8320f039's handoff said only "Topiary hit an error"; the cause was a commit hook rewriting the approved tree.
+- Have the release script warn when code changed since the last tag and changelog.d is empty. v0.2.23 shipped notes saying "No user-facing changes".
