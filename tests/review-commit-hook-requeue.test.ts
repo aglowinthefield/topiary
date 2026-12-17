@@ -44,7 +44,8 @@ test("a commit hook that rewrites the approved work queues the agent review agai
     assert.match(job.details, /^The work changed as Topiary committed it for the pull request.*: Committed work changed since review/);
     assert.equal(job.requeued, 1, "the review is queued again");
     assert.equal(f.board.getCard(card.id)!.reviewWait, "agent_review", "the card waits on the agent reviewer, not a person");
-    assert.deepEqual(f.prs(), [], "nothing was pushed");
+    assert.deepEqual(f.prs(), [], "no pull request was opened");
+    assert.equal(git(f.origin, "for-each-ref", `refs/heads/topiary/${card.id}`), "", "nothing was pushed");
     assert.equal(readFileSync(join(f.data, "worktrees", card.id, "feature.txt"), "utf8"), "formatted\n");
 
     await auto.tick();
