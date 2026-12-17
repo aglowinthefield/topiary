@@ -16,7 +16,7 @@ import {
 import { agentsInStream, settledReply, usageInStream } from "./agent.js";
 import { piModelArgs } from "../shared/agent-models.js";
 import { criteriaWords } from "../shared/criteria.js";
-import { Integration } from "./integration.js";
+import { Integration, ReviewedWorkChanged } from "./integration.js";
 import { attachmentPath } from "./attachments.js";
 import {
   atReviewCapacity,
@@ -657,6 +657,13 @@ class ReviewerError extends Error {}
 /** The card is no longer this review's to act on (see `assertStillReviewing`). */
 class ReviewWithdrawn extends Error {}
 class RetryCancelled extends Error {}
+
+/**
+ * The details of a review whose approved work changed as Topiary committed it for the pull request, so the run went back
+ * in the review queue. A run is queued again this way once; a second time the card goes to a person (runs/I2).
+ */
+const committedWorkChanged =
+  "The work changed as Topiary committed it for the pull request (a commit hook may have rewritten files), so the agent reviewer reviews the committed work again";
 
 /** The reviewer's findings as text for a person: the reason, then each requested change. */
 function findingsText(verdict: ReviewerVerdict): string {
@@ -1379,7 +1386,36 @@ export class AutoReview {
         run.id,
         "Agent approved; pushing the branch and opening the pull request…",
       );
-      const opened = await this.openPullRequest(latest, fingerprint);
+      let opened: Card;
+      try {
+        opened = await this.openPullRequest(latest, fingerprint);
+      } catch (error) {
+        if (
+          !(error instanceof ReviewedWorkChanged) ||
+          prior?.details.startsWith(committedWorkChanged)
+        )
+          throw error;
+        // Nothing was pushed. The public hand-off stays as it would be, for when the review cannot be queued again.
+        this.board.finishAutoReview(
+          run.id,
+          "needs_human",
+          `${committedWorkChanged}: ${error.message}`,
+          fingerprint,
+          undefined,
+          "The agent review stopped before a verdict: Topiary hit an error; see the card's auto-review details",
+          approved,
+        );
+        if (this.board.requeueAutoReview(card.id, run.id)) {
+          this.board.noteCard(card.id, `${committedWorkChanged}.`);
+          console.log(
+            `Auto-review queued card ${card.id} again: its work changed as Topiary committed it`,
+          );
+        } else
+          console.error(
+            `Auto-review left card ${card.id} for a human: ${error.message}`,
+          );
+        return;
+      }
       if (
         opened.prState === "OPEN" &&
         opened.prPushedRunId === run.id &&
