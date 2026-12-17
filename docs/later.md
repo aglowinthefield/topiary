@@ -24,3 +24,4 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Keep push proof in push recovery (`recover-push`) when the head is the exact commit Topiary recorded, whichever run recorded it, as #300 did for record-pr-push and the reviewer's no-op push.
 - Name the error when an agent review stops before a verdict. Card 8320f039's handoff said only "Topiary hit an error"; the cause was a commit hook rewriting the approved tree.
 - Have the release script warn when code changed since the last tag and changelog.d is empty. v0.2.23 shipped notes saying "No user-facing changes".
+- Give the card detail view a hierarchy: lead with what Tom must do (open checks, the one primary action), then collapse the rest. On card f6e2f73d the #9416 conflict appeared three times (card note, review finding, report gap), known gaps twice, the report opened with an aside about Docker containers, and five buttons had equal weight.
