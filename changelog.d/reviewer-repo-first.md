@@ -1,1 +1,0 @@
-- The agent reviewer follows a repository's own review and verification instructions, such as what needs a person or what CI covers, over Topiary's defaults.
