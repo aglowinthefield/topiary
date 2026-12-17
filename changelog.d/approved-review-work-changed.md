@@ -1,1 +1,1 @@
-- When something edits an agent-approved card's worktree before Topiary pushes it for its pull request, the agent reviewer reviews the changed work once more instead of handing the card to you. If it changes again, the card is left for you, as before.
+- When an agent-approved card's work no longer matches the reviewed tree as Topiary commits and pushes it for its pull request (because something else edited the card worktree, say), the agent reviewer reviews it once more instead of handing the card to you. If it changes again, the card is left for you, as before.
