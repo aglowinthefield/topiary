@@ -1128,10 +1128,11 @@ export class Integration {
         catch (error) { throw new Error(`The agent reviewer approved, but Topiary could not mark draft pull request #${pr.number} ready for review: ${error instanceof Error ? error.message : String(error)}. Approve marks it ready`); }
       }
       // Only a commit Topiary's push put on origin counts (delivery/I5): when origin was ahead, or already held this exact
-      // commit, its head may be someone else's. An up-to-date push keeps a push Topiary made earlier for this same attempt.
+      // commit, its head may be someone else's. An up-to-date push keeps the proof of an earlier push of Topiary's to this
+      // exact commit, whichever run recorded it: a later run that changed nothing still holds that commit (card 45e20de0).
       const earlier = this.board.getCard(card.id);
       const sameRemote = this.board.getBoard(repoBoard.id)?.remoteUrl === repoBoard.remoteUrl;
-      const verified = sameRemote && state === "push" && (updated || (earlier?.prPushedRunId === run.id && earlier.prPushedSha === candidate));
+      const verified = sameRemote && state === "push" && (updated || earlier?.prPushedSha === candidate);
       this.board.lifecycle.end(op, { push: { pr, runId: run.id, head: sameRemote ? expectedHead : null, sha: verified ? candidate : null, failed: failedRepair } });
       // A new pull request gets the whole record. A push to an open one may carry fixes its reviews confirmed, so the
       // GitHub sync settles their threads against the new head.

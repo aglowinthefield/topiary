@@ -43,9 +43,10 @@ async function agentApproves(f: Fixture, card: Card, humanChecks: string[]) {
 
 /**
  * Card 45e20de0's sequence on a Mergify board: Topiary pushes attempt 1 at `pushed`, CI fails there, the
- * automatic CI fix run (attempt 2) changes nothing, the agent reviewer approves attempt 2 at that tree, a person ticks every check it left, and CI goes green. `beforeFix` runs after the push, before CI fails.
+ * automatic CI fix run (attempt 2) changes nothing, the agent reviewer approves attempt 2 at that tree, a person ticks every check it left, and CI goes green. `beforeFix` runs after the push, before CI fails. With `approveFirst` the agent reviewer's
+ * no-op push lands before the sync records the unchanged run (L54), the other order of the same race.
  */
-async function unchangedCiFix(f: Fixture, beforeFix: (cardId: string) => void = () => {}) {
+async function unchangedCiFix(f: Fixture, beforeFix: (cardId: string) => void = () => {}, approveFirst = false) {
   const sync = idleSync(f);
   mainEdits(f, ".mergify.yml", "queue_rules: []\n");
   f.board.setAutoReview(f.repoBoard.id, true);
@@ -60,10 +61,11 @@ async function unchangedCiFix(f: Fixture, beforeFix: (cardId: string) => void = 
   const run = f.board.listRuns(card.id)[0];
   assert.equal(run.ciFix, 1);
   assert.equal(run.byPerson, 0, "started by the sync's send-back, not a person");
+  if (approveFirst) await agentApproves(f, card, ["Watch the clips"]);
   await sync.syncBoard(f.repoBoard.id);
   assert.equal(f.board.getCard(card.id)!.prPushedRunId, run.id, "the unchanged fix run counts as pushed");
 
-  await agentApproves(f, card, ["Watch the clips"]);
+  if (!approveFirst) await agentApproves(f, card, ["Watch the clips"]);
   assert.equal(git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`), pushed, "nothing was pushed");
   f.setPrs([{ ...f.prs()[0], headRefOid: pushed, mergeable: "MERGEABLE", statusCheckRollup: passing }]);
   setChecks(f, { [pushed]: "SUCCESS", [git(f.origin, "rev-parse", "main")]: "SUCCESS" });
@@ -80,6 +82,16 @@ test("unchanged CI fix: the agent-approved PR at the head Topiary pushed earlier
     assert.deepEqual(queueComments(f).map(item => item.number), [100], "posted once over two syncs");
     assert.deepEqual(f.board.queuesOf("acme/widgets", 100), ["mergify"]);
     assert.match(f.board.listCardEvents(card.id).at(-1)?.reason ?? "", /posted @mergifyio queue on pull request #100 automatically: the agent reviewer approved attempt 2.*the head \w+ is the commit Topiary pushed,/);
+  } finally { f.cleanup(); }
+});
+
+test("unchanged CI fix: approved before the sync records the unchanged run, the PR is still queued once", async () => {
+  const f = fixture();
+  try {
+    const { card, pushed } = await unchangedCiFix(f, undefined, true);
+    assert.equal(f.board.getCard(card.id)!.prPushedSha, pushed, "the reviewer's up-to-date push keeps Topiary's earlier proof");
+    assert.deepEqual(queueComments(f).map(item => item.number), [100]);
+    assert.deepEqual(f.board.queuesOf("acme/widgets", 100), ["mergify"]);
   } finally { f.cleanup(); }
 });
 
