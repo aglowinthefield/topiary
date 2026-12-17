@@ -233,6 +233,7 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
   if (run.changedFiles === 0) return "accept_findings";
   if (job && pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return handoffAction(job);
   if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && pr.threads && pr.checks === "passing") return "resolve_threads";
+  if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && facts.personChecksOpen && pr.checks === "passing") return "needs_you";
   if (pr.state === "CLOSED" || pr.checks === "failing") return null;
   if (job?.state === "approved") return "agent_approved";
   if (job?.state === "needs_human") return handoffAction(job);
