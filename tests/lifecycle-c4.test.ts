@@ -442,7 +442,7 @@ test("c4 L59: conflict repair waits while CI feedback is stored, and its retry w
   } finally { f.cleanup(); }
 });
 
-test("c4 L53, L54 and L59: an unresolved reviewer handoff holds a changed or unchanged fix and an otherwise eligible conflict", async () => {
+test("c4 L53, L54 and L59: an unresolved reviewer handoff holds a changed or unchanged fix, but not an eligible conflict", async () => {
   const f = fixture();
   const approved: string[] = [];
   const { sync, state } = recordingSync(f, async card => { approved.push(card.id); });
@@ -476,8 +476,9 @@ test("c4 L53, L54 and L59: an unresolved reviewer handoff holds a changed or unc
     handoff(conflict.card.id, f.board.listRuns(conflict.card.id)[0].id);
     conflictWithMain(f, conflict.pr, conflict.head);
     await sync.syncBoard(f.repoBoard.id);
-    assert.equal(f.board.getCard(conflict.card.id)!.conflictRepairs, 0, "no repair round is reserved");
-    assert.deepEqual(state.started, [], "no fix or conflict run starts");
+    // Cards 8320f039 and 45e20de0 sat conflicted behind their hand-offs; merging main in is mechanical.
+    assert.equal(f.board.getCard(conflict.card.id)!.conflictRepairs, 1, "a repair round is reserved");
+    assert.deepEqual(state.started, [conflict.card.id], "only the conflict run starts");
   } finally { f.cleanup(); }
 });
 
