@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.23 - 2026-12-17
+
+- No user-facing changes.
+
 ## 0.2.22 - 2026-12-16
 
 - Card runs and reviews follow the repository's local checks instead of trying to reproduce all of CI. This also applies when you retry a timed-out card.
