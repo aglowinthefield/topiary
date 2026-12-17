@@ -660,7 +660,8 @@ class RetryCancelled extends Error {}
 
 /**
  * The details of a review whose approved work changed as Topiary committed it for the pull request, so the run went back
- * in the review queue. A run is queued again this way once; a second time the card goes to a person (runs/I2).
+ * in the review queue. A run is queued again this way once, across restarts (its `committed-work-changed:<run>` key in
+ * `Board.firstTime`); a second time the card goes to a person (runs/I2).
  */
 const committedWorkChanged =
   "The work changed as Topiary committed it for the pull request (a commit hook may have rewritten files), so the agent reviewer reviews the committed work again";
@@ -1390,9 +1391,11 @@ export class AutoReview {
       try {
         opened = await this.openPullRequest(latest, fingerprint);
       } catch (error) {
+        // The once-per-run bound is a durable key, not the job's details: claiming the requeued review and restart
+        // recovery both rewrite those.
         if (
           !(error instanceof ReviewedWorkChanged) ||
-          prior?.details.startsWith(committedWorkChanged)
+          !this.board.firstTime([`committed-work-changed:${run.id}`]).length
         )
           throw error;
         // Nothing was pushed. The public hand-off stays as it would be, for when the review cannot be queued again.

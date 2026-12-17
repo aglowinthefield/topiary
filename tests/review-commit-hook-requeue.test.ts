@@ -78,3 +78,28 @@ test("committed work that changes again after the requeued review goes to a pers
     assert.equal(f.board.getCard(card.id)!.reviewWait, null, "the card is a person's");
   } finally { f.cleanup(); }
 });
+
+test("a restart during the requeued review does not grant the run a second requeue for changed committed work", async () => {
+  const f = fixture();
+  const reviewer = approvingReviewer(f.dir);
+  try {
+    const { run } = await autoReviewedCard(f);
+    let attempts = 0;
+    const auto = new AutoReview(f.board, new Integration(f.board, f.data), reviewer.piBin, undefined, async () => {
+      attempts++;
+      throw new ReviewedWorkChanged("Committed work changed since review; refresh the diff before approving");
+    });
+
+    await auto.tick();
+    assert.equal(f.board.getAutoReviewJob(run.id)?.requeued, 1);
+    // The requeued review is claimed, then a restart cuts it off and recovery queues it once more (L25).
+    f.board.beginAutoReview(run.cardId, run.id);
+    f.board.recoverAutoReviews();
+    assert.match(f.board.getAutoReviewJob(run.id)?.details ?? "", /Server restarted during agent review/);
+    await auto.tick();
+    await auto.tick();
+    assert.equal(attempts, 2, "the run's one requeue for changed committed work was spent before the restart");
+    const job = f.board.getAutoReviewJob(run.id)!;
+    assert.deepEqual([job.state, job.requeued], ["needs_human", 0]);
+  } finally { f.cleanup(); }
+});

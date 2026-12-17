@@ -581,7 +581,8 @@ export class Board {
   }
   /**
    * Records `keys` as done and returns the ones not done before: how Topiary's GitHub acknowledgements (a reaction on a
-   * `/topiary` comment, a note that a request is waiting) happen once however many passes see the same comment.
+   * `/topiary` comment, a note that a request is waiting) happen once however many passes see the same comment, and how
+   * a run's one agent-review requeue for work a commit hook changed (`committed-work-changed:<run>`) survives a restart.
    */
   firstTime(keys: string[]): string[] {
     const insert = this.db.prepare("INSERT OR IGNORE INTO pr_request_acks(commentId, at) VALUES (?, ?)");
