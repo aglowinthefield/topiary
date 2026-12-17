@@ -18,7 +18,7 @@ const review: Facts = {
   pr: { state: null, checks: null, ciPending: false, pushedRunId: null, overrideUrl: null, threads: 0, number: null, closedNumber: null, pushedHead: null, generation: 0, mergeUnproven: false },
   board: { integration: "local", autoReviewEnabled: false, autoReviewEnabledAt: null, remoteUrl: null },
   run: { id: "run-1", status: "review", finishedAt: "2025-12-31T00:00:00.000Z", changedFiles: 1, attempt: 1, startedBy: "manual" },
-  approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, queued: null, hold: null,
+  approval: null, externalIntegration: false, mergeFailure: false, feedback: null, requestedChanges: false, draftComments: false, hotspotCard: false, personChecksOpen: false, queued: null, hold: null,
   autoRetries: 0, previousRun: null, waitingOn: [], mergeUnsettled: false, merging: false,
 };
 /** A person's start with every limit free, for tests of the slot and the table rather than the claim's checks. */

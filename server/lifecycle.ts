@@ -72,6 +72,8 @@ export type Facts = {
   draftComments: boolean;
   /** Topiary listed conflict hotspot files on the card, so it never goes back to Triage. */
   hotspotCard: boolean;
+  /** The latest run's agent review left checks for a person that are not all ticked, so automatic merging waits for them. */
+  personChecksOpen: boolean;
   /** The card's `queued_starts` row: `untilSlot` when it waits for a run slot rather than a restart replay, and the intent that queued it (P10). */
   queued: { untilSlot: boolean; kind: QueuedKind } | null;
   /** The operation holding the card's slot, the merge `cleanup` included. Holds live in memory, so `readFacts` leaves this null and `Lifecycle` fills it in. */
@@ -91,7 +93,7 @@ type FactsRow = {
   integration: IntegrationMode | null; autoReviewEnabled: number | null; autoReviewEnabledAt: string | null; remoteUrl: string | null;
   runId: string | null; runStatus: Run["status"] | null; finishedAt: string | null; changedFiles: number | null;
   jobState: AutoReviewJob["state"] | null; changes: string | null; handoff: string | null; requeued: number | null; retry: string | null; verdict: AutoReviewJob["verdict"] | null; noVerdict: number | null;
-  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedbackRef: string | null; requestedChanges: number; draftComments: number; hotspotCard: number; untilSlot: number | null; queuedKind: QueuedKind | null;
+  approval: number | null; approvalRunId: string | null; approvalCandidate: string | null; externalIntegration: number; mergeFailure: number; feedbackRef: string | null; requestedChanges: number; draftComments: number; hotspotCard: number; personChecksOpen: number; untilSlot: number | null; queuedKind: QueuedKind | null;
 };
 
 /** Loads one card's facts in a single query, so a caller inside a transaction reads them consistently. */
@@ -113,6 +115,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='requested') AS requestedChanges,
       EXISTS (SELECT 1 FROM review_comments WHERE cardId=c.id AND runId=r.id AND state='draft') AS draftComments,
       EXISTS (SELECT 1 FROM conflict_hotspot_card_files WHERE cardId=c.id) AS hotspotCard,
+      COALESCE(json_array_length(NULLIF(j.humanChecks, '')), 0) > COALESCE(json_array_length(NULLIF(j.humanChecksTicked, '')), 0) AS personChecksOpen,
       q.untilSlot, q.intent AS queuedKind
     FROM cards c
     LEFT JOIN queued_starts q ON q.cardId=c.id
@@ -136,7 +139,7 @@ export function readFacts(db: DatabaseSync, cardId: string, now = new Date().toI
     approval: row.approval === null ? null : row.approval ? "merged" : "pending",
     pendingApproval: row.approval === 0 ? { runId: row.approvalRunId!, candidate: row.approvalCandidate! } : undefined,
     externalIntegration: !!row.externalIntegration, mergeFailure: !!row.mergeFailure, feedback: feedbackRef?.source ?? null, feedbackRef,
-    requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard,
+    requestedChanges: !!row.requestedChanges, draftComments: !!row.draftComments, hotspotCard: !!row.hotspotCard, personChecksOpen: !!row.personChecksOpen,
     queued: row.untilSlot === null ? null : { untilSlot: row.untilSlot === 1, kind: row.queuedKind! },
     hold: null, merging: false,
   };
@@ -216,6 +219,8 @@ function baseWait(facts: Facts, board: NonNullable<Facts["board"]>, run: NonNull
   if (feedback === "conflict" || feedback === "comment") return "ci_fix";
   // Checks pass and only unresolved review threads stop the merge: resolving them is the person's turn.
   if (pr.threads && pr.checks === "passing") return null;
+  // So do unticked checks for a person: automatic merging waits for them, and nothing on GitHub moves meanwhile.
+  if (facts.personChecksOpen && pr.checks === "passing") return null;
   if (pr.checks !== "failing") return "github";
   return pr.ciPending || feedback === "ci" ? "ci_fix" : null;
 }
