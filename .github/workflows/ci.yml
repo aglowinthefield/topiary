@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel superseded runs. A cancelled run on main reads as failing, which pauses Topiary's automatic merging.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Pull requests run only the tests their changes need (scripts/ci-changes.mjs). Pushes to main use the full OS matrix.
