@@ -9,13 +9,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Only pull requests cancel superseded runs. A cancelled run on main reads as failing, which pauses Topiary's automatic merging.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # Only a pull request's runs share a group and cancel each other. Each other run gets its own group, because a cancelled
+  # run on main, even a pending one, reads as failing and pauses Topiary's automatic merging.
+  cancel-in-progress: true
 
 jobs:
   # Every run tests only what its changes need (scripts/ci-changes.mjs): a pull request against its base, a push to main
-  # against the commit before it. A push of several commits at once can't be planned from one diff, so it runs everything.
+  # against the commit before it. A push that adds several commits at once, or a merge commit, runs everything.
   plan:
     name: plan
     runs-on: ubuntu-latest
@@ -30,7 +31,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$(git rev-parse HEAD^1)" = "$BEFORE" ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || { [ "$(git rev-parse HEAD^1)" = "$BEFORE" ] && [ "$(git log -1 --format=%P HEAD | wc -w)" -eq 1 ]; }; then
             node scripts/ci-changes.mjs >> "$GITHUB_OUTPUT"
           else
             echo 'test=true' >> "$GITHUB_OUTPUT"

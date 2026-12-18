@@ -21,9 +21,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-installers-${{ github.ref }}
-  # Only pull requests cancel superseded runs. A cancelled run on main reads as failing, which pauses Topiary's automatic merging.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: desktop-installers-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  # Only a pull request's runs share a group and cancel each other. Each other run gets its own group, because a cancelled
+  # run on main, even a pending one, reads as failing and pauses Topiary's automatic merging.
+  cancel-in-progress: true
 
 jobs:
   installer:
