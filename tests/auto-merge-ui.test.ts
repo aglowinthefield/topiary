@@ -16,7 +16,7 @@ before(async () => {
 after(async () => { await browser?.close(); await server?.close(); });
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
-const paused = "Automatic merging is paused because main's commit 0123456789ab failed its checks. It resumes when a newer commit on main passes.";
+const paused = "Automatic merging is paused because main's commit 0123456789ab failed its checks. It resumes when that commit passes on a rerun, or a newer commit on main passes.";
 
 /** A github-pr board with the given automatic-merge fields; returns the page and the settings PATCH bodies it sent. */
 async function open(fields: { autoMergeEnabled: boolean; autoMergePausedSha: string }): Promise<{ page: Page; patches: unknown[] }> {

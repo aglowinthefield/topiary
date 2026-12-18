@@ -1543,9 +1543,9 @@ export class GitHubSync {
   }
   /**
    * Whether main holds automatic merging back, from main's tip on GitHub, read live. A failing tip pauses the board on
-   * that commit, which its banner names. Only a newer tip, one that descends from the failed commit, resumes it once it
-   * passes: a rerun that turns the same commit green, a rollback to an older green commit, or a newer commit still
-   * running its checks keeps the pause. When GitHub or Git cannot say, nothing merges.
+   * that commit, which its banner names. The failed commit passing (a rerun of a flaky check), or a newer tip that
+   * descends from it passing, resumes it. A rollback to an older green commit, or a newer commit still running its
+   * checks, keeps the pause. When GitHub or Git cannot say, nothing merges.
    */
   private async mergingPaused(repoBoard: RepoBoard, repo: string): Promise<boolean> {
     const boardId = repoBoard.id;
@@ -1563,13 +1563,13 @@ export class GitHubSync {
       if (paused !== main.sha) { console.log(`[sync ${repo}] main fails its checks at ${main.sha.slice(0, 12)}; automatic merging pauses`); this.board.setAutoMergePaused(boardId, main.sha); }
       return true;
     }
-    let newer = false;
-    if (paused && main.state === "SUCCESS" && main.sha !== paused) {
-      try { newer = await isAncestor(repoBoard.repo, paused, main.sha); }
+    let passed = paused !== "" && main.state === "SUCCESS" && main.sha === paused;
+    if (paused && main.state === "SUCCESS" && !passed) {
+      try { passed = await isAncestor(repoBoard.repo, paused, main.sha); }
       catch { /* main's tip is not fetched yet; the next pass fetches it. */ }
     }
     if (this.board.getBoard(boardId)?.remoteUrl !== repoBoard.remoteUrl) return true;
-    if (newer) {
+    if (passed) {
       console.log(`[sync ${repo}] main passes at ${main.sha.slice(0, 12)}; automatic merging resumes`);
       this.board.setAutoMergePaused(boardId, "");
       return false;

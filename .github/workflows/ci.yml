@@ -62,7 +62,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      # A registry or DNS blip on one runner fails main and pauses Topiary's automatic merging, so retry before failing.
+      - run: for attempt in 1 2 3; do npm ci && exit 0; [ "$attempt" = 3 ] || sleep 20; done; exit 1
+        shell: bash
       # In NODE_OPTIONS because node --test ignores flags after the file globs in the npm script.
       - run: npm test
         env:

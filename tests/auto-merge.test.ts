@@ -395,17 +395,33 @@ test("auto-merge: no run starts on a card while its queue comment is in flight, 
   } finally { f.cleanup(); }
 });
 
-test("auto-merge: a failing main pauses merging even with no PR ready, and a rerun of the same commit does not resume it", async () => {
+test("auto-merge: a rerun that turns the failed main commit green resumes merging", async () => {
+  const f = fixture();
+  try {
+    const red = mainSha(f);
+    setChecks(f, { [red]: "FAILURE" });
+    await sync(f);
+    assert.equal(f.board.getBoard(f.repoBoard.id)!.autoMergePausedSha, red);
+    const { head } = await pushedCard(f);
+    setChecks(f, { [red]: "FAILURE" });
+    await sync(f);
+    assert.deepEqual(merges(f), [], "paused");
+    setChecks(f, { [red]: "SUCCESS" });
+    await sync(f);
+    assert.equal(f.board.getBoard(f.repoBoard.id)!.autoMergePausedSha, "", "the same commit going green clears the pause");
+    assert.deepEqual(merges(f).map(call => call.at(-1)), [head]);
+  } finally { f.cleanup(); }
+});
+
+test("auto-merge: a failing main pauses merging even with no PR ready, and a newer passing commit resumes it", async () => {
   const f = fixture();
   try {
     const red = mainSha(f);
     setChecks(f, { [red]: "FAILURE" });
     await sync(f);
     assert.equal(f.board.getBoard(f.repoBoard.id)!.autoMergePausedSha, red, "the banner shows with no card on the board");
-    setChecks(f, { [red]: "SUCCESS" });
-    await sync(f);
-    assert.equal(f.board.getBoard(f.repoBoard.id)!.autoMergePausedSha, red, "the same commit going green keeps the pause");
     const { head } = await pushedCard(f);
+    setChecks(f, { [red]: "FAILURE" });
     await sync(f);
     assert.deepEqual(merges(f), [], "paused");
 

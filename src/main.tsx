@@ -2941,7 +2941,8 @@ export function App() {
             >
               Automatic merging is paused because main&apos;s commit{" "}
               {currentBoard.autoMergePausedSha.slice(0, 12)} failed its checks.
-              It resumes when a newer commit on main passes.
+              It resumes when that commit passes on a rerun, or a newer commit
+              on main passes.
             </HouseCard>
           )}
         {!selected && mergeConflicts.length > 0 && (
