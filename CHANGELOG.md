@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.30 - 2026-12-18
+
+- A rerun that turns main's failed commit green now resumes automatic merging. Before, only a newer passing commit did, so a flaky check on a quiet repository paused merging until someone pushed to main by hand.
+
 ## 0.2.29 - 2026-12-17
 
 - When an agent-approved card's work no longer matches the reviewed tree as Topiary commits and pushes it for its pull request (because something else edited the card worktree, say), the agent reviewer reviews it once more instead of handing the card to you. If it changes again, the card is left for you, as before.

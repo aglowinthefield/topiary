@@ -1,1 +1,0 @@
-- A rerun that turns main's failed commit green now resumes automatic merging. Before, only a newer passing commit did, so a flaky check on a quiet repository paused merging until someone pushed to main by hand.
