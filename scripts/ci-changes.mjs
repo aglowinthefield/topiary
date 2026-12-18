@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Decides which `test` jobs a pull request needs. `.github/workflows/ci.yml` runs it on the PR's merge commit and
-// reads `test` and `os` from its output. Pushes to main skip it and run the full matrix.
+// Decides which `test` jobs a change needs. `.github/workflows/ci.yml` runs it on a pull request's merge commit, or on
+// a single commit pushed to main, and reads `test` and `os` from its output.
 //
-//   node scripts/ci-changes.mjs            compares HEAD with its first parent (the base branch)
+//   node scripts/ci-changes.mjs            compares HEAD with its first parent
 //   node scripts/ci-changes.mjs a.md b.ts  classifies the given paths
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";

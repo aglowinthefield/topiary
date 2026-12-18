@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Pull requests run only the tests their changes need (scripts/ci-changes.mjs). Pushes to main use the full OS matrix.
+  # Every run tests only what its changes need (scripts/ci-changes.mjs): a pull request against its base, a push to main
+  # against the commit before it. A push of several commits at once can't be planned from one diff, so it runs everything.
   plan:
     name: plan
     runs-on: ubuntu-latest
@@ -26,8 +27,10 @@ jobs:
         with:
           fetch-depth: 2
       - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] || [ "$(git rev-parse HEAD^1)" = "$BEFORE" ]; then
             node scripts/ci-changes.mjs >> "$GITHUB_OUTPUT"
           else
             echo 'test=true' >> "$GITHUB_OUTPUT"
