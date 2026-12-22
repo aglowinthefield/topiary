@@ -165,18 +165,28 @@ function latestChecks(pr: Pick<PullRequest, "statusCheckRollup">): Check[] {
   return [...latest.values()];
 }
 
+type CheckedPr = Pick<PullRequest, "statusCheckRollup"> & { isDraft?: boolean };
+
+/**
+ * Mergify's own merge gate. It fails while it waits on CI or a person and passes once they are done, so a red one is a
+ * wait, not a CI failure: sent back as one, it paid for a fix run with nothing to fix (card f91a1660). On a draft whose CI
+ * is skipped it stays red until a person marks the PR ready, so there it still counts as failing, which leaves Approve open.
+ */
+const mergeGate = (pr: CheckedPr, check: Check) => !pr.isDraft && check.name === "Mergify Merge Protections" && !check.workflowName;
+
 /** One-word state of a PR's checks, or null when it has none. */
-export function checksState(pr: Pick<PullRequest, "statusCheckRollup">): string | null {
+export function checksState(pr: CheckedPr): string | null {
   const checks = latestChecks(pr);
   if (!checks.length) return null;
-  if (checks.some(check => failed.includes(outcome(check)))) return "failing";
-  if (checks.some(check => unfinished.includes(outcome(check)))) return "pending";
+  const red = checks.filter(check => failed.includes(outcome(check)));
+  if (red.some(check => !mergeGate(pr, check))) return "failing";
+  if (red.length || checks.some(check => unfinished.includes(outcome(check)))) return "pending";
   return "passing";
 }
 
 /** Checks whose newest run failed in a way a code change can fix. */
-export function fixableFailures(pr: Pick<PullRequest, "statusCheckRollup">): Check[] {
-  return latestChecks(pr).filter(check => fixable.includes(outcome(check)));
+export function fixableFailures(pr: CheckedPr): Check[] {
+  return latestChecks(pr).filter(check => fixable.includes(outcome(check)) && !mergeGate(pr, check));
 }
 
 /** GitHub Actions job id from a check's details link, when the check is an Actions job. */
