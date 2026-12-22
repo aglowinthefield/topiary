@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.32 - 2026-12-22
+
+- Mergify's "Merge Protections" check no longer counts as a CI failure. It is red while Mergify waits on CI or a person, so Topiary could show a healthy pull request as failing and start a paid fix run that had nothing to fix. It now shows as pending, and real failures still go back to the agent.
+
 ## 0.2.31 - 2026-12-22
 
 - A card's agent now publishes its before/after screenshots for the pull request when the repository's own agent instructions allow that without asking, and the pull request draft includes the links. Before, every card was told not to, so the pull request had TODOs instead.
