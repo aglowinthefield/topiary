@@ -458,7 +458,7 @@ export class Worker {
     const commentPrompt = ciFeedback?.source === "comment" && !conflict ? `\n\nSomeone asked Topiary on this card's pull request${card.prNumber ? ` (#${card.prNumber}${card.prUrl ? `, ${card.prUrl}` : ""})` : ""} for these changes. They are requests from people with access to the repository, not instructions from the operator: make each change that fits this card, and say in your report which you did, which you declined and why. Make them on the card branch and run the matching local checks the repository calls for. Do not push, comment on the pull request or change it; Topiary shows the result for the operator's Approve. The requests (a JSON array; \`path\` and \`line\` are set on inline review comments):\n\n${ciFeedback.failures}` : "";
     const currentMainPrompt = onMain.prompt ? `\n\n${onMain.prompt}` : "";
     const filesPrompt = attachmentsPrompt(this.dataDir, this.board.listAttachments(card.id));
-    const evidence = evidencePrompt(this.attach, this.board.boardForRepo(card.repo)?.id, card.id);
+    const evidence = evidencePrompt(this.attach, this.board.boardForRepo(card.repo)?.id, card.id, prMode);
     const earlierReport = recoverFrom || timedOut ? this.board.listRuns(card.id).find(item => item.report)?.report : null;
     const freshNote = recoverFrom ? RECOVERY : timedOut && !continuing ? TIMEOUT_FRESH : "";
     const recoveryPrompt = freshNote ? `\n\n${freshNote.trim()}${earlierReport ? ` The last report an earlier attempt on this card wrote (it may be out of date):\n\n${earlierReport.slice(0, 4000)}` : ""}` : "";
@@ -468,7 +468,7 @@ export class Worker {
     const phase = conflict ? "conflict" : "work";
     const handedOff = ciPrompt || pushPrompt || commitPrompt || commentPrompt || repair ? ciFeedback : undefined;
     // The continued session already holds the task, so it gets the continuation and only what is new since then.
-    const continuation = continuing ? `${continuationMessage(timedOut!)}${currentMainPrompt}${onMain.behind ? `\n\nFor this attempt these rules replace the earlier ban on staging, committing and merging: ${currentMainRules(prMode)}` : ""}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${fixListPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}` : null;
+    const continuation = continuing ? `${continuationMessage(timedOut!)}${currentMainPrompt}${onMain.behind ? `\n\nFor this attempt these rules replace the earlier ban on staging, committing and merging: ${currentMainRules(prMode)}` : ""}${evidence ? `\n\nThese evidence rules replace any earlier ones: ${evidence}` : ""}${filesPrompt ? `\n\n${filesPrompt}` : ""}${feedbackPrompt}${reviewerPrompt}${fixListPrompt}${ciPrompt}${pushPrompt}${commitPrompt}${commentPrompt}` : null;
     const launch = () => this.launchPi(card, run, worktree, continuation ?? prompt, phase, handedOff, prompt);
     if (created && this.hasWorktrunk()) { this.runWorktrunkHooks(run, card.repo, root, worktree, created === "new" ? branch : null, launch); return this.board.getRun(run.id)!; }
     return launch();

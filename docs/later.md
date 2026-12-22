@@ -40,3 +40,4 @@ During the [feature freeze](../AGENTS.md#scope), add one line per new idea or bu
 - Write a review's lasting lesson back to the repo's AGENTS.md, a persona or a skill. Agents keep nothing between cards, so a finding that isn't written down gets made again on the next card.
 - Watch a merged card's change after deploy (errors on the touched routes, a revert within a week) and link what turns up to the card. Topiary stops at merge, so nothing notices a merged card that broke production. This is outside the current scope.
 - Measure the freeze by cards merged without Tom stepping in and not reverted within a week, instead of by merges alone.
+- Carry published screenshot links into a pull request on a repository with no PR template or title check. Topiary skips the drafter there and quotes only the last 3,000 characters of the run output, so long known gaps can push the links out. Silk-remix has a template, so card af5db4bb wasn't affected.

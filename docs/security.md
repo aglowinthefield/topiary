@@ -6,7 +6,7 @@ This page covers what a Topiary run can read and write, which commands Topiary r
 
 **Yes, if the Topiary server's account can.** Pi runs as that account, usually you, with the server's environment: its SSH agent, Git credential helper, `gh` login, and any tokens in the environment except `TOPIARY_DISCORD_WEBHOOK_URL` and `ALICE_DISCORD_WEBHOOK_URL`. Topiary doesn't sandbox it.
 
-The prompt tells a card run not to commit, push, open a PR, merge, deploy, or post externally, and that instruction is the only thing stopping it.
+The prompt tells a card run not to commit, push, open a PR, merge, deploy, or post externally, and that instruction is the only thing stopping it. The one exception is before/after images for the pull request, when the repository's own agent instructions allow publishing them without asking.
 
 Topiary itself pushes in the cases listed under [What Topiary pushes](#what-topiary-pushes), and never force-pushes.
 
@@ -65,7 +65,7 @@ flowchart LR
 
 - **Model provider traffic.** Pi sends the prompt (card title and description, your review comments, PR comments, CI log excerpts, the diff for reviews and PR drafts) and every file or command output the agent reads to the provider your Pi uses. Topiary adds no provider of its own.
 - **Your Git remote.** Topiary runs `git fetch origin` on any board whose repository has an `origin`, including local-merge boards. It pushes only in the cases below.
-- **GitHub, in pull request mode.** Pushed branches, PR titles and bodies (with the run summary), and Topiary's PR comments are visible to anyone who can see the repository. Card screenshots are never published.
+- **GitHub, in pull request mode.** Pushed branches, PR titles and bodies (with the run summary), and Topiary's PR comments are visible to anyone who can see the repository. Topiary never publishes card attachments. A card's agent publishes its before/after images itself, before you approve, when the repository's agent instructions on `main` allow that without asking and say where, such as a private evidence repository. Who can see them depends on that place.
 - **GitHub branch rules.** A board with a GitHub remote link calls `gh api` to check branch protection, whichever mode it uses.
 - **Your webhook**, when you set one in Settings (or, until the next release, `TOPIARY_DISCORD_WEBHOOK_URL` or `ALICE_DISCORD_WEBHOOK_URL`): the card title, the run summary or the error for a failed run, the attempt number and the run's model cost. The JSON format also sends the card and run ids and the repository path. It goes to whatever `http` or `https` URL is set, and anyone who can reach the server can change that URL.
 - **Web Push**, when you turn on notifications in a browser: the card title, repository name, and a short status, encrypted for that browser and delivered through the browser vendor's push service.
