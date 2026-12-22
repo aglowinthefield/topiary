@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.31 - 2026-12-22
+
+- A card's agent now publishes its before/after screenshots for the pull request when the repository's own agent instructions allow that without asking, and the pull request draft includes the links. Before, every card was told not to, so the pull request had TODOs instead.
+
 ## 0.2.30 - 2026-12-18
 
 - A rerun that turns main's failed commit green now resumes automatic merging. Before, only a newer passing commit did, so a flaky check on a quiet repository paused merging until someone pushed to main by hand.
