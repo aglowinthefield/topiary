@@ -237,10 +237,43 @@ test("github-pr: a draft PR failing CI is not sent back until it is marked ready
     assert.match(current.prError ?? "", /draft PR.*mark the PR ready/);
     assert.equal(f.comments().length + f.status().length, comments, "nothing is posted on the draft");
 
-    f.setPrs([{ ...pr, isDraft: false, headRefOid: pushed, statusCheckRollup: rollup }]);
+    f.setPrs([{ ...pr, isDraft: false, headRefOid: pushed, statusCheckRollup: [...rollup, { ...rollup[0], name: "lint", workflowName: "CI" }] }]);
     await sync.syncBoard(f.repoBoard.id);
     current = f.board.getCard(card.id)!;
     assert.deepEqual(started, [card.id], "once ready, the failure goes back to the agent as usual");
+  } finally { f.cleanup(); }
+});
+
+test("github-pr: a red Mergify merge gate is a wait, not a CI failure, and does not hold back a real one", async () => {
+  const f = fixture();
+  const started: string[] = [];
+  const sync = new GitHubSync(f.board, f.data, f.github, undefined, 60_000, card => { started.push(card.id); });
+  try {
+    const card = await reviewedCard(f);
+    await approve(f, card.id);
+    const [pr] = f.prs();
+    const pushed = git(f.origin, "rev-parse", `refs/heads/topiary/${card.id}`);
+    const done = new Date(Date.now() - 1000).toISOString();
+    const check = (name: string, conclusion: string, workflowName = "CI") => ({ __typename: "CheckRun", name, workflowName, status: "COMPLETED", conclusion, startedAt: done, completedAt: done });
+    const gate = check("Mergify Merge Protections", "FAILURE", "");
+
+    // CI has passed, but Mergify has not re-evaluated yet.
+    f.setPrs([{ ...pr, headRefOid: pushed, statusCheckRollup: [gate, check("web", "SUCCESS")] }]);
+    await sync.syncBoard(f.repoBoard.id);
+    let current = f.board.getCard(card.id)!;
+    assert.deepEqual(started, []);
+    assert.equal(current.ciReworks, 0);
+    assert.equal(current.prChecks, "pending");
+    assert.equal(current.reviewWait, "github");
+
+    f.setPrs([{ ...pr, headRefOid: pushed, statusCheckRollup: [gate, check("web", "FAILURE")] }]);
+    await sync.syncBoard(f.repoBoard.id);
+    current = f.board.getCard(card.id)!;
+    assert.equal(current.prChecks, "failing");
+    assert.deepEqual(started, [card.id], "the real failure goes back without waiting for the gate");
+    const feedback = f.board.getCiFeedback(card.id)?.failures ?? "";
+    assert.match(feedback, /CI \/ web: failure/);
+    assert.doesNotMatch(feedback, /Mergify/);
   } finally { f.cleanup(); }
 });
 

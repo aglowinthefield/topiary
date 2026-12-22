@@ -50,7 +50,7 @@ export class PullRequestFeed {
         const byNumber = new Map(extras.map(extra => [extra.number, extra]));
         entry.pulls = entry.pulls.map(pr => {
           const extra = byNumber.get(pr.number);
-          return extra ? { ...pr, additions: extra.additions, deletions: extra.deletions, reviewDecision: extra.reviewDecision, mergeable: extra.mergeable as RepoPullRequest["mergeable"], checks: checksState({ statusCheckRollup: extra.statusCheckRollup }) } : pr;
+          return extra ? { ...pr, additions: extra.additions, deletions: extra.deletions, reviewDecision: extra.reviewDecision, mergeable: extra.mergeable as RepoPullRequest["mergeable"], checks: checksState({ isDraft: pr.isDraft, statusCheckRollup: extra.statusCheckRollup }) } : pr;
         });
       })
       .catch(error => { if (!this.entries.has(boardId)) throw error; console.error(`Pull request details for ${repo}: ${error instanceof Error ? error.message : String(error)}`); })

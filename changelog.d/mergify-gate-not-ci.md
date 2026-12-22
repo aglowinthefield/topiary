@@ -1,0 +1,1 @@
+- Mergify's "Merge Protections" check no longer counts as a CI failure. It is red while Mergify waits on CI or a person, so Topiary could show a healthy pull request as failing and start a paid fix run that had nothing to fix. It now shows as pending, and real failures still go back to the agent.
