@@ -118,7 +118,7 @@ test("a work run's prompt tells the agent to attach evidence with the CLI, and o
       if (attach) assert.ok(prompts[0].includes(`node ${quoteArg("/opt/topiary/topiary.mjs")} attach ${card.id} --board ${repoBoard.id} FILE...`));
     }
     assert.match(prompts[0], /saved as attachments of this card before you finish/);
-    assert.match(prompts[0], /Do not upload files anywhere else/);
+    assert.match(prompts[0], /Do not upload files anywhere else\. /, "a local-merge board keeps the blanket ban");
     assert.doesNotMatch(prompts[1], /attach/i);
     board.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -128,10 +128,12 @@ test("the attach command quotes an installation path with spaces for POSIX shell
   assert.equal(quoteArg("/opt/my tools/topiary.mjs", "linux"), "'/opt/my tools/topiary.mjs'");
   assert.equal(quoteArg("/opt/it's here/cli.mjs", "darwin"), `'/opt/it'\\''s here/cli.mjs'`);
   assert.equal(quoteArg("C:\\Program Files\\Topiary\\scripts\\topiary.mjs", "win32"), '"C:\\Program Files\\Topiary\\scripts\\topiary.mjs"');
-  const posix = evidencePrompt({ cli: "/opt/my tools/topiary.mjs" }, "b1", "c1", "linux");
+  const posix = evidencePrompt({ cli: "/opt/my tools/topiary.mjs" }, "b1", "c1", true, "linux");
   assert.ok(posix.includes("`node '/opt/my tools/topiary.mjs' attach c1 --board b1 FILE...`"));
-  const windows = evidencePrompt({ cli: "C:\\Program Files\\Topiary\\topiary.mjs" }, "b1", "c1", "win32");
+  const windows = evidencePrompt({ cli: "C:\\Program Files\\Topiary\\topiary.mjs" }, "b1", "c1", true, "win32");
   assert.ok(windows.includes('`node "C:\\Program Files\\Topiary\\topiary.mjs" attach c1 --board b1 FILE...`'));
+  // Card af5db4bb: silk-remix lets agents publish PR screenshots, but the blanket ban left its PR with TODOs instead.
+  assert.match(posix, /anywhere else, with one exception.*repository's own agent instructions, as they stand on its main branch, allow publishing pull request screenshots/);
   assert.doesNotMatch(windows, /TOPIARY_URL|TOPIARY_ALLOW_REMOTE/, "no POSIX environment prefix, which cmd.exe and PowerShell cannot run");
 });
 

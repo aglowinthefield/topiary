@@ -13,9 +13,9 @@ test("githubMarkdown replaces Topiary-relative image and file links with text th
   assert.doesNotMatch(out, /\/api\//);
   assert.match(
     out,
-    /Screenshot before\.png: kept in Topiary.*not published to GitHub/,
+    /Screenshot before\.png: attachment kept in Topiary/,
   );
-  assert.match(out, /run\.log \(kept in Topiary as a card attachment/);
+  assert.match(out, /run\.log \(attachment kept in Topiary\)/);
 });
 
 test("githubMarkdown leaves external links, code and plain text alone", () => {

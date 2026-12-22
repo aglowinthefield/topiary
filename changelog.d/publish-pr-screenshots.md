@@ -1,0 +1,1 @@
+- A card's agent now publishes its before/after screenshots for the pull request when the repository's own agent instructions allow that without asking, and the pull request draft includes the links. Before, every card was told not to, so the pull request had TODOs instead.
