@@ -6,6 +6,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "./dialog.js";
+import type { Card } from "./model.js";
 
 /** Mirrors `closeReasons` in server/board.ts. */
 export const closeReasonLabels = {
@@ -18,16 +19,24 @@ export const closeReasonLabels = {
 type CloseReason = keyof typeof closeReasonLabels;
 export type CloseChoice = { reason?: CloseReason; note?: string };
 
+/** Every Close confirmation starts with this, since closing the card leaves its open pull request open. */
+export const openPullRequestNote = (card: Pick<Card, "prState" | "prNumber">) =>
+  card.prState === "OPEN"
+    ? `Pull request #${card.prNumber} stays open and can still merge; close it on GitHub if you don't want it. `
+    : "";
+
 /**
  * Close without merging. One click on a reason closes the card; Other asks for a note first. The reason is optional,
  * so "Close without a reason" closes it too.
  */
 export function CloseCardDialog({
+  card,
   open,
   busy,
   onOpenChange,
   onClose,
 }: {
+  card: Card;
   open: boolean;
   busy: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,8 +64,9 @@ export function CloseCardDialog({
           Close without merging?
         </DialogTitle>
         <DialogDescription className="mt-2 text-sm text-muted-foreground">
-          Its worktree and branch stay, and Reopen brings it back. Why are you
-          closing it?
+          {openPullRequestNote(card)}
+          The card's worktree and branch stay, and Reopen brings it back. Why
+          are you closing it?
         </DialogDescription>
         <div
           className="mt-4 flex flex-wrap gap-2"

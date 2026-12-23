@@ -365,7 +365,9 @@ struct CardDetailSheet: View {
                 case .review:
                     if let fp = model.diff?.fingerprint {
                         if model.diff?.files.isEmpty == true {
-                            button("Accept findings", .primary) { try await post(base + "/accept-findings", Fp(fingerprint: fp)) }
+                            if card.prState != "OPEN" {
+                                button("Accept findings", .primary) { try await post(base + "/accept-findings", Fp(fingerprint: fp)) }
+                            }
                         } else {
                             button(board?.isGitHubPR == true ? "Approve and open PR" : "Approve and merge", .primary, confirm: "Approve this card and merge it into local main?") {
                                 try await post(base + "/approve", Fp(fingerprint: fp))
@@ -400,7 +402,8 @@ struct CardDetailSheet: View {
             Button("Close without a reason") { close(base, nil) }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Its worktree and branch stay, and Reopen brings it back. Why is it being closed?")
+            let pullRequest = card.prState == "OPEN" ? "Pull request #\(card.prNumber ?? 0) stays open and can still merge. " : ""
+            Text(pullRequest + "The card's worktree and branch stay, and Reopen brings it back. Why is it being closed?")
         }
         .alert("Other reason", isPresented: $closingOther) {
             TextField("What happened?", text: $otherNote)

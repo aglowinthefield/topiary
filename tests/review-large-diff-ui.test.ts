@@ -18,12 +18,12 @@ after(async () => { await browser?.close(); await server?.close(); });
 const patch = (path: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,1 @@\n-const a  =  1\n+const a = 1;\n`;
 const worktree = "/home/me/.local/share/topiary/worktrees/card";
 
-test("a diff past the display budget lists every file, points to the worktree for those without a patch, and can be accepted without merging", async () => {
+test("a diff past the display budget lists every file, points to the worktree for those without a patch, and can be closed without merging", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const shown = ["src/a.ts", "src/b.ts", "src/c.ts"], omitted = ["src/d.ts", "src/e.ts"];
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/accept-findings")) return route.fulfill({ json: { id: "card", title: "Reformat the repo", body: "", repo: "/tmp/repo", source: "manual", status: "done", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", turns: 1, turnsIncomplete: 0 } });
+    if (path.endsWith("/close")) return route.fulfill({ json: { id: "card", title: "Reformat the repo", body: "", repo: "/tmp/repo", source: "manual", status: "done", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", turns: 1, turnsIncomplete: 0 } });
     const data: Record<string, unknown> = {
       "/api/boards": [{ id: "board", repo: "/tmp/repo", autoCollapseEmptySwimlanes: false }],
       "/api/settings": { confirmRunStart: false, cardDetailsLayout: "dialog", theme: "default" },
@@ -50,12 +50,9 @@ test("a diff past the display budget lists every file, points to the worktree fo
       assert.equal(await diff.getByRole("listitem").filter({ hasText: path }).innerText(), `${path} · no patch`);
     }
     assert.equal(await page.getByRole("button", { name: /^Approve/ }).count(), 1, "the diff can still be approved");
-    // Accept findings is a decision to keep the report without merging, and the confirmation says so.
-    let confirmation = "";
-    page.once("dialog", dialog => { confirmation = dialog.message(); void dialog.accept(); });
-    const accepted = page.waitForRequest(request => request.url().endsWith("/accept-findings"));
-    await page.getByRole("button", { name: "Accept findings" }).click();
-    assert.deepEqual((await accepted).postDataJSON(), { fingerprint: "e".repeat(64) });
-    assert.match(confirmation, /to Done without merging\? Its 5 changed files stay unmerged on the card's branch and worktree/);
+    const closed = page.waitForRequest(request => request.url().endsWith("/cards/card/close"));
+    await page.getByRole("button", { name: "Close without merging" }).click();
+    await page.getByTestId("close-card-dialog").getByRole("button", { name: "Not needed" }).click();
+    assert.deepEqual((await closed).postDataJSON(), { reason: "not-needed" });
   } finally { await page.close(); }
 });

@@ -83,6 +83,7 @@ import { Grow, spread } from "./grow.js";
 import { reworkHeavy } from "./run-kinds.js";
 import { formatCost } from "./usage.js";
 import { CardDetails } from "./card-details.js";
+import { openPullRequestNote } from "./close-card.js";
 import { PullRequests, mergeMethodLabels } from "./pull-requests.js";
 import { Visualizer } from "./visualizer/visualizer.js";
 import { ChatView } from "./chat.js";
@@ -2498,7 +2499,7 @@ export function App() {
               if (
                 !target ||
                 !(await confirmAction(
-                  `Close "${item.title}" without merging? Its worktree and branch stay, and Reopen brings it back.`,
+                  `Close "${item.title}" without merging? ${openPullRequestNote(item)}The card's worktree and branch stay, and Reopen brings it back.`,
                   { confirmLabel: "Close without merging" },
                 ))
               )

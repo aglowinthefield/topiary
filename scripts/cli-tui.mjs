@@ -206,7 +206,9 @@ export function createTui({ api, board, today = false, size = () => ({ columns: 
       const review = await api("GET", `${base}/review`);
       const fingerprint = review.fingerprint;
       say("");
-      if (!review.files?.length)
+      if (!review.files?.length && card.prState === "OPEN")
+        say(`This run changed no files and PR #${card.prNumber} is still open. Press o to close the card in the browser.`);
+      else if (!review.files?.length)
         ask(`Accept the findings on ${quoted}? The run changed no files, so the card moves to Done.`, async () => { await api("POST", `${base}/accept-findings`, { fingerprint }); await done(`Accepted the findings on ${quoted}`)(); });
       else if (isPullRequestBoard(home) && card.prState !== "OPEN")
         say("A new pull request needs its title and body reviewed. Press o to finish it in the browser.");
