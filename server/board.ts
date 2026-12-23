@@ -2031,7 +2031,7 @@ export class Board {
     const report = redact(text.trim());
     if (report) this.db.prepare("UPDATE runs SET report=? WHERE id=? AND status='running'").run(report.slice(0, 60000), id);
   }
-  /** Closes a reviewed card as Done without merging. `changedFiles` is how many files its run changed; they stay unmerged. */
+  /** Moves a reviewed card to Done on its report alone. `changedFiles` is how many files its run changed; any refuse it. */
   acceptFindings(cardId: string, runId: string, changedFiles: number): Card {
     this.lifecycle.apply(cardId, { type: "accept-findings", runId, changedFiles });
     return this.getCard(cardId)!;

@@ -230,11 +230,12 @@ function reviewAction(facts: Facts, wait: ReviewWait | null): ReviewAction | nul
   const { run, pr, job } = facts;
   if (facts.status !== "review" || wait || run?.status !== "review" || run.changedFiles === null) return null;
   if (approvalPending(facts) || facts.mergeFailure || pr.mergeUnproven) return null;
-  if (run.changedFiles === 0) return "accept_findings";
+  if (run.changedFiles === 0 && pr.state !== "OPEN") return "accept_findings";
   if (job && pr.state === "OPEN" && pr.pushedRunId === run.id && handoffText(job) !== null) return handoffAction(job);
   if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && pr.threads && pr.checks === "passing") return "resolve_threads";
   if (pr.state === "OPEN" && (pr.overrideUrl || pr.pushedRunId === run.id) && facts.personChecksOpen && pr.checks === "passing") return "needs_you";
-  if (pr.state === "CLOSED" || pr.checks === "failing") return null;
+  // No changed files leaves nothing to approve, and the open PR rules out accepting findings.
+  if (pr.state === "CLOSED" || pr.checks === "failing" || run.changedFiles === 0) return null;
   if (job?.state === "approved") return "agent_approved";
   if (job?.state === "needs_human") return handoffAction(job);
   return "pr_ready";
@@ -1233,12 +1234,12 @@ export const transitions: readonly Transition[] = [
   },
   {
     id: "L30", from: reviewStages, event: "accept-findings",
-    guard: (facts, { runId }) => !latestReview(facts, runId) ? findingsRefusal
-      : approvalPending(facts) ? "Approval is in progress; retry or withdraw it first" : liveReviewRefusal(facts),
+    guard: (facts, { runId, changedFiles }) => !latestReview(facts, runId) ? findingsRefusal
+      : approvalPending(facts) ? "Approval is in progress; retry or withdraw it first"
+        : liveReviewRefusal(facts) ?? (facts.pr.state === "OPEN" ? "The card's pull request is still open; merge it, or use Close without merging to end the card"
+          : changedFiles ? "This run changed files; approve them, or use Close without merging to end the card" : null),
     write: moveTo("done"),
-    reason: (_facts, { changedFiles }) => changedFiles
-      ? `Findings accepted without merging; the run's ${changedFiles === 1 ? "changed file stays" : `${changedFiles} changed files stay`} unmerged on the card's branch and worktree`
-      : "Findings accepted; the run changed no files, so nothing was merged",
+    reason: () => "Findings accepted; the run changed no files, so nothing was merged",
   },
   {
     // The approve slot is already held. Integration checks the repository, worktree and fingerprint around this check.

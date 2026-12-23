@@ -158,20 +158,15 @@ test("a line holding U+2028 before `diff --git` stays inside its hunk", async ()
   } finally { f.cleanup(); }
 });
 
-test("Accept findings closes a diff past the display budget without merging it", async () => {
+test("Close ends a card whose diff is past the display budget without merging it", async () => {
   const f = fixture(undefined, "default");
   try {
     const card = await reviewedCard(f);
     const worktree = join(f.data, "worktrees", card.id);
     const paths = writeLargeChange(worktree);
     const integration = new Integration(f.board, f.data), mainBefore = gitIn(f.repo, "rev-parse", "main");
-    const { fingerprint, files } = integration.review(card);
-    assert.ok(files.some(file => file.patch === null));
-    writeFileSync(join(worktree, "late.txt"), "after review\n");
-    assert.throws(() => integration.acceptFindings(card, fingerprint), /changed since review/);
-    const done = integration.acceptFindings(card, integration.review(card).fingerprint);
-    assert.equal(done.status, "done");
-    assert.match(f.board.listCardEvents(card.id).at(-1)?.reason ?? "", /^Findings accepted without merging; the run's 252 changed files stay unmerged/);
+    assert.ok(integration.review(card).files.some(file => file.patch === null));
+    assert.equal(f.board.closeReview(card.id).status, "done");
     assert.equal(gitIn(f.repo, "rev-parse", "main"), mainBefore);
     assert.ok(paths.every(path => existsSync(join(worktree, path)) && !existsSync(join(f.repo, path))), "the work stays in the worktree only");
   } finally { f.cleanup(); }

@@ -1,0 +1,1 @@
+- **Accept findings** is offered only when a card's run changed no files and it has no open pull request, and the server refuses it otherwise. To end any other card without merging, use **Close without merging**, which now says when the card's pull request stays open.

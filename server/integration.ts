@@ -1520,9 +1520,8 @@ export class Integration {
   }
 
   /**
-   * Accepting a run's findings closes the card as Done without merging anything, for a research run that answers in its
-   * final message, or a person's decision to keep a run's report but not its changes. Any changed files stay unmerged
-   * on the card's branch and worktree.
+   * Accepting a run's findings closes the card as Done, for a research run that changed no files and answers in its final
+   * message. The lifecycle refuses it for changed files or an open pull request; Close ends those without merging.
    */
   acceptFindings(card: Card, reviewedFingerprint: string): Card {
     // Before any Git call: Approve may be running this card's `git add` (and its clean filters) right now.

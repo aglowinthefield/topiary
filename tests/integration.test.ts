@@ -99,23 +99,19 @@ test("a reviewed run that changed no files closes on Accept findings without tou
   } finally { item.close(); }
 });
 
-test("Accept findings on a run that changed files closes the card without merging and keeps its work", () => {
+test("Accept findings refuses a run that changed files, and Close ends the card without merging and keeps its work", () => {
   const item = fixture();
   try {
     writeFileSync(join(item.worktree, "README.md"), "changed\n");
     const mainBefore = git(item.repo, "rev-parse", "main"), branchBefore = git(item.worktree, "rev-parse", "HEAD");
-    const review = item.integration.review(item.card);
-    writeFileSync(join(item.worktree, "README.md"), "changed again\n");
-    assert.throws(() => item.integration.acceptFindings(item.card, review.fingerprint), /changed since review/);
+    assert.throws(() => item.integration.acceptFindings(item.card, item.integration.review(item.card).fingerprint), /This run changed files; approve them, or use Close without merging/);
     assert.equal(item.board.getCard(item.card.id)!.status, "review");
-    const done = item.integration.acceptFindings(item.card, item.integration.review(item.card).fingerprint);
-    assert.equal(done.status, "done");
+    assert.equal(item.board.closeReview(item.card.id).status, "done");
     assert.equal(item.board.wasIntegrated(item.card.id), false);
-    assert.match(item.board.listCardEvents(item.card.id).at(-1)?.reason ?? "", /^Findings accepted without merging; the run's changed file stays unmerged on the card's branch and worktree$/);
     assert.equal(git(item.repo, "rev-parse", "main"), mainBefore);
     assert.equal(readFileSync(join(item.repo, "README.md"), "utf8"), "original\n");
     assert.equal(git(item.worktree, "rev-parse", "HEAD"), branchBefore);
-    assert.equal(readFileSync(join(item.worktree, "README.md"), "utf8"), "changed again\n");
+    assert.equal(readFileSync(join(item.worktree, "README.md"), "utf8"), "changed\n");
   } finally { item.close(); }
 });
 

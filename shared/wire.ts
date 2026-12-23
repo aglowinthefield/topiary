@@ -61,8 +61,9 @@ const reviewWait = z.enum(["agent_review", "ci_fix", "github", "rerun_queued"]);
 export type ReviewWait = z.infer<typeof reviewWait>;
 /**
  * What a person does next with a Review card that is their turn: approve changed files (`pr_ready`) or close a run
- * that changed none (`accept_findings`). Null while it is not their turn, while the change count is unknown, or while
- * something else (an approval in progress, a merge failure, a closed PR or failing checks) has to be dealt with first.
+ * that changed none and has no open PR (`accept_findings`). Null while it is not their turn, while the change count is
+ * unknown, or while something else (an approval in progress, a merge failure, a closed PR or failing checks) has to be
+ * dealt with first.
  * `agent_approved`: the agent reviewer approved the latest attempt and only your Approve is left. The agent reviewer
  * handed the attempt to you with `changes_requested` (it asked for changes the card can no longer be sent back for),
  * `review_stopped` (it stopped before a verdict, so Review again may be all it needs) or `needs_you` (anything else: a

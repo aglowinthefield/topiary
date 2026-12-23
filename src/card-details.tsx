@@ -1387,32 +1387,35 @@ export function CardDetails({
                 Review again
               </Button>
             )}
-            {card?.status === "review" && currentReview && (
-              <Button
-                variant="secondary"
-                disabled={busy || approvalPending || reviewRunning}
-                onClick={async () => {
-                  if (
-                    !(await confirmAction(
-                      currentReview.files.length === 0
-                        ? "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed."
-                        : `Accept this run's report and move the card to Done without merging? Its ${currentReview.files.length === 1 ? "changed file stays" : `${currentReview.files.length} changed files stay`} unmerged on the card's branch and worktree, and nothing is pushed.`,
-                    ))
-                  )
-                    return;
-                  void action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/accept-findings`, {
-                      method: "POST",
-                      body: JSON.stringify({
-                        fingerprint: currentReview.fingerprint,
-                      }),
-                    }),
-                  );
-                }}
-              >
-                <Check size={13} /> Accept findings
-              </Button>
-            )}
+            {card?.status === "review" &&
+              card.prState !== "OPEN" &&
+              currentReview?.files.length === 0 && (
+                <Button
+                  variant="secondary"
+                  disabled={busy || approvalPending || reviewRunning}
+                  onClick={async () => {
+                    if (
+                      !(await confirmAction(
+                        "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
+                      ))
+                    )
+                      return;
+                    void action(() =>
+                      api(
+                        `/boards/${boardId}/cards/${card.id}/accept-findings`,
+                        {
+                          method: "POST",
+                          body: JSON.stringify({
+                            fingerprint: currentReview.fingerprint,
+                          }),
+                        },
+                      ),
+                    );
+                  }}
+                >
+                  <Check size={13} /> Accept findings
+                </Button>
+              )}
             {card?.status === "review" && currentReview?.files.length !== 0 && (
               <Button
                 variant={reviewDecisionPending ? "main" : "secondary"}
@@ -1645,6 +1648,7 @@ export function CardDetails({
                   Close without merging
                 </Button>
                 <CloseCardDialog
+                  card={card}
                   open={closing}
                   busy={busy}
                   onOpenChange={setClosing}

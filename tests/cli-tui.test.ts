@@ -108,6 +108,13 @@ test("approve reads the review: findings, a new PR in the browser, an open PR, o
   await findings.tui.key("y");
   assert.deepEqual(findings.posts(), [["POST", "/api/boards/b1/cards/m-0000/accept-findings", { fingerprint }]]);
 
+  const findingsOpenPr = fixture([card("m", "review", { prState: "OPEN", prNumber: 9 })], { board: { integration: "github-pr" }, review: { files: [], fingerprint } });
+  await findingsOpenPr.tui.refresh();
+  await findingsOpenPr.tui.key("a");
+  assert.match(findingsOpenPr.screen(), /PR #9 is still open/);
+  await findingsOpenPr.tui.key("y");
+  assert.equal(findingsOpenPr.posts().length, 0);
+
   const newPr = fixture([card("m", "review")], { board: { integration: "github-pr" } });
   await newPr.tui.refresh();
   await newPr.tui.key("a");
