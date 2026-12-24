@@ -23,6 +23,7 @@ test("a blocked Ready card shows a waiting badge, and details list, link, add an
       [`/api/boards/board/cards/${id}/approval`]: { pending: false },
       [`/api/boards/board/cards/${id}/push-progress`]: null,
       [`/api/boards/board/cards/${id}/history`]: [],
+      [`/api/boards/board/cards/${id}/discussion`]: { messages: [], pending: false },
       [`/api/boards/board/cards/${id}/comments`]: [],
       [`/api/boards/board/cards/${id}/auto-review`]: [],
     });
@@ -72,7 +73,7 @@ test("a blocked Ready card shows a waiting badge, and details list, link, add an
   }
 });
 
-test("a blocked card that ran before offers no Run again or Recover until its dependencies are Done", async () => {
+test("a blocked card that ran before offers no Recover until its dependencies are Done, and says it would wait in Ready", async () => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   const browser = await chromium.launch();
@@ -80,7 +81,7 @@ test("a blocked card that ran before offers no Run again or Recover until its de
     const page = await browser.newPage();
     const child = { id: "child", title: "child card", body: "", repo: "/tmp/repo", source: "manual", status: "failed", priority: 0, createdAt: "2026-01-01", updatedAt: "2026-01-01",
       turns: 0, turnsIncomplete: 0, attempts: 1, reviewRounds: 0, runAgent: "", reviewAgent: "", dependsOn: ["parent"], blocked: true };
-    const run = { id: "run", cardId: "child", attempt: 1, status: "failed", sessionId: "s", output: "", error: "The provider rejected the session", failureKind: "invalid-history",
+    const run = { id: "run", cardId: "child", attempt: 1, status: "failed", sessionId: "s", output: "", error: "The provider rejected the session", failureKind: "invalid-history" as string | null,
       startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:01:00.000Z", turns: 0, turnsIncomplete: 0, startedBy: "manual", agent: "" };
     const data: Record<string, unknown> = {
       "/api/boards": [{ id: "board", repo: "/tmp/repo" }],
@@ -91,6 +92,7 @@ test("a blocked card that ran before offers no Run again or Recover until its de
       "/api/boards/board/cards/child/approval": { pending: false },
       "/api/boards/board/cards/child/push-progress": null,
       "/api/boards/board/cards/child/history": [],
+      "/api/boards/board/cards/child/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/child/comments": [],
       "/api/boards/board/cards/child/auto-review": [],
     };
@@ -103,12 +105,14 @@ test("a blocked card that ran before offers no Run again or Recover until its de
     });
     await page.goto(new URL("/board/board", server.resolvedUrls!.local[0]).href);
     await page.locator('section[data-status="failed"]').getByRole("button", { name: /child card/ }).click();
-    const recover = page.getByRole("button", { name: "Recover in a fresh session" }), again = page.getByRole("button", { name: /Run again/ });
+    const recover = page.getByRole("button", { name: "Recover in a fresh session" });
     await recover.waitFor();
-    for (const button of [again, recover]) {
-      assert.equal(await button.isDisabled(), true);
-      assert.match(await button.getAttribute("title") ?? "", /^Waiting on unfinished cards\./);
-    }
+    assert.equal(await recover.isDisabled(), true);
+    await page.getByText("You can recover it once the cards it depends on are Done.").waitFor();
+    // An ordinary failure can move to Ready and wait there.
+    run.failureKind = null;
+    await page.getByText("Waits in Ready until the cards it depends on are Done.").waitFor();
+    assert.equal(await page.getByRole("button", { name: "Move to Ready" }).isEnabled(), true);
   } finally {
     await browser.close();
     await server.close();

@@ -46,14 +46,14 @@ test("a card offers the web card's actions for its state", () => {
   assert.deepEqual(keys(card("t", "triage", { attempts: 0 })), ["r:ready"]);
   assert.deepEqual(keys(card("r", "ready", { attempts: 0 })), ["t:triage", "s:start"]);
   assert.deepEqual(keys(card("w", "ready", { attempts: 0, blocked: true })), ["t:triage"], "a waiting card cannot start");
-  assert.deepEqual(keys(card("f", "failed")), ["s:run again", "R:recover"]);
+  assert.deepEqual(keys(card("f", "failed")), ["s:start attempt 2", "R:recover"]);
   assert.deepEqual(keys(card("fw", "failed", { blocked: true })), [], "a waiting card cannot run again or recover, whatever its lane");
-  assert.deepEqual(keys(card("mw", "review", { blocked: true })), ["a:approve and merge"]);
+  assert.deepEqual(keys(card("mw", "review", { blocked: true })), ["a:Merge into local main"]);
   assert.deepEqual(keys(card("run", "running")), ["x:stop"]);
-  assert.deepEqual(keys(card("mine", "review")), ["s:run again", "a:approve and merge"]);
+  assert.deepEqual(keys(card("mine", "review")), ["s:start attempt 2", "a:Merge into local main"]);
   assert.deepEqual(keys(card("agent", "review", { reviewWait: "agent_review" })), [], "nothing while an agent has the card");
-  assert.deepEqual(keys(card("pr", "review", { prState: "OPEN", prNumber: 7 }), { integration: "github-pr" }), ["s:run again", "a:approve, update PR #7"]);
-  assert.deepEqual(keys(card("acc", "review", { reviewAction: "accept_findings" })), ["s:run again", "a:accept findings"]);
+  assert.deepEqual(keys(card("pr", "review", { prState: "OPEN", prNumber: 7 }), { integration: "github-pr" }), ["s:start attempt 2", "a:Approve PR #7"]);
+  assert.deepEqual(keys(card("acc", "review", { reviewAction: "accept_findings" })), ["s:start attempt 2", "a:Accept report"]);
 });
 
 test("paid runs ask first; only y goes ahead", async () => {
@@ -99,12 +99,12 @@ test("Ready goes straight through, even with pickup on; stop asks", async () => 
   assert.deepEqual(running.posts(), [["POST", "/api/boards/b1/cards/run-0000/stop", undefined]]);
 });
 
-test("approve reads the review: findings, a new PR in the browser, an open PR, or a local merge", async () => {
+test("approve reads the review: a report, a new PR in the browser, an open PR, or a local merge", async () => {
   const fingerprint = "f".repeat(64);
   const findings = fixture([card("m", "review")], { review: { files: [], fingerprint } });
   await findings.tui.refresh();
   await findings.tui.key("a");
-  assert.match(findings.screen(), /Accept the findings/);
+  assert.match(findings.screen(), /Accept report on “m card”/);
   await findings.tui.key("y");
   assert.deepEqual(findings.posts(), [["POST", "/api/boards/b1/cards/m-0000/accept-findings", { fingerprint }]]);
 
@@ -126,14 +126,19 @@ test("approve reads the review: findings, a new PR in the browser, an open PR, o
   const openPr = fixture([card("m", "review", { prState: "OPEN", prNumber: 9 })], { board: { integration: "github-pr" } });
   await openPr.tui.refresh();
   await openPr.tui.key("a");
-  assert.match(openPr.screen(), /push them to PR #9/);
+  assert.match(openPr.screen(), /Approve PR #9 for “m card”\? Pushes any reviewed work/);
   await openPr.tui.key("y");
   assert.deepEqual(openPr.posts(), [["POST", "/api/boards/b1/cards/m-0000/approve", { fingerprint }]]);
+
+  const draft = fixture([card("m", "review", { prState: "OPEN", prNumber: 9, prDraft: true })], { board: { integration: "github-pr" }, review: { files: [{ path: "a.ts" }], fingerprint, pullRequestHead: "same" } });
+  await draft.tui.refresh();
+  await draft.tui.key("a");
+  assert.match(draft.screen(), /Mark PR #9 ready for “m card”\?/, "the review says the draft already has the work");
 
   const local = fixture([card("m", "review")]);
   await local.tui.refresh();
   await local.tui.key("a");
-  assert.match(local.screen(), /merge “m card” into local main/);
+  assert.match(local.screen(), /Merge into local main for “m card”\?/);
   await local.tui.key("y");
   assert.equal(local.posts().length, 1);
 });
@@ -326,7 +331,7 @@ test("a click selects a card and a second opens it; tabs, outside the dialog, th
   await click(f, "r00 card");
   await click(f, "r00 card", 65);
   assert.match(f.screen(), /┃ ◎ r01 card/, "the wheel moves down the lane");
-  await click(f, " run again");
+  await click(f, " start attempt 2");
   assert.match(f.screen(), /Start a paid Pi run on “r01 card”/);
   await f.tui.key("mouse:0:1:1:M");
   assert.match(f.screen(), /Cancelled/, "a click answers no");

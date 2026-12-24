@@ -49,9 +49,10 @@ test("a diff past the display budget lists every file, points to the worktree fo
       assert.equal(await diff.getByRole("button", { name: path }).count(), 0, `${path} has no patch to jump to`);
       assert.equal(await diff.getByRole("listitem").filter({ hasText: path }).innerText(), `${path} · no patch`);
     }
-    assert.equal(await page.getByRole("button", { name: /^Approve/ }).count(), 1, "the diff can still be approved");
+    assert.equal(await page.getByRole("button", { name: "Merge into local main" }).count(), 1, "the diff can still be approved");
     const closed = page.waitForRequest(request => request.url().endsWith("/cards/card/close"));
-    await page.getByRole("button", { name: "Close without merging" }).click();
+    await page.getByRole("button", { name: /^Status: / }).click();
+    await page.getByRole("menuitem", { name: /^Close without merging/ }).click();
     await page.getByTestId("close-card-dialog").getByRole("button", { name: "Not needed" }).click();
     assert.deepEqual((await closed).postDataJSON(), { reason: "not-needed" });
   } finally { await page.close(); }

@@ -28,6 +28,7 @@ test("Details shows where the card came from and has a collapsed History that li
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/history": history,
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/review": { fingerprint: "a".repeat(64), files: [] },
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/status": { draining: false, activeRuns: 0 },

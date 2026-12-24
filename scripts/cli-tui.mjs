@@ -4,7 +4,7 @@
 // `runTui` wires it to a raw-mode TTY.
 import { spawn } from "node:child_process";
 import { command as platformCommand } from "../server/platform.ts";
-import { cardActivity, needsYouStatuses, needsYourReview, reviewWaitText, searchRank, todaySections, waitingOn } from "../shared/card-state.ts";
+import { approveAction, cardActivity, needsYouStatuses, needsYourReview, reviewWaitText, searchRank, todaySections, waitingOn } from "../shared/card-state.ts";
 import { Screen, clip, width, wrap } from "./cli-screen.mjs";
 import { useColor } from "./cli-style.mjs";
 
@@ -30,14 +30,10 @@ export function cardActions(card, board) {
   if (status === "triage") out.push({ key: "r", label: "ready", act: "ready" });
   if (status === "ready" && !card.attempts) out.push({ key: "t", label: "triage", act: "triage" });
   if (["ready", "failed", "review"].includes(status) && !card.startQueued && !card.blocked && !(status === "review" && card.reviewWait))
-    out.push({ key: "s", label: card.attempts ? "run again" : "start", act: "start" });
+    out.push({ key: "s", label: card.attempts ? `start attempt ${card.attempts + 1}` : "start", act: "start" });
   if (status === "running") out.push({ key: "x", label: "stop", act: "stop" });
   if (needsYourReview(card)) {
-    const pr = board.integration === "github-pr";
-    out.push({
-      key: "a", act: "approve",
-      label: card.reviewAction === "accept_findings" ? "accept findings" : pr && card.prState === "OPEN" ? `approve, update PR #${card.prNumber}` : pr ? "open PR" : "approve and merge",
-    });
+    out.push({ key: "a", act: "approve", label: approveAction(board, card, null).label });
   }
   if (status === "failed" && !card.blocked) out.push({ key: "R", label: "recover", act: "recover" });
   return out;
@@ -97,8 +93,8 @@ const HELP = [
   ["enter", "open the card (esc closes, tab switches to its attempts)"], ["o", "open the card in the browser"], ["A", "show or hide the Archive lane"],
   ["/", "find a card on this board by title or id, or on every board from Today"],
   ["click", "select a card, a board or a key in the footer; click a selected card to open it. The wheel scrolls"],
-  ["r  t", "move to Ready or back to Triage"], ["s", "start or run again (asks first: paid)"], ["x", "stop a running agent"],
-  ["a", "approve, accept findings, or update the PR"], ["R", "recover a Failed card in a fresh session"], ["q", "quit"],
+  ["r  t", "move to Ready or back to Triage"], ["s", "start a run or another attempt (asks first: paid)"], ["x", "stop a running agent"],
+  ["a", "approve: the footer names what it does to this card"], ["R", "recover a Failed card in a fresh session"], ["q", "quit"],
 ];
 
 export function createTui({ api, board, today = false, size = () => ({ columns: 80, rows: 24 }), open = () => {}, webUrl = cardId => cardId, now = () => Date.now(), color = false }) {
@@ -206,16 +202,17 @@ export function createTui({ api, board, today = false, size = () => ({ columns: 
       const review = await api("GET", `${base}/review`);
       const fingerprint = review.fingerprint;
       say("");
-      if (!review.files?.length && card.prState === "OPEN")
-        say(`This run changed no files and PR #${card.prNumber} is still open. Press o to close the card in the browser.`);
-      else if (!review.files?.length)
-        ask(`Accept the findings on ${quoted}? The run changed no files, so the card moves to Done.`, async () => { await api("POST", `${base}/accept-findings`, { fingerprint }); await done(`Accepted the findings on ${quoted}`)(); });
-      else if (isPullRequestBoard(home) && card.prState !== "OPEN")
+      const { kind, label, says } = approveAction(home, card, review);
+      if (kind === "none")
+        say(`${says} Press o to open it in the browser.`);
+      else if (kind === "accept")
+        ask(`${label} on ${quoted}? ${says}`, async () => { await api("POST", `${base}/accept-findings`, { fingerprint }); await done(`Accepted the report on ${quoted}`)(); });
+      else if (kind === "open")
         say("A new pull request needs its title and body reviewed. Press o to finish it in the browser.");
-      else if (isPullRequestBoard(home))
-        ask(`Approve ${review.files.length} changed file(s) and push them to PR #${card.prNumber}? The card is Done once the PR merges.`, async () => { await api("POST", `${base}/approve`, { fingerprint }); await done(`Pushed ${quoted} to PR #${card.prNumber}`)(); });
+      else if (kind === "pull-request")
+        ask(`${label} for ${quoted}? ${says}`, async () => { await api("POST", `${base}/approve`, { fingerprint }); await done(`${label}: done for ${quoted}`)(); });
       else
-        ask(`Approve ${review.files.length} changed file(s) and merge ${quoted} into local main? Topiary does not run tests or push.`, async () => { await api("POST", `${base}/approve`, { fingerprint }); await done(`Merged ${quoted} into local main`)(); });
+        ask(`${label} for ${quoted}? ${says} Topiary does not run tests or push.`, async () => { await api("POST", `${base}/approve`, { fingerprint }); await done(`Merged ${quoted} into local main`)(); });
     }
   }
 

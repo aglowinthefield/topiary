@@ -144,7 +144,7 @@ async function draftForPullRequest(card: Card, fingerprint: string, lead: string
   const run = board.listRuns(card.id)[0];
   if (!run?.worktree || integration.reviewFingerprint(card) !== fingerprint) throw new Error("Work changed before the pull request could be drafted");
   const draft = await readiness.pushDraft(card);
-  if (draft.problem) throw new Error(`${lead}: ${draft.problem}. Use Approve and open PR`);
+  if (draft.problem) throw new Error(`${lead}: ${draft.problem}. Use Open PR on the card`);
   return draft;
 }
 /** Automatic pushes in progress, by card, with when each started, for `topiary running`. */
@@ -623,14 +623,15 @@ const routes = routeTable([
   route("GET", "/api/boards/:board/cards/:card/history", {}, ({ res, params }) => { const { item } = cardOf(params); send(res, 200, cardHistory(item, board.listCardEvents(item.id), board.listRuns(item.id), board.listAutoReviewJobs(item.id))); }),
   route("GET", "/api/boards/:board/cards/:card/push-progress", {}, ({ res, params }) => send(res, 200, integration.pushProgress(cardOf(params).item.id))),
   route("GET", "/api/boards/:board/cards/:card/approval", {}, ({ res, params }) => send(res, 200, { pending: board.approvalPending(cardOf(params).item.id) })),
-  route("GET", "/api/boards/:board/cards/:card/review", {}, ({ res, params, query }) => {
+  route("GET", "/api/boards/:board/cards/:card/review", {}, async ({ res, params, query }) => {
     const { item } = cardOf(params);
     if (board.held(item.id)) throw new Error(approvalInProgress);
-    if (query.has("fingerprint")) { send(res, 200, { fingerprint: integration.reviewFingerprint(item) }); return; }
-    const reviewed = integration.review(item);
+    // Read before the await: an attempt claimed meanwhile is not the one this diff shows.
     const reviewedRun = board.listRuns(item.id)[0];
-    if (reviewedRun) board.recordChangedFiles(reviewedRun.id, reviewed.files.length);
-    send(res, 200, reviewed);
+    const { files, ...state } = await integration.reviewWithPullRequest(item, !query.has("fingerprint"));
+    if (query.has("fingerprint")) { send(res, 200, state); return; }
+    if (reviewedRun) board.recordChangedFiles(reviewedRun.id, files.length);
+    send(res, 200, { ...state, files });
   }),
   // What the UI shows before a Triage card moves to Ready, for the CLI to print. Advice only: /status never checks it.
   route("GET", "/api/boards/:board/cards/:card/ready-check", {}, ({ res, params }) => send(res, 200, { flags: readyFlags(cardOf(params).item) })),
@@ -672,11 +673,11 @@ const routes = routeTable([
     if (board.approvalPending(id)) throw new Error(approvalInProgress);
     if (integration.reviewFingerprint(item) !== fingerprint) throw new Error("Work changed since review; refresh the diff before requesting changes");
     const comments = board.requestChanges(id, board.listRuns(id)[0].id, fingerprint);
-    // Start the next attempt now so the feedback reaches Pi without a separate Run again.
+    // Start the next attempt now so the feedback reaches Pi without a separate move to Ready.
     // Same guard as /start: while the pushed PR waits on GitHub, a revision must not run beside it. The comments stay requested for the next run.
-    if (item.reviewWait === "github") board.noteCard(id, "Changes are requested, but the pushed pull request is waiting on GitHub, so no new attempt started. Run it again once the checks finish to send Pi your feedback.");
+    if (item.reviewWait === "github") board.noteCard(id, "Changes are requested, but the pushed pull request is waiting on GitHub, so no new attempt started. Move the card to Ready once the checks finish to send Pi your feedback.");
     // No run starts while a dependency is unfinished (runs/I1); the comments stay requested for the next run.
-    else if (item.blocked) board.noteCard(id, "Changes are requested, but this card waits on unfinished cards, so no new attempt started. Run it again once they are Done to send Pi your feedback.");
+    else if (item.blocked) board.noteCard(id, "Changes are requested, but this card waits on unfinished cards, so no new attempt started. Move it to Ready to send Pi your feedback; it can start once they are Done.");
     else if (draining.on) board.queueStart(id, "requested-changes");
     else {
       try { await worker.startWhenFree(board.getCard(id)!, { kind: "requested-changes" }); }
@@ -687,7 +688,7 @@ const routes = routeTable([
           board.noteCard(id, "Changes requested; the next attempt starts when a run slot frees.");
         } else {
           const message = error instanceof Error ? error.message : String(error);
-          board.noteCard(id, `Changes are requested, but Topiary could not start the new attempt: ${message}. Run it again to send Pi your feedback.`);
+          board.noteCard(id, `Changes are requested, but Topiary could not start the new attempt: ${message}. Move the card to Ready to send Pi your feedback.`);
         }
       }
     }
@@ -696,7 +697,7 @@ const routes = routeTable([
   route("DELETE", "/api/boards/:board/cards/:card/conflict", {}, ({ res, params }) => { board.clearMergeFailure(cardOf(params).item.id); send(res, 200, { ok: true }); }),
   route("POST", "/api/boards/:board/cards/:card/start", {}, async ({ res, params }) => {
     const { item } = cardOf(params), id = item.id;
-    if (item.reviewWait === "github") throw new Error("Waiting on GitHub CI; run again once the checks finish");
+    if (item.reviewWait === "github") throw new Error("Waiting on GitHub CI; start another attempt once the checks finish");
     // During a restart drain, remember the start and replay it once the new server is up. Every start brings the
     // card's work up to date with main first (see `Worker.catchUp`).
     if (draining.on) { board.queueStart(id, "person"); send(res, 202, { queued: true, cardId: id }); return; }
@@ -766,9 +767,12 @@ const routes = routeTable([
   }),
   route("POST", "/api/boards/:board/cards/:card/status", {}, async ({ res, params, body }) => {
     const { item } = cardOf(params), { status, withDependencies, from } = await body();
+    // Draft comments go to Pi with the move, so they must be on the work as it is now (delivery/I2).
+    const run = status === "ready" && item.status === "review" ? board.listRuns(item.id)[0] : undefined;
+    const fingerprint = run && board.hasDraftReviewComments(item.id, run.id) ? integration.reviewFingerprint(item) : undefined;
     // Drag-to-Ready also brings the Triage cards this one waits on; the reply lists every card that moved, this one first.
-    if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id)); return; }
-    const moved = board.setStatus(item.id, status, undefined, { from });
+    if (withDependencies === true && status === "ready" && !from) { send(res, 200, board.moveToReadyWithDependencies(item.id, fingerprint)); return; }
+    const moved = board.setStatus(item.id, status, undefined, { from, fingerprint });
     // A card reopened straight to Review needs its worktree for review and Approve, which a finished card lost.
     if (moved.status === "review" && !existsSync(join(dataDir, "worktrees", moved.id)) && !restoreWorktree(moved.repo, dataDir, moved.id))
       board.noteCard(moved.id, `Reopened, but Topiary could not check out topiary/${moved.id} again; restore its worktree before reviewing`);

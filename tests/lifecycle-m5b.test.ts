@@ -148,7 +148,7 @@ test("m5b: an unproven merge refuses a push and says how to go on", async () => 
     commit(worktreeOf(f, card.id), "local.txt");
     f.setPrs([pr]);
     await f.sync.syncBoard(f.repoBoard.id);
-    await assert.rejects(approve(f, card.id), /Pull request #200 merged without work Topiary could tie to a run\. Close the card, or run it again/);
+    await assert.rejects(approve(f, card.id), /Pull request #200 merged without work Topiary could tie to a run\. Close the card, or move it to Ready/);
   } finally { f.cleanup(); }
 });
 
@@ -213,7 +213,7 @@ test("m5b: an unproven merge is not queued for agent review, and its queued star
     assert.equal(f.board.lifecycle.facts(card.id)?.queued, null, "the start queued before the merge was found is dropped");
     assert.match(lastReason(f, card.id), /Topiary deleted nothing and cancelled the queued attempt/);
     for (const kind of ["send-back", "rework", "conflict-repair", "hook-fix", "pickup"] as const)
-      assert.throws(() => f.board.claim(card.id, { kind }), /merged without work Topiary could tie to a run, so only a person may run this card again/, kind);
+      assert.throws(() => f.board.claim(card.id, { kind }), /merged without work Topiary could tie to a run, so only a person may start another attempt/, kind);
     assert.equal(f.board.listRuns(card.id).length, 1);
   } finally { f.cleanup(); }
 });
@@ -236,7 +236,7 @@ test("m5b: an agent review that asks for changes after the merge was found unpro
     assert.equal(f.board.listRuns(card.id).length, 1);
     const job = f.board.getAutoReviewJob(f.board.listRuns(card.id)[0].id)!;
     assert.equal(job.state, "needs_human");
-    assert.match(job.handoff, /merged without work Topiary could tie to a run, so a person decides whether to run the card again/);
+    assert.match(job.handoff, /merged without work Topiary could tie to a run, so a person decides whether to move the card to Ready/);
     assert.equal(stage(f, card.id), "review.merged_unproven");
   } finally { f.cleanup(); }
 });

@@ -53,8 +53,6 @@ type Props = {
   onReview: () => void;
   /** Opens the card's review, where Approve is. */
   onApprove: (card: Card) => void;
-  /** Starts a run that first brings the card's work up to date with main. */
-  onRunAgain: (card: Card) => void;
   onClose: (card: Card) => void;
   /** Runs one try of a capture (Ready unless `triage` holds it), reporting a failure on the page. Resolves null on failure. */
   onCapture: (attempt: () => Promise<Created>) => Promise<Created | null>;
@@ -77,7 +75,6 @@ export function Today({
   onOpen,
   onReview,
   onApprove,
-  onRunAgain,
   onClose,
   onCapture,
 }: Props) {
@@ -138,7 +135,6 @@ export function Today({
                     }
                     onOpen={onOpen}
                     onApprove={onApprove}
-                    onRunAgain={onRunAgain}
                     onClose={onClose}
                   />
                 ))}
@@ -293,16 +289,15 @@ function StaleRow({
   threshold,
   onOpen,
   onApprove,
-  onRunAgain,
   onClose,
 }: {
   card: Card;
   /** The oldest card gets the pen circle round its age; Topiary's bubble names it. */
   oldest: boolean;
   threshold: number;
-} & Pick<Props, "onOpen" | "onApprove" | "onRunAgain" | "onClose">) {
+} & Pick<Props, "onOpen" | "onApprove" | "onClose">) {
   const age = reviewAgeDays(card) ?? 0;
-  // Approve and a new run wait while an agent, CI or GitHub still has the card; Close never does.
+  // Approve waits while an agent, CI or GitHub still has the card; Close never does.
   const waiting = card.reviewWait ? reviewWaitText(card) : "";
   return (
     // Two lines a card: the title over its age, with the actions at the right (below on a narrow column).
@@ -332,19 +327,6 @@ function StaleRow({
           onClick={() => onApprove(card)}
         >
           Approve
-        </Button>
-        <Button
-          size="sm"
-          disabled={!!waiting || card.blocked}
-          title={
-            waiting ||
-            (card.blocked
-              ? "Waiting on unfinished cards. Run it again after they are Done."
-              : "Start a run; Topiary brings the work up to date with main first")
-          }
-          onClick={() => onRunAgain(card)}
-        >
-          Run again
         </Button>
         <Button
           variant="text"

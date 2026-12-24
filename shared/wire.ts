@@ -86,6 +86,7 @@ export type ReviewAction = z.infer<typeof reviewAction>;
  * `prCiPending` is set while Topiary holds a CI failure to send back to Pi (waiting for the other checks to settle).
  * `prClosedNumber` is the closed PR the card ran again past; sync ignores it, so Approve opens a new one.
  * `prUnresolvedThreads` counts the open PR's unresolved review threads when they are all that stops it merging, else 0.
+ * `prDraft` is whether the open PR was a draft at the last GitHub sync; null when there is none or it is not known yet.
  */
 const cardPullRequest = {
   prOverrideUrl: z.string().nullable(),
@@ -102,6 +103,7 @@ const cardPullRequest = {
   prPushedRunId: z.string().nullable(),
   prCiPending: z.number(),
   prUnresolvedThreads: z.number(),
+  prDraft: z.boolean().nullable(),
   conflictRepairs: z.number(),
   conflictRepairFailures: z.number(),
   conflictRepairRunId: z.string().nullable(),

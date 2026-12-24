@@ -58,7 +58,7 @@ test("local board: header names local main, Done cards say whether they reached 
     assert.equal(await badge("Local card").textContent(), "Merged locally, not pushed");
     assert.match((await badge("Local card").getAttribute("title"))!, /last fetch/);
     await page.getByRole("button", { name: /Review card/ }).click();
-    await page.getByRole("button", { name: "Approve and merge into local main" }).waitFor();
+    await page.getByRole("button", { name: "Merge into local main" }).waitFor();
   } finally { await page.close(); }
 });
 
@@ -68,6 +68,6 @@ test("github-pr board: header names pull requests, no push badge, and the button
     assert.match(await page.getByTestId("integration-mode").innerText(), /GitHub pull requests/i);
     assert.equal(await page.getByTestId("origin-main-badge").count(), 0);
     await page.getByRole("button", { name: /Review card/ }).click();
-    await page.getByRole("button", { name: "Approve and open PR" }).waitFor();
+    await page.getByRole("button", { name: "Open PR…" }).waitFor();
   } finally { await page.close(); }
 });

@@ -24,6 +24,7 @@ test("cards show how often the agent reviewer sent them back, and say when the n
       "/api/boards/board/cards/limit/approval": { pending: false },
       "/api/boards/board/cards/limit/push-progress": null,
       "/api/boards/board/cards/limit/history": [],
+      "/api/boards/board/cards/limit/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/limit/comments": [],
       // Newest first, as the server lists them; the hand-off without changes is not a send-back.
       "/api/boards/board/cards/limit/auto-review": [job(3, "Needs you", ""), job(2, "Sent back to the implementer: tests still fail", fix), job(1, "Sent back to the implementer: missing a UI test", fix)],

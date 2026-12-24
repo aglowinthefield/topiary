@@ -31,7 +31,7 @@ function fixture() {
   return { board, integration, reviewed, close: () => { board.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
 
-test("a Review card you can act on is labeled PR ready when the run changed files and Accept findings when it changed none", () => {
+test("a Review card you can act on is labeled PR ready when the run changed files and Accept report when it changed none", () => {
   const f = fixture();
   try {
     const code = f.reviewed(true), findings = f.reviewed(false);
@@ -41,7 +41,7 @@ test("a Review card you can act on is labeled PR ready when the run changed file
     assert.equal(a.reviewAction, "pr_ready");
     assert.equal(reviewActionText(a as unknown as Card), "PR ready");
     assert.equal(b.reviewAction, "accept_findings");
-    assert.equal(reviewActionText(b as unknown as Card), "Accept findings");
+    assert.equal(reviewActionText(b as unknown as Card), "Accept report");
   } finally { f.close(); }
 });
 

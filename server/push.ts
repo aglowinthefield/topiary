@@ -12,7 +12,7 @@ import { isStaleReview, reviewAgeDays } from "../src/stale-review.js";
 // A timer compares the cards against the set it last saw, which is stored, so a restart neither repeats nor drops
 // notifications and turning them on does not replay cards that already needed you.
 // Once a day at most, and only when some Review card has gone stale (see src/stale-review.ts), one digest lists the
-// stale cards and opens Today, where each has Approve, Run again and Close.
+// stale cards and opens Today, where each has Approve and Close.
 
 const endpointRule = { error: "A push subscription needs an https endpoint" }, keysRule = { error: "A push subscription needs its p256dh and auth keys" };
 /** What a browser's PushSubscription.toJSON() sends to POST /api/push/subscriptions. */

@@ -70,6 +70,8 @@ test("command palette: open anywhere, search cards, run board actions", async ()
       if (path.endsWith("/approval"))
         return route.fulfill({ json: { pending: false } });
       if (path.endsWith("/push-progress")) return route.fulfill({ json: null });
+      if (path.endsWith("/discussion"))
+        return route.fulfill({ json: { messages: [], pending: false } });
       if (path === "/api/status")
         return route.fulfill({ json: { draining: false, activeRuns: 0 } });
       assert.ok(path in data, `Unexpected API request: ${path}`);

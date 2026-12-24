@@ -41,49 +41,8 @@ function initialDiffStyle(): DiffStyle {
   }
 }
 import { themeType } from "./themes.js";
+import { messageLimit } from "../shared/card-state.js";
 import type { ReviewComment, ReviewDiff, MergeConflict } from "./model.js";
-
-/** A comment on the change as a whole, for feedback that does not belong to one line. */
-function GeneralCommentForm({
-  busy,
-  onAdd,
-}: {
-  busy: boolean;
-  onAdd: (body: string) => Promise<boolean>;
-}) {
-  const [text, setText] = useState("");
-  return (
-    <form
-      className="mt-4 space-y-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void onAdd(text.trim()).then((ok) => {
-          if (ok) setText("");
-        });
-      }}
-    >
-      <label className="block text-xs font-medium">
-        General comment
-        <textarea
-          maxLength={1000}
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          rows={2}
-          placeholder="Feedback on the change as a whole"
-          className="mt-2 w-full resize-y rounded-md border border-border bg-background p-2 text-sm"
-        />
-      </label>
-      <Button
-        variant="main"
-        size="sm"
-        disabled={busy || !text.trim()}
-        type="submit"
-      >
-        Add general comment
-      </Button>
-    </form>
-  );
-}
 
 export function ReviewPanel({
   review,
@@ -293,9 +252,6 @@ export function ReviewPanel({
             </div>
           </>
         ))}
-      {review && runId && (
-        <GeneralCommentForm busy={busy} onAdd={(body) => onAdd("", 0, body)} />
-      )}
       {comments.length > 0 && (
         <section
           aria-label="Review feedback"
@@ -421,7 +377,7 @@ function ReviewFile({
         </code>
         <textarea
           required
-          maxLength={1000}
+          maxLength={messageLimit}
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {

@@ -1497,7 +1497,7 @@ export function App() {
     if (!next) setReviewQueue(null);
     setSelected(next);
   };
-  // A queued card that leaves Review (approved, or run again) hands over to the next one.
+  // A queued card that leaves Review (approved, or moved to Ready) hands over to the next one.
   useEffect(() => {
     if (reviewQueue && card && card.status !== "review") advanceQueue();
   }, [reviewQueue, card?.id, card?.status]);
@@ -2477,22 +2477,6 @@ export function App() {
             onApprove={(item) => {
               setReviewQueue([item.id]);
               setSelected(item.id);
-            }}
-            onRunAgain={async (item) => {
-              const target = boards.find((entry) => entry.repo === item.repo);
-              if (
-                !target ||
-                (settings?.confirmRunStart &&
-                  !(await confirmRun(
-                    `Start Pi on "${item.title}"? This run may use paid model tokens.`,
-                  )))
-              )
-                return;
-              void action(() =>
-                api(`/boards/${target.id}/cards/${item.id}/start`, {
-                  method: "POST",
-                }),
-              );
             }}
             onClose={async (item) => {
               const target = boards.find((entry) => entry.repo === item.repo);
@@ -4859,9 +4843,7 @@ export function App() {
         <CardDetails
           key={selected}
           boardId={detailBoardId}
-          integration={
-            boards.find((item) => item.id === detailBoardId)?.integration
-          }
+          board={boards.find((item) => item.id === detailBoardId)}
           card={card}
           boardCards={scopeCards.filter((item) => item.repo === card?.repo)}
           onOpenCard={setSelected}
@@ -5103,7 +5085,7 @@ function StaleBadge({ card }: { card: Card }) {
     <Badge
       tone="warning"
       data-testid="stale-badge"
-      title={`In Review for ${days} ${days === 1 ? "day" : "days"}, so main has probably changed. Approve it, run it again (a run starts on current main), or close it.`}
+      title={`In Review for ${days} ${days === 1 ? "day" : "days"}, so main has probably changed. Approve it, move it to Ready for a new attempt on current main, or close it.`}
     >
       Stale {days}d
     </Badge>

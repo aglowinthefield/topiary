@@ -39,6 +39,7 @@ test("search filters cards by title, body, and ID prefix and clears", async () =
       if (path.endsWith("/approval")) return route.fulfill({ json: { pending: false } });
       if (path.endsWith("/push-progress")) return route.fulfill({ json: null });
       if (path.endsWith("/history")) return route.fulfill({ json: [] });
+      if (path.endsWith("/discussion")) return route.fulfill({ json: { messages: [], pending: false } });
       if (path === "/api/status") { await route.fulfill({ json: { draining: false, activeRuns: 0 } }); return; }
       assert.ok(path in data, `Unexpected API request: ${path}`);
       await route.fulfill({ json: data[path] });

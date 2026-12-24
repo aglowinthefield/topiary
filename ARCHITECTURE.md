@@ -94,7 +94,7 @@ Follow a container link to its calls, files and tests. Dependencies include call
 | Delivery | [Server](#server) | Diff, push, PR, repair, merge | [`integration.ts`](server/integration.ts)<br>[`github.ts`](server/github.ts) | Card, Review, Run, Git, GitHub, Pi |
 | Card reports | [Server](#server) | Keyed task state, usage, activity | [`task-state.ts`](server/task-state.ts) | Card, Review |
 | Health | [Server](#server) | Startup, locks, diagnostics, updates | [`doctor.ts`](server/doctor.ts) | Git, Updater, host filesystem |
-| Conversation | [Server](#server) | Chat and Discuss | [`chat.ts`](server/chat.ts) | Card, Pi |
+| Conversation | [Server](#server) | Chat and card questions | [`chat.ts`](server/chat.ts) | Card, Pi |
 | Notifications | [Server](#server) | Push, webhooks, telemetry | [`push.ts`](server/push.ts) | Card, Records, Web Push, webhook receiver, telemetry collector |
 | Records | [SQLite](#sqlite) | Schema, migrations, backups | [`migrate.ts`](server/migrate.ts)<br>[`backup.ts`](server/backup.ts) | SQLite, filesystem |
 | Run custody | [Run keeper](#run-keeper) | Pi process, limits, event log and redaction | [`pi-shim.mjs`](server/pi-shim.mjs) | Pi, filesystem, process groups |
@@ -159,7 +159,7 @@ flowchart LR
 | Card | `docs/` | `later.md` `lifecycle.md` `reference.md` |
 | Card | `server/` | `board.ts` `card-history.ts` `lifecycle.ts` `repo-limits.ts` |
 | Card | `shared/` | `card-state.ts` |
-| Card | `tests/` | `board` `card-body-prompts` `card-history` `card-sort` `close-failed-card` `conflict-hotspot*` `dependencies` `interventions` `lifecycle*` `new-cards` `repo-limits` `review-action` `review-wait-text` |
+| Card | `tests/` | `approve-action` `board` `card-body-prompts` `card-history` `card-sort` `close-failed-card` `conflict-hotspot*` `dependencies` `interventions` `lifecycle*` `new-cards` `repo-limits` `review-action` `review-wait-text` |
 | Run | `docs/` | `personas/runs.md` |
 | Run | `server/` | `agent.ts` `auto-pickup.ts` `failure-summary.ts` `pi-events.ts` `platform.ts` `provider-failure.ts` `run-identity.ts` `secrets.ts` `shared-cache-env.ts` `stuck.ts` `turbo-summary.ts` `worker.ts` |
 | Run | `shared/` | `agent-models.ts` `pi.ts` `run-limits.ts` `shared-caches.ts` |
@@ -327,8 +327,8 @@ flowchart TB
 | Board view | `src/` | `api.ts` `approve-all.tsx` `card-lint.ts` `close-card.tsx` `command-palette.tsx` `entry.tsx` `local-merges.tsx` `main.tsx` `model.ts` `page-header.tsx` `plan.ts` `pull-requests.tsx` `ready-check.tsx` `remote-link.ts` `repo-appearance.ts` `repo-badge.tsx` `route.ts` `run-kinds.ts` `stale-review.ts` `today.tsx` |
 | Board view | `tests/` | `app-startup-ui` `approve-all-ui` `archive-ui` `auto-retry-ui` `card-activity-ui` `card-chips.test.tsx` `card-lint` `card-search-ui` `card-sort-ui` `card-source-ui` `close-reason-ui` `command-palette-ui` `dependencies-ui` `drag-dependencies-ui` `drag-move-ui` `empty-plan-ui` `global-setup.ts` `interventions-ui` `keyboard-shortcuts-ui` `lane-status-ui` |
 | Board view | `tests/` | `new-card-lane-ui` `new-cards-flows-ui` `new-cards-ui` `new-tab-repo-ui` `page-fade-ui` `plan` `priority-ui` `pull-requests-ui` `ready-check-ui` `remote-link` `repo-appearance-ui` `repository-path-ui` `route` `run-kinds` `setup.ts` `sidebar-*` `stale-review` `today-live-ui` `today-ui` `vite.ts` |
-| Card details | `src/` | `attachments.tsx` `attempts.tsx` `card-details.tsx` `card-history.tsx` `diff-lines.ts` `diff-themes.ts` `discussion.tsx` `pr-dialog.tsx` `pr-title.ts` `push-progress.tsx` `review-diff.ts` `review-patch.ts` `review.tsx` |
-| Card details | `tests/` | `attachments-ui` `attempt-count-ui` `attempt-path-ui` `card-body-sections-ui` `card-history-ui` `failure-summary-ui` `findings-ui` `known-gaps-ui` `merge-reload-ui` `pr-dialog-ui` `pr-draft-reopen-ui` `request-changes-ui` `review-attachments-ui` `review-diff` `review-findings-ui` `review-lanes-ui` `review-large-diff-ui` `review-navigation-ui` |
+| Card details | `src/` | `attachments.tsx` `attempts.tsx` `card-details.tsx` `card-history.tsx` `card-status-menu.tsx` `diff-lines.ts` `diff-themes.ts` `discussion.tsx` `pr-dialog.tsx` `pr-title.ts` `push-progress.tsx` `review-diff.ts` `review-patch.ts` `review.tsx` |
+| Card details | `tests/` | `attachments-ui` `attempt-count-ui` `attempt-path-ui` `card-body-sections-ui` `card-dialog-server` `card-dialog-ui` `card-history-ui` `failure-summary-ui` `findings-ui` `known-gaps-ui` `merge-reload-ui` `pr-dialog-ui` `request-changes-ui` `review-attachments-ui` `review-diff` `review-findings-ui` `review-lanes-ui` `review-large-diff-ui` `review-navigation-ui` |
 | Card details | `tests/` | `review-thread-block-ui` `rework-cost-ui` `send-back-ui` |
 | Chat | `src/` | `chat-format.ts` `chat-sidebar.ts` `chat.tsx` |
 | Chat | `tests/` | `chat-format` `chat-pane-ui` `chat-ui-fixture.ts` `chat-ui` |

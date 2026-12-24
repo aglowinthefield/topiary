@@ -35,6 +35,7 @@ test("changed files open their own patches and focus the heading without changin
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": comments,
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/review": { fingerprint, files: files.map((file, index) => ({ path: file, patch: `@@ -0,0 +1 @@\n+${["first", "second", "third"][index]}\n` })) },
@@ -100,6 +101,7 @@ test("the gutter + button comments on the hovered diff row and the layout choice
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/review": { fingerprint, files: [{ path: "src/app.ts", patch }] },
@@ -148,6 +150,7 @@ test("the diff theme picker repaints the patch and the choice persists", async (
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/review": { fingerprint, files: [{ path: "src/app.ts", patch }] },
@@ -183,7 +186,7 @@ test("the diff theme picker repaints the patch and the choice persists", async (
   } finally { await page.close(); }
 });
 
-test("Run again is unavailable while agent review is running and returns when it ends", async () => {
+test("Move to Ready is unavailable while agent review is running and returns when it ends", async () => {
   const page = await browser.newPage();
   let reviewState: "running" | "needs_human" = "running";
   let starts = 0;
@@ -200,6 +203,7 @@ test("Run again is unavailable while agent review is running and returns when it
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [{ cardId: "card", runId: "run", state: reviewState, details: "", fingerprint: "", startedAt: "2026-01-01", finishedAt: null }],
       "/api/boards/board/cards/card/review": { fingerprint: "a".repeat(64), files: [] },
@@ -211,13 +215,17 @@ test("Run again is unavailable while agent review is running and returns when it
   try {
     await page.goto(new URL("/board/board", url).href);
     await page.getByRole("button", { name: /Review card/ }).click();
-    const runAgain = page.getByRole("button", { name: "Run again" });
+    const toReady = page.getByRole("menuitem", { name: /^Move to Ready/ });
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
     await page.getByRole("list", { name: "Reviews" }).getByText("Checking", { exact: true }).waitFor();
-    assert.equal(await runAgain.isDisabled(), true);
+    await page.getByRole("button", { name: /^Status: review/ }).click();
+    assert.equal(await toReady.getAttribute("aria-disabled"), "true");
+    assert.match(await toReady.innerText(), /Wait for the agent review to finish/);
+    await page.keyboard.press("Escape");
     reviewState = "needs_human";
     await page.getByRole("list", { name: "Reviews" }).getByText("Needs you", { exact: true }).waitFor();
-    assert.equal(await runAgain.isEnabled(), true);
+    await page.getByRole("button", { name: /^Status: review/ }).click();
+    assert.equal(await toReady.getAttribute("aria-disabled"), null);
     assert.equal(starts, 0);
   } finally { await page.close(); }
 });
@@ -246,6 +254,7 @@ test("a request failure remains visible after closing card details", async () =>
       "/api/boards/board/cards/ready/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/ready/push-progress": null,
       "/api/boards/board/cards/ready/history": [],
+      "/api/boards/board/cards/ready/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/ready/comments": [],
       "/api/boards/board/cards/ready/auto-review": [],
     };
@@ -282,6 +291,7 @@ test("the side panel switches cards without leaking the previous card's review o
       "/api/boards/board/cards/review/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/review/push-progress": null,
       "/api/boards/board/cards/review/history": [],
+      "/api/boards/board/cards/review/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/review/comments": [],
       "/api/boards/board/cards/review/auto-review": [],
       "/api/boards/board/cards/review/review": { fingerprint: "a".repeat(64), files: [{ path: "src/old.ts", patch: "@@ -0,0 +1 @@\n+old\n" }] },
@@ -290,6 +300,7 @@ test("the side panel switches cards without leaking the previous card's review o
       "/api/boards/board/cards/ready/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/ready/push-progress": null,
       "/api/boards/board/cards/ready/history": [],
+      "/api/boards/board/cards/ready/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/ready/comments": [],
       "/api/boards/board/cards/ready/auto-review": [],
     };
@@ -346,6 +357,7 @@ test("the reviewer's checks for a person show as checkboxes whose ticks persist 
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [job, older],
       "/api/boards/board/cards/card/review": { fingerprint: "a".repeat(64), files: [] },
@@ -399,6 +411,7 @@ test("a review without checks shows no checklist", async () => {
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       // A job from before the field existed has no humanChecks at all.
       "/api/boards/board/cards/card/auto-review": [{ cardId: "card", runId: "run", state: "needs_human", details: "Agent requested human review: look", fingerprint: "", startedAt: "2026-01-01", finishedAt: "2026-01-01", changes: "" }],
@@ -463,6 +476,7 @@ async function checklistCard(page: import("playwright").Page, job: Record<string
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [job],
       "/api/boards/board/cards/card/review": { fingerprint: "a".repeat(64), files: [] },
@@ -861,6 +875,7 @@ test("cancelling the run confirmation by keyboard returns focus to Start Pi run 
       "/api/boards/board/cards/ready/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/ready/push-progress": null,
       "/api/boards/board/cards/ready/history": [],
+      "/api/boards/board/cards/ready/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/ready/comments": [],
       "/api/boards/board/cards/ready/auto-review": [],
     };
