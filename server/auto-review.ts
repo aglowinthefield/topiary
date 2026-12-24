@@ -1301,7 +1301,7 @@ export class AutoReview {
           this.board.handOffSendBack(run.id, "no rerun could be started");
           this.board.noteCard(
             card.id,
-            `The agent reviewer sent this back, but Topiary could not start the new attempt: ${message}. Run it again to apply the requested changes, or review it yourself.`,
+            `The agent reviewer sent this back, but Topiary could not start the new attempt: ${message}. Move the card to Ready to apply the requested changes, or review it yourself.`,
           );
           console.error(
             `Auto-review could not restart card ${card.id}: ${message}`,
@@ -1320,7 +1320,7 @@ export class AutoReview {
             : repair
               ? `The agent reviewer asked for changes to Topiary's automatic conflict repair, which goes to a person instead of another run:\n\n${findings}`
               : unproven
-                ? `The agent reviewer asked for changes, but the pull request merged without work Topiary could tie to a run, so a person decides whether to run the card again:\n\n${findings}`
+                ? `The agent reviewer asked for changes, but the pull request merged without work Topiary could tie to a run, so a person decides whether to move the card to Ready for another attempt:\n\n${findings}`
                 : `The agent reviewer asked for changes, and the card is out of reruns:\n\n${findings}`;
         this.board.finishAutoReview(
           run.id,

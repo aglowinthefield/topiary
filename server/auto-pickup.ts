@@ -76,7 +76,7 @@ export class AutoPickup {
           // A reviewer send-back that cannot start becomes a handoff, so the card's pull request carries the findings.
           const runId = this.board.listRuns(card.id)[0]?.id;
           if (kind === "send-back" && fresh.status === "review" && runId) this.board.handOffSendBack(runId, "no rerun could be started");
-          this.board.noteCard(card.id, `Topiary could not start the queued attempt: ${error instanceof Error ? error.message : String(error)}. Run it again, or review it yourself.`);
+          this.board.noteCard(card.id, `Topiary could not start the queued attempt: ${error instanceof Error ? error.message : String(error)}. Move the card to Ready to try again, or review it yourself.`);
         }
       });
     }

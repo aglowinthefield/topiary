@@ -18,7 +18,7 @@ after(async () => { await browser?.close(); await server?.close(); });
 const card = (id: string, title: string, status: string) =>
   ({ id, title, body: "", repo: "/tmp/repo", source: "manual", status, priority: 0, createdAt: "2026-01-01", updatedAt: "2026-01-01", turns: 1, turnsIncomplete: 0, attempts: 1, reviewRounds: 0, runAgent: "", reviewAgent: "" });
 
-test("a reviewed run with no diff shows its report as markdown findings and offers Accept findings instead of Approve", async () => {
+test("a reviewed run with no diff shows its report as markdown findings and offers Accept report instead of Approve", async () => {
   const page = await browser.newPage();
   const fingerprint = "a".repeat(64);
   let accepted: unknown = null;
@@ -49,13 +49,13 @@ test("a reviewed run with no diff shows its report as markdown findings and offe
     assert.equal(await findings.locator("code").innerText(), "token");
     assert.equal(await page.getByRole("button", { name: /^Approve/ }).count(), 0);
     page.once("dialog", dialog => void dialog.accept());
-    await page.getByRole("button", { name: "Accept findings" }).click();
+    await page.getByRole("button", { name: "Accept report" }).click();
     while (!accepted) await page.waitForTimeout(50);
     assert.deepEqual(accepted, { fingerprint });
   } finally { await page.close(); }
 });
 
-test("in the desktop app, Accept findings asks in the page because its webview has no confirm box", async () => {
+test("in the desktop app, Accept report asks in the page because its webview has no confirm box", async () => {
   const page = await browser.newPage();
   const fingerprint = "b".repeat(64);
   let accepted: unknown = null;
@@ -79,11 +79,11 @@ test("in the desktop app, Accept findings asks in the page because its webview h
     await page.goto(new URL("/board/board", url).href);
     await page.evaluate(() => { document.documentElement.dataset.desktop = "macos"; });
     await page.getByRole("button", { name: /Research card/ }).click();
-    await page.getByRole("button", { name: "Accept findings" }).click();
+    await page.getByRole("button", { name: "Accept report" }).click();
     await page.getByRole("button", { name: "Cancel" }).click();
     await page.waitForTimeout(300);
     assert.equal(accepted, null, "Cancel does nothing");
-    await page.getByRole("button", { name: "Accept findings" }).click();
+    await page.getByRole("button", { name: "Accept report" }).click();
     await page.getByRole("button", { name: "Continue" }).click();
     while (!accepted) await page.waitForTimeout(50);
     assert.deepEqual(accepted, { fingerprint });

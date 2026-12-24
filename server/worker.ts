@@ -424,7 +424,7 @@ export class Worker {
       tip = revParseOrEmpty(root, prMode ? "refs/remotes/origin/main" : "refs/heads/main");
       if (!tip) throw new Error(prMode
         ? "origin/main does not exist after fetching origin. Topiary starts cards on origin/main; check that the repository's default branch is main."
-        : "The repository has no local main branch. Topiary starts cards on main and merges them into it; create main, then run again.");
+        : "The repository has no local main branch. Topiary starts cards on main and merges them into it; create main, then start the card again.");
       if (kept && restoreWorktree(root, this.dataDir, card.id)) created = "restored";
       if (!existsSync(worktree)) { git("worker.start.worktree", root, "worktree", "add", "-b", branch, worktree, tip); created = "new"; }
       // A conflict repair merges main in as its task.

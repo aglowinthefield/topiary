@@ -35,7 +35,7 @@ test("github-pr Approve shows the drafted PR, flags a title the semantic check r
     await page.getByRole("button", { name: /Review card/ }).click();
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
     await page.getByText("Changed files (1)").waitFor();
-    await page.getByRole("button", { name: "Approve and open PR" }).click();
+    await page.getByRole("button", { name: "Open PR…" }).click();
     const dialog = page.getByRole("dialog", { name: "Open pull request" });
     const title = dialog.getByRole("textbox", { name: "Pull request title" });
     await title.waitFor();
@@ -46,16 +46,16 @@ test("github-pr Approve shows the drafted PR, flags a title the semantic check r
 
     await title.fill("feat(mobile): add a");
     await dialog.getByText('Unknown scope "mobile"; use one of web, api').waitFor();
-    assert.equal(await dialog.getByRole("button", { name: "Approve and open PR" }).isDisabled(), true);
+    assert.equal(await dialog.getByRole("button", { name: "Open PR" }).isDisabled(), true);
     await title.fill("fix(api): add a");
     await dialog.getByRole("textbox", { name: "Pull request body" }).fill("Edited body");
-    await dialog.getByRole("button", { name: "Approve and open PR" }).click();
+    await dialog.getByRole("button", { name: "Open PR" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sent.find(item => item.path.endsWith("/approve"))?.body, { fingerprint, title: "fix(api): add a", body: "Edited body" });
   } finally { await browser.close(); await server.close(); }
 });
 
-test("Approve and update PR pushes to the open PR without asking first", async () => {
+test("Push to PR pushes to the open PR without asking first", async () => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   const browser = await chromium.launch();
@@ -77,7 +77,7 @@ test("Approve and update PR pushes to the open PR without asking first", async (
         "/api/boards/board/cards/card/approval": { pending: false },
         "/api/boards/board/cards/card/comments": [],
         "/api/boards/board/cards/card/auto-review": [],
-        "/api/boards/board/cards/card/review": { fingerprint, files: [{ path: "a.ts", patch: "@@ -0,0 +1 @@\n+a\n" }] },
+        "/api/boards/board/cards/card/review": { fingerprint, pullRequestHead: "lacks", files: [{ path: "a.ts", patch: "@@ -0,0 +1 @@\n+a\n" }] },
         "/api/boards/board/cards/card/approve": { id: "card" },
       };
       if (!(path in data)) return route.fulfill({ json: [] });
@@ -88,7 +88,7 @@ test("Approve and update PR pushes to the open PR without asking first", async (
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
     await page.getByText("Changed files (1)").waitFor();
     const approved = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/approve"));
-    await page.getByRole("button", { name: "Approve and update PR #39" }).click();
+    await page.getByRole("button", { name: "Push to PR #39" }).click();
     await approved;
     assert.deepEqual(dialogs, []);
     assert.deepEqual(sent.find(item => item.path.endsWith("/approve"))?.body, { fingerprint });
@@ -128,9 +128,9 @@ test("the PR dialog shows the push's live hook output, then the refused push's e
     await page.getByRole("button", { name: /Review card/ }).click();
     await page.getByRole("tab", { name: /^Reviews?\b/ }).click();
     await page.getByText("Changed files (1)").waitFor();
-    await page.getByRole("button", { name: "Approve and open PR" }).click();
+    await page.getByRole("button", { name: "Open PR…" }).click();
     const dialog = page.getByRole("dialog", { name: "Open pull request" });
-    await dialog.getByRole("button", { name: "Approve and open PR" }).click();
+    await dialog.getByRole("button", { name: "Open PR" }).click();
     await dialog.getByText("Pushing topiary/card (the repository's pre-push hooks run first)").waitFor();
     await dialog.getByText(/==> knip: Unused files\nUnused exports \(1\)/).waitFor();
     push = { ...(push as object), finishedAt: new Date().toISOString(), error: "push failed" };

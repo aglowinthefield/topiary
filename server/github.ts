@@ -1661,7 +1661,7 @@ export class GitHubSync {
       const waiting = this.board.lifecycle.facts(card.id)?.feedbackRef;
       if (waiting?.source === "conflict" && this.board.getMergeFailure(card.id))
         return await this.retry(card, head, waiting, conflictRepairRefusal({ failed: card.conflictRepairFailures, total: card.conflictRepairs - 1 }), observed, true) ?? {};
-      return said(`The pull request still conflicts with main at ${short} and Topiary's automatic repair did not resolve it. Resolve it in the card worktree, or run the card again.`);
+      return said(`The pull request still conflicts with main at ${short} and Topiary's automatic repair did not resolve it. Resolve it in the card worktree, or move the card to Ready for another attempt.`);
     }
     const refusal = conflictRepairRefusal({ failed: card.conflictRepairFailures, total: card.conflictRepairs });
     // Declined earlier (out of rounds): the reason is already on the card and the PR. A decline from before failed
@@ -1705,7 +1705,7 @@ export class GitHubSync {
     // say) are not something a code change can fix. Leave it to the person who marks it ready.
     if (pr.isDraft) return { error: draftCi };
     console.log(`[sync ${repo}] card ${card.id.slice(0, 8)} PR #${pr.number} has failing CI: ${failures.map(check => check.name || check.context || "a check").join(", ").slice(0, 200)} (reworks ${card.ciReworks}/${maxCiReworks})`);
-    const limit = `CI is failing after ${maxCiReworks} automatic fix runs. Fix it in the card worktree and run again, or push to the PR yourself.`;
+    const limit = `CI is failing after ${maxCiReworks} automatic fix runs. Fix it in the card worktree and push, or move the card to Ready for another attempt.`;
     if (card.ciReworkSha === head) {
       // Sent back, but the fix run could not start (the board was at its run limit, say): try again if it still holds.
       const waiting = this.board.lifecycle.facts(card.id)?.feedbackRef;

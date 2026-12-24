@@ -166,7 +166,7 @@ function worktreeProblem(facts: WorktreeFacts, repo: string, worktree: string, c
  */
 export type ReviewSummary = { fingerprint: string; work: string; paths: string[]; patchChars: number | null; unsupported: boolean; base: string; tree: string };
 export type { ReviewDiff } from "../shared/api.js";
-import type { LocalMerge, MainRecovery, PushProgress, ReviewDiff } from "../shared/api.js";
+import type { LocalMerge, MainRecovery, PullRequestHead, PushProgress, ReviewDiff } from "../shared/api.js";
 /** An unattended approval's check or blocker refused the prepared merge (see `Unattended`); main did not move. */
 class MergeCheckError extends Error {}
 export class IntegrationConflictError extends Error {
@@ -711,16 +711,34 @@ export class Integration {
     return { fingerprint, onlyMainMoved: carried === tree };
   }
 
-  /** Notes how many files the card's reviewed run changes, so Review tiles can say Approve or Accept findings. Best effort. */
+  /** Notes how many files the card's reviewed run changes, so Review tiles can say Approve or Accept report. Best effort. */
   recordChangedFiles(card: Card): void {
     const run = this.board.listRuns(card.id)[0];
     if (card.status !== "review" || run?.status !== "review") return;
     try { this.board.recordChangedFiles(run.id, this.reviewSummary(card, false).paths.length); } catch { /* The tile just stays unlabeled. */ }
   }
 
-  review(card: Card): ReviewDiff {
+  review(card: Card): Pick<ReviewDiff, "fingerprint" | "files"> {
     const { fingerprint, files } = this.snapshot(card, true);
     return { fingerprint, files };
+  }
+  /** The review as the card dialog reads it, with where the card's open pull request stands against that work. */
+  async reviewWithPullRequest(card: Card, includeFiles: boolean): Promise<ReviewDiff> {
+    const { fingerprint, files, tree } = this.snapshot(card, includeFiles);
+    return { fingerprint, files, pullRequestHead: await this.pullRequestHead(card, tree) };
+  }
+  /** What Approve would find on the card's branch: see `remoteBranchState`, which decides again after a fetch. */
+  private async pullRequestHead(card: Card, tree: string): Promise<PullRequestHead | null> {
+    const pr = this.board.pullRequestHead(card.id);
+    if (!pr) return null;
+    try {
+      const { worktree } = this.location(card);
+      const [head, headTree] = (await readGit(worktree, "rev-parse", "HEAD", "HEAD^{tree}")).split("\n");
+      if (head === pr) return headTree === tree ? "same" : "lacks";
+      // Someone else's push that was never fetched has no commit here, so Git cannot say what it holds.
+      await readGit(worktree, "cat-file", "-e", `${pr}^{commit}`);
+      return await isAncestorAsync(worktree, pr, head) ? "lacks" : "ahead";
+    } catch { return null; }
   }
 
   // A merge parent proves the branch was deliberately integrated. An old, unchanged

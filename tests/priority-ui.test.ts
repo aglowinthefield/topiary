@@ -23,6 +23,7 @@ test("lanes sort by priority, non-zero cards show their number, and details can 
       "/api/boards/board/cards/low/approval": { pending: false },
       "/api/boards/board/cards/low/push-progress": null,
       "/api/boards/board/cards/low/history": [],
+      "/api/boards/board/cards/low/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/low/comments": [],
       "/api/boards/board/cards/low/auto-review": [],
     };

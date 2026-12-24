@@ -21,6 +21,7 @@ test("Close without merging offers one-click reasons, a note for Other, and clos
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/review": { fingerprint: "a".repeat(64), files: [] },
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/status": { draining: false, activeRuns: 0 },
@@ -37,7 +38,8 @@ test("Close without merging offers one-click reasons, a note for Other, and clos
     await page.getByRole("button", { name: /Backfill/ }).click();
     const dialog = page.getByTestId("close-card-dialog");
     const open = async () => {
-      await page.getByRole("button", { name: "Close without merging" }).click();
+      await page.getByRole("button", { name: /^Status: / }).click();
+      await page.getByRole("menuitem", { name: /^Close without merging/ }).click();
       await dialog.waitFor();
     };
     // Waits on the close request itself and returns the body it sent.

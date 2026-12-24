@@ -457,7 +457,7 @@ export const api = {
       fingerprint: z
         .string()
         .optional()
-        .describe("Present (any value) to get only the fingerprint."),
+        .describe("Present (any value) to leave the diff out."),
     },
     responses: {
       200: z.union([reviewDiff, reviewFingerprint]),

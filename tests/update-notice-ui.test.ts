@@ -32,6 +32,7 @@ async function openApp(status: Record<string, unknown>, onUpdate?: () => unknown
     if (path.endsWith("/approval")) return route.fulfill({ json: { pending: false } });
     if (path.endsWith("/push-progress")) return route.fulfill({ json: null });
     if (path.endsWith("/history")) return route.fulfill({ json: [] });
+    if (path.endsWith("/discussion")) return route.fulfill({ json: { messages: [], pending: false } });
     assert.ok(path in data, `Unexpected API request: ${path}`);
     await route.fulfill({ json: data[path] });
     if (path === "/api/status") statusServed();

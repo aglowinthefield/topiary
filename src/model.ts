@@ -199,7 +199,7 @@ export const countKey = (card: Card): CountKey =>
 
 /**
  * Lanes a board card can be dragged to. Mirrors the card's own buttons: Move to Ready or Triage,
- * Mark done (never-run cards only), Start or Run again, Archive, and Restore to Done. Moves that need
+ * Mark done (never-run cards only), Start, Archive, and Restore to Done. Moves that need
  * a diff review, an approval, or a worktree check (Review, Interrupted, Reopen) stay as buttons.
  */
 export function dropTargets(card: Card): Status[] {
@@ -254,7 +254,7 @@ export const readyCompanions = (card: Card, cards: Card[]): Card[] => {
 /** A file attached to a card, or to one of its discussion messages (`messageId`). */
 export type { Attachment };
 
-/** One message in a card's Discuss chat; "error" is a failed agent reply. */
+/** One message in a card's conversation; "error" is a failed agent reply. */
 export type { DiscussionMessage };
 
 /**

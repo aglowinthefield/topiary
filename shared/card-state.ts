@@ -1,7 +1,7 @@
 // Where a card stands, as the UI and the CLI (scripts/cli-*.mjs) both show it. The CLI loads this file through Node's
 // type stripping, so import only types here: a value import would need a ".ts" specifier Node can resolve.
 import type { Card, CardStatus, ReviewAction, ReviewWait } from "./wire.js";
-import type { RepoBoard, RunningItem } from "./api.js";
+import type { PullRequestHead, RepoBoard, RunningItem } from "./api.js";
 
 /**
  * Whether Approve merges a board's cards into local main: not on a pull-request board, and not where GitHub's main
@@ -14,6 +14,9 @@ export const mergesLocally = (board: {
 }): boolean =>
   board.integration !== "github-pr" &&
   !(board.githubMainProtected && !board.integrationChosen);
+
+/** The longest text one message to the agent holds, whether it asks something or requests changes. */
+export const messageLimit = 4000;
 
 type CardRef = { id: string; title: string };
 /** What Approve all did: the cards it merged, the card it stopped at and why, and the cards it did not merge. */
@@ -62,7 +65,7 @@ export async function approveInOrder<T extends CardRef & { updatedAt: string }>(
 
 export const reviewActionLabels: Record<ReviewAction, string> = {
   pr_ready: "PR ready",
-  accept_findings: "Accept findings",
+  accept_findings: "Accept report",
   agent_approved: "Agent approved",
   needs_you: "Needs you",
   changes_requested: "Changes requested",
@@ -360,4 +363,125 @@ export function runningView(
       prs,
     },
   };
+}
+
+/** What Approve does to a card, for the button's name and the line beside it. */
+export type ApproveAction = {
+  /** `none`: a run that changed no files leaves nothing to approve while its pull request is open. */
+  kind: "accept" | "merge" | "open" | "pull-request" | "none";
+  label: string;
+  says: string;
+};
+
+/**
+ * What the approve action does, named after its result. The web app and `topiary tui` both show it. `review` is null
+ * until the review has loaded. A draft state or pull request head nobody has read yet gets words true either way.
+ */
+export function approveAction(
+  board: {
+    integration?: string;
+    autoMergeEnabled?: boolean;
+    mergeMethod?: string | null;
+  },
+  card: Pick<Card, "prState" | "prNumber"> &
+    Partial<Pick<Card, "prDraft" | "prOverrideUrl" | "reviewAction">>,
+  review: { files?: unknown[]; pullRequestHead?: PullRequestHead } | null,
+): ApproveAction {
+  const pr = `PR #${card.prNumber}`,
+    open = card.prState === "OPEN";
+  const count = review?.files?.length;
+  const files =
+    count === undefined
+      ? "the reviewed work"
+      : `${count} changed file${count === 1 ? "" : "s"}`;
+  if (
+    count === 0 ||
+    (count === undefined && card.reviewAction === "accept_findings")
+  )
+    return open
+      ? {
+          kind: "none",
+          label: "",
+          says: `This run changed no files and ${pr} is still open. Close the card, or say what to change.`,
+        }
+      : {
+          kind: "accept",
+          label: "Accept report",
+          says: "Moves the card to Done. No files changed, so nothing merges.",
+        };
+  if (board.integration !== "github-pr")
+    return {
+      kind: "merge",
+      label: "Merge into local main",
+      says: `Commits ${files}, merges into main on this machine and moves the card to Done.`,
+    };
+  // Only a board whose pull requests merge directly, with automatic merging off, leaves the merge to a person.
+  const merges = board.autoMergeEnabled
+    ? "Topiary may merge it once its checks pass."
+    : board.mergeMethod === "direct"
+      ? "This doesn't merge it."
+      : board.mergeMethod
+        ? "The merge queue may merge it after that."
+        : "";
+  const say = (...parts: string[]) => parts.filter(Boolean).join(" ");
+  if (!open)
+    return {
+      kind: "open",
+      label: "Open PR…",
+      says: say(
+        `Opens a pull request with ${files}. You can edit its title and description first.`,
+        merges,
+      ),
+    };
+  const act = (label: string, ...says: string[]): ApproveAction => ({
+    kind: "pull-request",
+    label,
+    says: say(...says),
+  });
+  // Approve works on the card's own branch, which a pull request linked by hand need not come from.
+  if (card.prOverrideUrl)
+    return act(
+      "Push card branch",
+      `Pushes ${files} to the card's own branch, then updates that branch's pull request or opens one.`,
+      merges,
+    );
+  const draft = card.prDraft ?? null,
+    head = review?.pullRequestHead ?? null;
+  if (head === "ahead")
+    return act(
+      `Update from ${pr}`,
+      `${pr} has commits this card doesn't. Brings them into the card's worktree for you to review, and pushes nothing.`,
+    );
+  if (head === "same")
+    return draft
+      ? act(
+          `Mark ${pr} ready`,
+          "Takes the pull request out of draft. It already has this work.",
+          merges,
+        )
+      : act(
+          `Approve ${pr}`,
+          "The pull request already has this work.",
+          draft === null ? "Marks it ready if it is a draft." : "",
+          merges,
+        );
+  const ready =
+    draft === null
+      ? "Marks it ready if it is a draft."
+      : draft
+        ? "Marks it ready too."
+        : "";
+  return head === "lacks"
+    ? act(
+        `Push to ${pr}`,
+        `Pushes ${files} to the pull request.`,
+        ready,
+        merges,
+      )
+    : act(
+        `Approve ${pr}`,
+        "Pushes any reviewed work the pull request doesn't have yet.",
+        ready,
+        merges,
+      );
 }

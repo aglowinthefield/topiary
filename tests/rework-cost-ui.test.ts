@@ -21,6 +21,7 @@ test("card details split the cost by kind and the tile marks the attempt count w
       "/api/boards/board/cards/churned/approval": { pending: false },
       "/api/boards/board/cards/churned/push-progress": null,
       "/api/boards/board/cards/churned/history": [],
+      "/api/boards/board/cards/churned/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/churned/comments": [],
       "/api/boards/board/cards/churned/auto-review": [],
     };

@@ -12,7 +12,7 @@ export function discussionPrompt(card: Card, run: Run | undefined, history: Disc
   return [
     "You are discussing a Topiary card with the operator. This is a conversation about the work, not a work run.",
     "Answer questions, explain what was done and why, and suggest next steps. You may read files and run read-only commands to check facts.",
-    "Do NOT edit, create or delete files, commit, push, or change the card. If the operator wants changes, tell them to request changes or run the card again.",
+    "Do NOT edit, create or delete files, commit, push, or change the card. If the operator wants changes, tell them to write what to change and press Request changes.",
     `Card: ${card.title} (status: ${card.status})`,
     card.body.trim() ? `Card description:\n${card.body}` : "",
     run ? `Latest attempt: #${run.attempt}, ${run.status}${run.error ? `, error: ${run.error.slice(0, 500)}` : ""}` : "No attempt has run yet.",

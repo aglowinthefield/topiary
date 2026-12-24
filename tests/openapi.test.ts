@@ -324,10 +324,10 @@ const bodies: Partial<Record<Key, Examples>> = {
       { fingerprint, path: "src/a.ts", line: 3, body: "  " },
       { fingerprint, path: "src/a.ts", line: 1.5, body: "Rename this" },
       { fingerprint: "x", path: "src/a.ts", line: 3, body: "Rename this" },
-      { fingerprint, path: "src/a.ts", line: 3, body: "x".repeat(1001) },
+      { fingerprint, path: "src/a.ts", line: 3, body: "x".repeat(4001) },
     ],
     described: [
-      { value: { fingerprint, path: "src/a.ts", line: 3, body: emoji.repeat(501) }, server: false, rule: utf16(1000) },
+      { value: { fingerprint, path: "src/a.ts", line: 3, body: emoji.repeat(2001) }, server: false, rule: utf16(4000) },
       { value: { fingerprint, path: emoji.repeat(501), line: 3, body: "Rename this" }, server: false, rule: utf16(1000) },
     ],
     // A comment without a path goes to Board with line 0, whatever line was sent.

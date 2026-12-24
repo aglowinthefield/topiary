@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "./vite.js";
 
-test("a card with an open pull request offers no Accept findings, and Close says the pull request stays open", async () => {
+test("a card with an open pull request offers no Accept report, and Close says the pull request stays open", async () => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   const browser = await chromium.launch();
@@ -27,7 +27,7 @@ test("a card with an open pull request offers no Accept findings, and Close says
       if (path.endsWith("/review")) return route.fulfill({ json: { fingerprint: "a".repeat(64), files: path.includes("/unchanged/") ? [] : [file] } });
       await route.fulfill({ json: path in data ? data[path] : [] });
     });
-    const accept = page.getByRole("button", { name: "Accept findings" }), dialog = page.getByTestId("close-card-dialog");
+    const accept = page.getByRole("button", { name: "Accept report" }), dialog = page.getByTestId("close-card-dialog");
     /** Opens a card once its review has loaded, which is what the footer's buttons depend on. */
     const open = async (id: string) => {
       const loaded = page.waitForResponse(response => response.url().endsWith(`/cards/${id}/review`));
@@ -39,12 +39,14 @@ test("a card with an open pull request offers no Accept findings, and Close says
     for (const [id, number] of [["changed", 7], ["unchanged", 8]] as const) {
       await open(id);
       assert.equal(await accept.count(), 0, id);
-      await page.getByRole("button", { name: "Close without merging" }).click();
+      await page.getByRole("button", { name: /^Status: / }).click();
+      await page.getByRole("menuitem", { name: /^Close without merging/ }).click();
       assert.match(await dialog.innerText(), new RegExp(`Pull request #${number} stays open and can still merge`));
     }
     await open("no-pr");
     assert.equal(await accept.count(), 0, "changed files");
-    await page.getByRole("button", { name: "Close without merging" }).click();
+    await page.getByRole("button", { name: /^Status: / }).click();
+    await page.getByRole("menuitem", { name: /^Close without merging/ }).click();
     assert.doesNotMatch(await dialog.innerText(), /pull request/i);
 
     // Today closes a stale review from its row, with a confirmation of its own.

@@ -5822,7 +5822,7 @@
             "name": "fingerprint",
             "in": "query",
             "required": false,
-            "description": "Present (any value) to get only the fingerprint.",
+            "description": "Present (any value) to leave the diff out.",
             "schema": {
               "type": "string"
             }
@@ -5840,6 +5840,21 @@
                       "properties": {
                         "fingerprint": {
                           "type": "string"
+                        },
+                        "pullRequestHead": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "same",
+                                "lacks",
+                                "ahead"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         },
                         "files": {
                           "type": "array",
@@ -5866,6 +5881,7 @@
                       },
                       "required": [
                         "fingerprint",
+                        "pullRequestHead",
                         "files"
                       ],
                       "additionalProperties": false
@@ -5875,10 +5891,26 @@
                       "properties": {
                         "fingerprint": {
                           "type": "string"
+                        },
+                        "pullRequestHead": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "same",
+                                "lacks",
+                                "ahead"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
-                        "fingerprint"
+                        "fingerprint",
+                        "pullRequestHead"
                       ],
                       "additionalProperties": false
                     }
@@ -6482,9 +6514,9 @@
                   },
                   "body": {
                     "type": "string",
-                    "maxLength": 1000,
+                    "maxLength": 4000,
                     "pattern": "\\S",
-                    "description": "At most 1000 UTF-16 code units: a character outside the Basic Multilingual Plane, such as most emoji, counts as 2."
+                    "description": "At most 4000 UTF-16 code units: a character outside the Basic Multilingual Plane, such as most emoji, counts as 2."
                   }
                 },
                 "required": [
@@ -9043,6 +9075,12 @@
           "prUnresolvedThreads": {
             "type": "number"
           },
+          "prDraft": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "conflictRepairs": {
             "type": "number"
           },
@@ -9146,6 +9184,7 @@
           "prPushedRunId",
           "prCiPending",
           "prUnresolvedThreads",
+          "prDraft",
           "conflictRepairs",
           "conflictRepairFailures",
           "conflictRepairRunId",

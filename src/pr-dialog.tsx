@@ -207,7 +207,7 @@ export function PullRequestDialog({
                 type="submit"
                 disabled={busy || !!titleProblem}
               >
-                Approve and open PR
+                Open PR
               </Button>
             </div>
           </form>

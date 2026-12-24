@@ -7,7 +7,6 @@ import {
   Maximize2,
   Minimize2,
   Pencil,
-  Square,
 } from "lucide-react";
 import { api } from "./api.js";
 import {
@@ -18,14 +17,27 @@ import {
 } from "./attempts.js";
 import { CardHistory, type CardHistoryEntry } from "./card-history.js";
 import { CardAttachments, RunAttachments } from "./attachments.js";
-import { DiscussionPanel } from "./discussion.js";
+import {
+  CardStatusMenu,
+  statusLabel,
+  type StatusMove,
+} from "./card-status-menu.js";
+import {
+  Conversation,
+  MessageBox,
+  changesText,
+  messageRefusal,
+  saysClass,
+  useDiscussion,
+  type Message,
+} from "./discussion.js";
 import { CardLinks, Markdown } from "./markdown-view.js";
 import { formatRoute } from "./route.js";
 import { Button } from "./components/ui/button";
 import { Badge, type Tone } from "./components/ui/badge";
 import { Card as HouseCard } from "./components/ui/card";
 import { Checkbox } from "./components/ui/checkbox";
-import { Input, Select, Textarea } from "./components/ui/input";
+import { Input, Select } from "./components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "./components/ui/navigation";
 import {
   Dialog,
@@ -47,7 +59,7 @@ import {
   reviewActionLabels,
   type AutoReviewJob,
   type TopiarySettings,
-  statusTone,
+  type Board,
   type Card,
   type MergeConflict,
   type ReviewComment,
@@ -58,7 +70,6 @@ import {
 import { MainReset, type MainRecovery } from "./local-merges.js";
 import type {
   ApprovalState,
-  DraftProgress,
   Published,
   ReviewFingerprint,
 } from "../shared/api.js";
@@ -76,11 +87,12 @@ import {
   type PushProgress,
 } from "./push-progress.js";
 import { confirmAction, confirmRun } from "./confirm.js";
+import { approveAction, reviewWaitText } from "../shared/card-state.js";
 
 type Props = {
   boardId: string;
-  /** The board's integration mode; github-pr approves by opening a pull request. */
-  integration?: "local" | "github-pr";
+  /** The card's board, for what Approve does and whether pickup starts Ready cards. */
+  board: Board | undefined;
   card: Card | undefined;
   /** The cards on this card's board that the page has loaded, for naming and choosing dependencies. */
   boardCards: Card[];
@@ -100,9 +112,11 @@ type Props = {
   queue?: { position: number; total: number; onNext: () => void };
 };
 
+const noMessage: Message = { text: "", files: [], uploading: false };
+
 export function CardDetails({
   boardId,
-  integration = "local",
+  board,
   card,
   boardCards,
   onOpenCard,
@@ -118,6 +132,8 @@ export function CardDetails({
   queue,
 }: Props) {
   const cardId = card?.id;
+  const conflict = mergeConflict?.cardId === cardId ? mergeConflict : undefined;
+  const integration = board?.integration ?? "local";
   const [runs, setRuns] = useState<Run[]>([]);
   const [comments, setComments] = useState<ReviewComment[]>([]);
   const [autoJobs, setAutoJobs] = useState<AutoReviewJob[]>([]);
@@ -148,12 +164,15 @@ export function CardDetails({
   const [closing, setClosing] = useState(false);
   const [expandedDetails, setExpandedDetails] = useState(false);
   const [tab, setTab] = useState<
-    "overview" | "reviews" | "attempts" | "discuss" | "details"
+    "overview" | "reviews" | "attempts" | "details"
   >("overview");
-  const [reply, setReply] = useState("");
+  const [message, setMessage] = useState<Message>(noMessage);
+  /** The person asked something here, so the conversation follows the answer. */
+  const [asked, setAsked] = useState(false);
   useEffect(() => {
     setTab("overview");
-    setReply("");
+    setMessage(noMessage);
+    setAsked(false);
   }, [cardId]);
   const [sideWidth, setSideWidth] = useState(
     () => Number(localStorage.getItem("topiary-side-width")) || 900,
@@ -174,8 +193,6 @@ export function CardDetails({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [prDialog, setPrDialog] = useState(false);
-  // A PR draft already started for this diff (before a close or refresh): the button reopens it.
-  const [draftStarted, setDraftStarted] = useState(false);
   const [reload, setReload] = useState(0);
   const refresh = () => {
     setReload((value) => value + 1);
@@ -280,8 +297,17 @@ export function CardDetails({
         `/boards/${boardId}/cards/${cardId}/review?fingerprint`,
       )
         .then((next) => {
-          if (active && next.fingerprint !== loadedFingerprint)
-            setReviewStale(true);
+          if (!active) return;
+          if (next.fingerprint !== loadedFingerprint) setReviewStale(true);
+          // The same work, but a push or a sync may have changed what its pull request holds.
+          else
+            setReview(
+              (previous) =>
+                previous && {
+                  ...previous,
+                  pullRequestHead: next.pullRequestHead,
+                },
+            );
         })
         .catch(() => {});
     }, 4000);
@@ -291,23 +317,6 @@ export function CardDetails({
     };
   }, [boardId, cardId, loadedFingerprint]);
   const currentReview = review?.cardId === cardId ? review : null;
-  const reviewFingerprint = currentReview?.fingerprint;
-  useEffect(() => {
-    setDraftStarted(false);
-    if (!cardId || !reviewFingerprint || !boardId) return;
-    let current = true;
-    // Older servers name the diff a draft was started for; current ones leave it out, so only the dialog sets it.
-    api<DraftProgress & { fingerprint?: string | null }>(
-      `/boards/${boardId}/cards/${cardId}/pr-draft`,
-    )
-      .then((job) => {
-        if (current) setDraftStarted(job.fingerprint === reviewFingerprint);
-      })
-      .catch(() => {});
-    return () => {
-      current = false;
-    };
-  }, [boardId, cardId, reviewFingerprint]);
   const currentComments = comments.filter((item) => item.cardId === cardId);
   /** A run's job as the person sees it: the confirmed list with any unsaved ticks over it. */
   const shownJob = (job: AutoReviewJob | undefined) => {
@@ -343,10 +352,6 @@ export function CardDetails({
     currentComments.some(
       (item) => item.runId === runs[0]?.id && item.state === "requested",
     );
-  const reviewDecisionPending =
-    card?.status === "review" &&
-    !changesRequested &&
-    !(mergeConflict && card.id === mergeConflict.cardId);
   // While a push runs (Approve, or an automatic CI fix), follow its output more often than the 2s board poll.
   const pushing = !!pushProgress && !pushProgress.finishedAt;
   useEffect(() => {
@@ -369,7 +374,7 @@ export function CardDetails({
   const side = settings?.cardDetailsLayout === "side";
   /** The agent review of the latest attempt, whose checks a person ticks before deciding. */
   const latestJob = shownJob(autoJobs.find((job) => job.runId === runs[0]?.id));
-  /** Close and Accept findings wait for the agent review of the latest attempt, as the server does. */
+  /** Close and Accept report wait for the agent review of the latest attempt, as the server does. */
   const reviewRunning = latestJob?.state === "running";
   const report =
     card &&
@@ -498,6 +503,229 @@ export function CardDetails({
       setBusy(false);
     }
   };
+  const discussion = useDiscussion(boardId, cardId, onError);
+  const fail = (message: string) => {
+    setError(message);
+    onError(message);
+  };
+  const path = `/boards/${boardId}/cards/${cardId}`;
+  const post = <T,>(route: string, input?: unknown) =>
+    api<T>(`${path}/${route}`, {
+      method: "POST",
+      body: input === undefined ? undefined : JSON.stringify(input),
+    });
+  const setStatus = (status: Status) =>
+    action(() => post("status", { status }));
+  const drafts = currentComments.filter(
+    (item) => item.runId === runs[0]?.id && item.state === "draft",
+  );
+  const written = !!message.text.trim() || message.files.length > 0;
+  const olderDrafts =
+    currentReview &&
+    drafts.some((item) => item.fingerprint !== currentReview.fingerprint)
+      ? "Remove draft comments on older diffs in the Review tab first."
+      : "";
+  /** Why Topiary can't take changes on this review now, as the server would say. */
+  const changesRefusal = approvalPending
+    ? "Approval is in progress. Withdraw it to request changes."
+    : changesRequested
+      ? "Changes are already requested. Move the card to Ready to send them."
+      : reviewRunning
+        ? "You can request changes once the agent review finishes."
+        : reviewError
+          ? "Topiary could not load the review, so it can't take changes yet."
+          : !currentReview
+            ? "Wait for the review to load."
+            : olderDrafts;
+  /** Saves the message as a draft comment on the whole card. From then on it is a draft, so a retry never sends it twice. */
+  const saveMessage = async (fingerprint: string) => {
+    if (!written) return;
+    const saved = await post<ReviewComment>("comments", {
+      fingerprint,
+      path: "",
+      line: 0,
+      body: changesText(message),
+    });
+    setComments((previous) => [...previous, saved]);
+    setMessage(noMessage);
+  };
+  const requestChanges = () =>
+    action(async () => {
+      if (!currentReview) return;
+      const { fingerprint } = currentReview;
+      await saveMessage(fingerprint);
+      setComments(
+        await post<ReviewComment[]>("request-changes", { fingerprint }),
+      );
+    });
+  const ask = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await discussion.ask(
+        message.text.trim(),
+        message.files.map((item) => item.id),
+      );
+      setMessage(noMessage);
+      setAsked(true);
+      setTab("overview");
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  /** The server sends the review's draft comments with the move, so an unsent message goes along as one. */
+  const moveToReady = () =>
+    action(async () => {
+      if (readyRefusal) throw new Error(readyRefusal);
+      if (unsent && currentReview) await saveMessage(currentReview.fingerprint);
+      return post("status", { status: "ready" });
+    });
+  const start = async () => {
+    if (
+      settings?.confirmRunStart &&
+      !(await confirmRun(
+        "Start Pi on this card? This run may use paid model tokens.",
+      ))
+    )
+      return;
+    void action(() => post("start"));
+  };
+  const approve = approveAction(
+    board ?? {},
+    card ?? { prState: null, prNumber: null },
+    currentReview,
+  );
+  const approveRefusal = !card
+    ? ""
+    : reviewRunning
+      ? "You can approve once the agent review finishes."
+      : approve.kind === "accept" && approvalPending
+        ? "Approval is in progress."
+        : // The open PR already holds this run's work; Approve returns once a newer run exists.
+          approve.kind === "pull-request" &&
+            !card.prOverrideUrl &&
+            card.reviewWait
+          ? `${reviewWaitText(card)}. You can approve the next attempt.`
+          : "";
+  const runApprove = async () => {
+    if (!card || !currentReview) return;
+    const { fingerprint } = currentReview;
+    if (approve.kind === "accept") {
+      if (
+        await confirmAction(
+          "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
+        )
+      )
+        void action(() => post("accept-findings", { fingerprint }));
+      return;
+    }
+    // A new PR's title and body are drafted from the repository's rules and edited in a dialog.
+    if (approve.kind === "open") {
+      setError("");
+      setPrDialog(true);
+      return;
+    }
+    // Updating an open PR only pushes the card's branch, and the button names the PR, so only a local merge asks first.
+    if (
+      approve.kind === "merge" &&
+      !(await confirmAction(
+        `Approve the reviewed diff and merge into local main for ${card.repo}? This commits unignored files. Git refuses to overwrite conflicting local changes. Topiary checks Git conflicts and whitespace, but does not run tests or push.`,
+      ))
+    )
+      return;
+    onConflict(null);
+    void action(() => post("approve", { fingerprint }));
+  };
+  const readySays = card?.blocked
+    ? "Waits in Ready until the cards it depends on are Done."
+    : board?.autoPickupEnabled
+      ? "Runs again with the same task when an agent is free."
+      : "Waits in Ready until you start it.";
+  const held = reviewRunning
+    ? "Wait for the agent review to finish."
+    : approvalPending
+      ? "Approval is in progress. Withdraw it first."
+      : "";
+  const unsent = written && card?.status === "review";
+  // The server starts no attempt in a session the provider rejected, and only a Failed card can recover from one.
+  const mustRecover =
+    card?.status === "failed" && runs[0]?.failureKind === "invalid-history";
+  /** Why the card can't move to Ready now. The move sends everything in the message box or doesn't happen. */
+  const readyRefusal =
+    held ||
+    (mustRecover
+      ? "The provider rejected this card's session. Recover it in a fresh session instead."
+      : card?.status !== "review"
+        ? ""
+        : messageRefusal(message) ||
+          (unsent && changesRequested
+            ? "Changes are already requested, so your message can't go with them. Clear the message box first."
+            : unsent && reviewError
+              ? "Topiary could not load the review, so it can't send your message. Clear the message box first."
+              : (unsent || drafts.length) && !currentReview && !reviewError
+                ? "Wait for the review to load."
+                : (unsent || drafts.length) && reviewStale
+                  ? "The work changed since this diff loaded. Reload it in the Review tab first."
+                  : olderDrafts));
+  const statusMoves: StatusMove[] =
+    card?.status === "review" || card?.status === "failed"
+      ? [
+          {
+            label: "Move to Ready",
+            says:
+              readyRefusal ||
+              (unsent || drafts.length
+                ? `${readySays} Your unsent message and draft comments go to Pi.`
+                : readySays),
+            disabled: busy || !!readyRefusal,
+            onSelect: () => void moveToReady(),
+          },
+          {
+            label: "Close without merging",
+            says:
+              held ||
+              (card.prState === "OPEN"
+                ? "Moves to Done. The pull request stays open."
+                : "Moves to Done. The work stays in its worktree."),
+            disabled: busy || !!held,
+            onSelect: () => setClosing(true),
+          },
+        ]
+      : card?.status === "running" && runs[0]
+        ? [
+            {
+              label: "Stop run",
+              says: "Ends this attempt. Its work is kept.",
+              disabled: busy,
+              onSelect: () => void action(() => post("stop")),
+            },
+          ]
+        : [];
+  const fixConflict = card && conflict && !card.startQueued && (
+    <Button
+      variant="main"
+      disabled={
+        busy ||
+        !settings ||
+        card.blocked ||
+        (card.status === "review" &&
+          (approvalPending ||
+            card.reviewWait === "github" ||
+            reviewRunning ||
+            drafts.length > 0))
+      }
+      title={
+        card.blocked
+          ? "Waiting on unfinished cards. Start this card after they are Done."
+          : undefined
+      }
+      onClick={() => void start()}
+    >
+      <span className="text-base">✳</span> Fix conflict with Pi
+    </Button>
+  );
   return (
     <CardLinks.Provider
       value={{
@@ -543,10 +771,10 @@ export function CardDetails({
           }
           className={
             expandedDetails
-              ? "left-0 top-[var(--titlebar-h)] h-[calc(100dvh_-_var(--titlebar-h))] max-h-[calc(100dvh_-_var(--titlebar-h))] w-screen translate-0 rounded-none"
+              ? "flex flex-col overflow-hidden p-0 left-0 top-[var(--titlebar-h)] h-[calc(100dvh_-_var(--titlebar-h))] max-h-[calc(100dvh_-_var(--titlebar-h))] w-screen translate-0 rounded-none"
               : side
-                ? "right-0 left-auto top-[var(--titlebar-h)] h-[calc(100dvh_-_var(--titlebar-h))] max-h-[calc(100dvh_-_var(--titlebar-h))] w-screen translate-0 rounded-none lg:w-[min(var(--card-width),95vw)] origin-right"
-                : "h-[90vh] w-[min(94vw,750px)]"
+                ? "flex flex-col overflow-hidden p-0 right-0 left-auto top-[var(--titlebar-h)] h-[calc(100dvh_-_var(--titlebar-h))] max-h-[calc(100dvh_-_var(--titlebar-h))] w-screen translate-0 rounded-none lg:w-[min(var(--card-width),95vw)] origin-right"
+                : "flex h-[90vh] w-[min(94vw,750px)] flex-col overflow-hidden p-0"
           }
         >
           {side && !expandedDetails && (
@@ -588,1022 +816,766 @@ export function CardDetails({
               className="absolute inset-y-0 left-0 hidden w-2 cursor-ew-resize bg-transparent hover:bg-primary/30 focus-visible:bg-primary/40 lg:block"
             />
           )}
-          <div className="flex items-start gap-2 pr-7">
-            <DialogTitle className="text-xl font-semibold tracking-tight">
-              {card?.title}
-            </DialogTitle>
-            {card && card.status !== "running" && (
-              <Button
-                variant="text"
-                size="sm"
-                className="size-7 shrink-0 px-0"
-                disabled={busy}
-                aria-label="Edit title and description"
-                title="Edit title and description. Runs and reviews do not change."
-                onClick={() => onEdit(card)}
-              >
-                <Pencil size={14} />
-              </Button>
-            )}
-          </div>
-          <DialogDescription className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-            {card && (
-              <Badge
-                tone={statusTone[card.status]}
-                hollow={card.status === "running"}
-              >
-                {statusLabel(card.status)}
-              </Badge>
-            )}
-            {card &&
-              card.reviewAction &&
-              card.reviewAction !== "pr_ready" &&
-              card.reviewAction !== "accept_findings" &&
-              needsYourReview(card) && (
-                <Badge tone="success" data-testid="review-action-chip">
-                  {reviewActionLabels[card.reviewAction]}
-                </Badge>
-              )}
-            {card && <SendBackBadge card={card} jobs={autoJobs} />}
-            <span title={card?.repo} className="small-print text-ink-muted">
-              {card?.repo.split("/").filter(Boolean).pop()}
-            </span>
-          </DialogDescription>
-          {queue && (
-            <HouseCard className="mt-3 flex items-center gap-3 py-1.5 text-xs">
-              <span
-                role="status"
-                aria-label="Review queue"
-                className="small-print text-ink-muted"
-              >
-                Reviewing{" "}
-                <strong className="text-ink">
-                  {queue.position} of {queue.total}
-                </strong>
-              </span>
-              <Button
-                size="sm"
-                variant="text"
-                className="ml-auto"
-                onClick={queue.onNext}
-              >
-                {queue.position < queue.total ? "Next card" : "Finish"}
-              </Button>
-            </HouseCard>
-          )}
-          {card && (
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              {card && (
-                <label className="flex items-center gap-2 text-xs text-ink-muted">
-                  Priority
-                  <Input
-                    aria-label="Card priority"
-                    type="number"
-                    min={PRIORITY_MIN}
-                    max={PRIORITY_MAX}
-                    step={1}
-                    key={card.priority ?? 0}
-                    defaultValue={card.priority ?? 0}
-                    disabled={busy || card.status === "running"}
-                    title={
-                      card.status === "running"
-                        ? "Priority cannot change while a run is active"
-                        : "Auto pickup starts higher-priority Ready cards first (-100 to 100)"
-                    }
-                    onBlur={(event) => {
-                      const priority = parsePriorityInput(event.target.value);
-                      if (
-                        priority === null ||
-                        priority === (card.priority ?? 0)
-                      ) {
-                        event.target.value = String(card.priority ?? 0);
-                        return;
-                      }
-                      void action(() =>
-                        api<Card>(`/boards/${boardId}/cards/${card.id}`, {
-                          method: "PATCH",
-                          body: JSON.stringify({
-                            title: card.title,
-                            body: card.body,
-                            priority,
-                          }),
-                        }),
-                      );
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") event.currentTarget.blur();
-                    }}
-                    className="h-7 w-20 text-xs"
-                  />
-                </label>
-              )}
-              <Button
-                size="sm"
-                variant="text"
-                className="ml-auto"
-                onClick={() => setExpandedDetails((value) => !value)}
-              >
-                {expandedDetails ? (
-                  <>
-                    <Minimize2 size={13} /> Exit full screen
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 size={13} /> Expand
-                  </>
-                )}
-              </Button>
-            </div>
-          )}
-          {mergeConflict && card?.id === mergeConflict.cardId && (
-            <MergeConflictPanel
-              conflict={mergeConflict}
-              onDismiss={() =>
-                void action(async () => {
-                  await api(
-                    `/boards/${boardId}/cards/${mergeConflict.cardId}/conflict`,
-                    { method: "DELETE" },
-                  );
-                  onConflict(null);
-                })
-              }
-            />
-          )}
-          {card && mainRecovery && (
-            <MainReset
-              boardId={boardId}
-              main={mainRecovery}
-              onError={(message) => {
-                setError(message);
-                onError(message);
-              }}
-              onReset={(main) => {
-                setMainRecovery(main);
-                refresh();
-              }}
-            />
-          )}
-          {card &&
-            integration === "github-pr" &&
-            card.status === "done" &&
-            card.locallyMerged && (
-              <HouseCard className="mt-4 text-xs">
-                <p>
-                  Topiary merged this card into local main, not through a pull
-                  request. Publish as PR pushes the approved work to topiary/
-                  {card.id}, opens a pull request, and moves the card back to
-                  Review until the PR merges.
-                </p>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-6 pb-5">
+            <div className="flex items-start gap-2 pr-7">
+              <DialogTitle className="text-xl font-semibold tracking-tight">
+                {card?.title}
+              </DialogTitle>
+              {card && card.status !== "running" && (
                 <Button
-                  className="mt-2"
+                  variant="text"
                   size="sm"
-                  variant="secondary"
+                  className="size-7 shrink-0 px-0"
                   disabled={busy}
-                  onClick={() =>
-                    action(async () => {
-                      const result = await api<Published>(
-                        `/boards/${boardId}/cards/${card.id}/publish`,
-                        { method: "POST" },
-                      );
-                      setMainRecovery(result.main);
-                    })
-                  }
+                  aria-label="Edit title and description"
+                  title="Edit title and description. Runs and reviews do not change."
+                  onClick={() => onEdit(card)}
                 >
-                  Publish as PR
+                  <Pencil size={14} />
+                </Button>
+              )}
+            </div>
+            <DialogDescription asChild>
+              <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+                {card && (
+                  <CardStatusMenu status={card.status} moves={statusMoves} />
+                )}
+                {card &&
+                  card.reviewAction &&
+                  card.reviewAction !== "pr_ready" &&
+                  card.reviewAction !== "accept_findings" &&
+                  needsYourReview(card) && (
+                    <Badge tone="success" data-testid="review-action-chip">
+                      {reviewActionLabels[card.reviewAction]}
+                    </Badge>
+                  )}
+                {card && <SendBackBadge card={card} jobs={autoJobs} />}
+                <span title={card?.repo} className="small-print text-ink-muted">
+                  {card?.repo.split("/").filter(Boolean).pop()}
+                </span>
+                {card?.prUrl && card.prState && (
+                  <a
+                    href={card.prUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="small-print text-ink-muted underline-offset-3 hover:text-ink hover:underline"
+                  >
+                    PR #{card.prNumber} ·{" "}
+                    {card.prState === "OPEN" && card.prDraft
+                      ? "draft"
+                      : card.prState.toLowerCase()}
+                  </a>
+                )}
+              </div>
+            </DialogDescription>
+            {queue && (
+              <HouseCard className="mt-3 flex items-center gap-3 py-1.5 text-xs">
+                <span
+                  role="status"
+                  aria-label="Review queue"
+                  className="small-print text-ink-muted"
+                >
+                  Reviewing{" "}
+                  <strong className="text-ink">
+                    {queue.position} of {queue.total}
+                  </strong>
+                </span>
+                <Button
+                  size="sm"
+                  variant="text"
+                  className="ml-auto"
+                  onClick={queue.onNext}
+                >
+                  {queue.position < queue.total ? "Next card" : "Finish"}
                 </Button>
               </HouseCard>
             )}
-          {card && (
-            <Tabs
-              value={tab}
-              onValueChange={(value) => setTab(value as typeof tab)}
-            >
-              {/* Wraps on a phone instead of pushing Discuss and Details past the edge of the dialog. */}
-              <TabsList aria-label="Card sections" className="mt-5 flex-wrap">
-                {(
-                  [
-                    ["overview", "Overview"],
-                    ...(hasReviews
-                      ? [
-                          [
-                            "reviews",
-                            reviewEntries.length
-                              ? `Reviews (${reviewEntries.length})`
-                              : "Review",
-                          ],
-                        ]
-                      : []),
-                    ...(runs.length
-                      ? [["attempts", `Attempts (${runs.length})`]]
-                      : []),
-                    ["discuss", "Discuss"],
-                    ["details", "Details"],
-                  ] as [typeof tab, string][]
-                ).map(([id, label]) => (
-                  <TabsTrigger
-                    key={id}
-                    value={id}
-                    id={`card-tab-${id}`}
-                    aria-controls="card-tabpanel"
-                  >
-                    {label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-          )}
-          <div
-            role="tabpanel"
-            id="card-tabpanel"
-            aria-labelledby={`card-tab-${tab}`}
-          >
-            {tab === "overview" && (
-              <>
-                {card?.status === "review" &&
-                  autoJobs.find(
-                    (item) =>
-                      item.runId === runs[0]?.id && item.state === "running",
-                  )?.details && (
-                    <HouseCard
-                      role="region"
-                      aria-label="Agent review progress"
-                      className="mt-6 text-sm"
-                    >
-                      <div className="small-print text-ink-muted">
-                        Agent review
-                      </div>
-                      <p className="mt-1 leading-6 whitespace-pre-line text-ink">
-                        {
-                          autoJobs.find(
-                            (item) =>
-                              item.runId === runs[0]?.id &&
-                              item.state === "running",
-                          )?.details
+            {card && (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {card && (
+                  <label className="flex items-center gap-2 text-xs text-ink-muted">
+                    Priority
+                    <Input
+                      aria-label="Card priority"
+                      type="number"
+                      min={PRIORITY_MIN}
+                      max={PRIORITY_MAX}
+                      step={1}
+                      key={card.priority ?? 0}
+                      defaultValue={card.priority ?? 0}
+                      disabled={busy || card.status === "running"}
+                      title={
+                        card.status === "running"
+                          ? "Priority cannot change while a run is active"
+                          : "Auto pickup starts higher-priority Ready cards first (-100 to 100)"
+                      }
+                      onBlur={(event) => {
+                        const priority = parsePriorityInput(event.target.value);
+                        if (
+                          priority === null ||
+                          priority === (card.priority ?? 0)
+                        ) {
+                          event.target.value = String(card.priority ?? 0);
+                          return;
                         }
-                      </p>
-                    </HouseCard>
-                  )}
-                {card?.status === "review" &&
-                  latestJob &&
-                  latestJob.state !== "running" &&
-                  humanChecks(latestJob).length > 0 && (
-                    <HouseCard className="mt-6 text-sm">
-                      <HumanChecks
-                        job={latestJob}
-                        onToggle={(index, ticked) =>
-                          void tickHumanCheck(latestJob, index, ticked)
-                        }
-                      />
-                    </HouseCard>
-                  )}
-                {card?.status === "running" &&
-                  runs[0]?.status === "running" && (
-                    <LiveStatus run={runs[0]} turns={card.turns} />
-                  )}
-                {card?.body?.trim() ? (
-                  <details open className="group mt-6">
-                    <summary className="cursor-pointer text-sm font-semibold">
-                      Description
-                    </summary>
-                    <Markdown
-                      source={card.body}
-                      className="mt-2 text-sm leading-6 text-foreground/80"
+                        void action(() =>
+                          api<Card>(`/boards/${boardId}/cards/${card.id}`, {
+                            method: "PATCH",
+                            body: JSON.stringify({
+                              title: card.title,
+                              body: card.body,
+                              priority,
+                            }),
+                          }),
+                        );
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                      className="h-7 w-20 text-xs"
                     />
-                  </details>
-                ) : (
-                  <p className="mt-6 text-sm leading-6 text-foreground/80">
-                    No description.
+                  </label>
+                )}
+                <Button
+                  size="sm"
+                  variant="text"
+                  className="ml-auto"
+                  onClick={() => setExpandedDetails((value) => !value)}
+                >
+                  {expandedDetails ? (
+                    <>
+                      <Minimize2 size={13} /> Exit full screen
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 size={13} /> Expand
+                    </>
+                  )}
+                </Button>
+              </div>
+            )}
+            {conflict && (
+              <MergeConflictPanel
+                conflict={conflict}
+                onDismiss={() =>
+                  void action(async () => {
+                    await api(
+                      `/boards/${boardId}/cards/${conflict.cardId}/conflict`,
+                      { method: "DELETE" },
+                    );
+                    onConflict(null);
+                  })
+                }
+              />
+            )}
+            {card && mainRecovery && (
+              <MainReset
+                boardId={boardId}
+                main={mainRecovery}
+                onError={(message) => {
+                  setError(message);
+                  onError(message);
+                }}
+                onReset={(main) => {
+                  setMainRecovery(main);
+                  refresh();
+                }}
+              />
+            )}
+            {card &&
+              integration === "github-pr" &&
+              card.status === "done" &&
+              card.locallyMerged && (
+                <HouseCard className="mt-4 text-xs">
+                  <p>
+                    Topiary merged this card into local main, not through a pull
+                    request. Publish as PR pushes the approved work to topiary/
+                    {card.id}, opens a pull request, and moves the card back to
+                    Review until the PR merges.
                   </p>
-                )}
-                {card && (
-                  <>
-                    <ScopeFindings
-                      title="Fix list"
-                      note="What the first agent review asked for. It is part of this card's scope like the acceptance criteria, and later reviews check it instead of looking for new work."
-                      json={card.fixList}
-                      unlabelled="Requested change"
-                      testId="fix-list-item"
+                  <Button
+                    className="mt-2"
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      action(async () => {
+                        const result = await api<Published>(
+                          `/boards/${boardId}/cards/${card.id}/publish`,
+                          { method: "POST" },
+                        );
+                        setMainRecovery(result.main);
+                      })
+                    }
+                  >
+                    Publish as PR
+                  </Button>
+                </HouseCard>
+              )}
+            {card && (
+              <Tabs
+                value={tab}
+                onValueChange={(value) => setTab(value as typeof tab)}
+              >
+                {/* Wraps on a phone instead of pushing Details past the edge of the dialog. */}
+                <TabsList aria-label="Card sections" className="mt-5 flex-wrap">
+                  {(
+                    [
+                      ["overview", "Overview"],
+                      ...(hasReviews
+                        ? [
+                            [
+                              "reviews",
+                              reviewEntries.length
+                                ? `Reviews (${reviewEntries.length})`
+                                : "Review",
+                            ],
+                          ]
+                        : []),
+                      ...(runs.length
+                        ? [["attempts", `Attempts (${runs.length})`]]
+                        : []),
+                      ["details", "Details"],
+                    ] as [typeof tab, string][]
+                  ).map(([id, label]) => (
+                    <TabsTrigger
+                      key={id}
+                      value={id}
+                      id={`card-tab-${id}`}
+                      aria-controls="card-tabpanel"
+                    >
+                      {label}
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            )}
+            <div
+              role="tabpanel"
+              id="card-tabpanel"
+              aria-labelledby={`card-tab-${tab}`}
+            >
+              {tab === "overview" && (
+                <>
+                  {card?.status === "review" &&
+                    autoJobs.find(
+                      (item) =>
+                        item.runId === runs[0]?.id && item.state === "running",
+                    )?.details && (
+                      <HouseCard
+                        role="region"
+                        aria-label="Agent review progress"
+                        className="mt-6 text-sm"
+                      >
+                        <div className="small-print text-ink-muted">
+                          Agent review
+                        </div>
+                        <p className="mt-1 leading-6 whitespace-pre-line text-ink">
+                          {
+                            autoJobs.find(
+                              (item) =>
+                                item.runId === runs[0]?.id &&
+                                item.state === "running",
+                            )?.details
+                          }
+                        </p>
+                      </HouseCard>
+                    )}
+                  {card?.status === "review" &&
+                    latestJob &&
+                    latestJob.state !== "running" &&
+                    humanChecks(latestJob).length > 0 && (
+                      <HouseCard className="mt-6 text-sm">
+                        <HumanChecks
+                          job={latestJob}
+                          onToggle={(index, ticked) =>
+                            void tickHumanCheck(latestJob, index, ticked)
+                          }
+                        />
+                      </HouseCard>
+                    )}
+                  {card?.status === "running" &&
+                    runs[0]?.status === "running" && (
+                      <LiveStatus run={runs[0]} turns={card.turns} />
+                    )}
+                  {card?.body?.trim() ? (
+                    <details open className="group mt-6">
+                      <summary className="cursor-pointer text-sm font-semibold">
+                        Description
+                      </summary>
+                      <Markdown
+                        source={card.body}
+                        className="mt-2 text-sm leading-6 text-foreground/80"
+                      />
+                    </details>
+                  ) : (
+                    <p className="mt-6 text-sm leading-6 text-foreground/80">
+                      No description.
+                    </p>
+                  )}
+                  {card && (
+                    <>
+                      <ScopeFindings
+                        title="Fix list"
+                        note="What the first agent review asked for. It is part of this card's scope like the acceptance criteria, and later reviews check it instead of looking for new work."
+                        json={card.fixList}
+                        unlabelled="Requested change"
+                        testId="fix-list-item"
+                      />
+                      <ScopeFindings
+                        title="Known gaps"
+                        note="Findings the agent reviewer recorded that this card does not fix. Its pull request lists them under Known gaps."
+                        json={card.knownGaps}
+                        unlabelled="Known gap"
+                        testId="known-gap"
+                      />
+                    </>
+                  )}
+                  {card && (
+                    <CardAttachments
+                      key={card.id}
+                      boardId={boardId}
+                      cardId={card.id}
+                      count={card.attachmentCount ?? 0}
+                      onError={(message) => {
+                        setError(message);
+                        onError(message);
+                      }}
                     />
-                    <ScopeFindings
-                      title="Known gaps"
-                      note="Findings the agent reviewer recorded that this card does not fix. Its pull request lists them under Known gaps."
-                      json={card.knownGaps}
-                      unlabelled="Known gap"
-                      testId="known-gap"
+                  )}
+                  {card && runs[0] && report && (
+                    <RunReport
+                      report={report}
+                      runId={runs[0].id}
+                      planCreated={
+                        !!card.createdCardIds ||
+                        boardCards.some((item) =>
+                          item.body.includes(
+                            `Part of the plan from card ${card.id}:`,
+                          ),
+                        )
+                      }
+                      onCreatePlan={() =>
+                        api(`/boards/${boardId}/cards/${card.id}/create-plan`, {
+                          method: "POST",
+                        }).then(
+                          () => true,
+                          () => false,
+                        )
+                      }
+                      findingsOnly={
+                        card.status === "review" &&
+                        currentReview?.files.length === 0
+                      }
+                      onCopyError={() =>
+                        setError(
+                          "Could not copy the report. Select its text to copy it manually.",
+                        )
+                      }
                     />
-                  </>
-                )}
-                {card && (
-                  <CardAttachments
-                    key={card.id}
+                  )}
+                  {card?.status === "failed" && runs[0]?.error && (
+                    <HouseCard
+                      tone="danger"
+                      role="alert"
+                      className="mt-4 text-sm"
+                    >
+                      <strong>
+                        {card.failureSummary ??
+                          (runs[0].failureKind
+                            ? "Provider request failed"
+                            : "Run failed")}
+                      </strong>
+                      <div className="mt-1 text-status-danger">
+                        <ErrorMessage error={runs[0].error} />
+                      </div>
+                      <p className="mt-2 text-xs text-ink-muted">
+                        Inspect the latest attempt and its worktree before you
+                        retry. Topiary merged no changes from this run.
+                      </p>
+                      {mustRecover && (
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <p className="text-xs text-muted-foreground">
+                            The provider rejected this card&apos;s saved Pi
+                            session, so another attempt in it fails the same
+                            way. Recovering starts a fresh session in the same
+                            worktree and keeps its changes and the old session
+                            as evidence.
+                            {card.blocked &&
+                              " You can recover it once the cards it depends on are Done."}
+                          </p>
+                          <Button
+                            variant="main"
+                            disabled={busy || card.blocked}
+                            onClick={() =>
+                              action(() =>
+                                api(
+                                  `/boards/${boardId}/cards/${card.id}/recover`,
+                                  { method: "POST" },
+                                ),
+                              )
+                            }
+                          >
+                            Recover in a fresh session
+                          </Button>
+                        </div>
+                      )}
+                    </HouseCard>
+                  )}
+                  {card && (
+                    <Conversation
+                      boardId={boardId}
+                      messages={discussion.messages}
+                      pending={discussion.pending}
+                      requested={currentComments.filter(
+                        (item) => item.state === "requested" && !item.path,
+                      )}
+                      follow={asked}
+                    />
+                  )}
+                </>
+              )}
+              {tab === "reviews" &&
+                card?.status === "review" &&
+                runs[0]?.status === "review" && (
+                  <RunAttachments
+                    key={runs[0].id}
                     boardId={boardId}
                     cardId={card.id}
                     count={card.attachmentCount ?? 0}
+                    runId={runs[0].id}
+                    report={runs[0].report ?? null}
                     onError={(message) => {
                       setError(message);
                       onError(message);
                     }}
                   />
                 )}
-                {card && runs[0] && report && (
-                  <RunReport
-                    report={report}
-                    runId={runs[0].id}
-                    planCreated={
-                      !!card.createdCardIds ||
-                      boardCards.some((item) =>
-                        item.body.includes(
-                          `Part of the plan from card ${card.id}:`,
-                        ),
-                      )
-                    }
-                    onCreatePlan={() =>
-                      api(`/boards/${boardId}/cards/${card.id}/create-plan`, {
-                        method: "POST",
-                      }).then(
-                        () => true,
-                        () => false,
-                      )
-                    }
-                    findingsOnly={
-                      card.status === "review" &&
-                      currentReview?.files.length === 0
-                    }
-                    onCopyError={() =>
-                      setError(
-                        "Could not copy the report. Select its text to copy it manually.",
-                      )
-                    }
-                  />
-                )}
-                {card?.status === "review" &&
-                  currentReview &&
-                  runs[0]?.status === "review" &&
-                  runs[0].report &&
-                  !changesRequested &&
-                  !approvalPending && (
-                    <form
-                      className="mt-4 space-y-2"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const text = reply.trim();
-                        if (!text) return;
-                        void action(async () => {
-                          await api<ReviewComment>(
-                            `/boards/${boardId}/cards/${card.id}/comments`,
-                            {
-                              method: "POST",
-                              body: JSON.stringify({
-                                fingerprint: currentReview.fingerprint,
-                                path: "",
-                                line: 0,
-                                body: text,
-                              }),
-                            },
-                          );
-                          await api(
-                            `/boards/${boardId}/cards/${card.id}/request-changes`,
-                            {
-                              method: "POST",
-                              body: JSON.stringify({
-                                fingerprint: currentReview.fingerprint,
-                              }),
-                            },
-                          );
-                          setReply("");
-                        });
-                      }}
-                    >
-                      <label className="block text-xs font-medium">
-                        Reply to the agent
-                        <Textarea
-                          maxLength={1000}
-                          value={reply}
-                          onChange={(event) => setReply(event.target.value)}
-                          rows={3}
-                          placeholder={
-                            card.blocked
-                              ? "Answer its question or say what to change. Pi gets your reply on its next run."
-                              : "Answer its question or say what to change. Pi runs again with your reply."
-                          }
-                          className="mt-2 resize-y"
-                        />
-                      </label>
-                      {card.blocked && (
-                        <p
-                          className="text-xs text-muted-foreground"
-                          data-testid="blocked-reply-note"
-                        >
-                          This card waits on unfinished cards, so Topiary saves
-                          your reply without starting a run. Run again once they
-                          are Done to send it to Pi.
-                        </p>
-                      )}
-                      <Button
-                        variant="main"
-                        size="sm"
-                        type="submit"
-                        disabled={
-                          busy ||
-                          !reply.trim() ||
-                          !settings ||
-                          currentComments.some(
-                            (item) =>
-                              item.runId === runs[0]?.id &&
-                              item.state === "draft",
-                          ) ||
-                          autoJobs.some((item) => item.state === "running")
-                        }
-                      >
-                        {card.blocked
-                          ? "Save reply"
-                          : "Send reply and run again"}
-                      </Button>
-                    </form>
-                  )}
-                {card?.status === "failed" && runs[0]?.error && (
-                  <HouseCard
-                    tone="danger"
-                    role="alert"
-                    className="mt-4 text-sm"
-                  >
-                    <strong>
-                      {card.failureSummary ??
-                        (runs[0].failureKind
-                          ? "Provider request failed"
-                          : "Run failed")}
-                    </strong>
-                    <div className="mt-1 text-status-danger">
-                      <ErrorMessage error={runs[0].error} />
-                    </div>
-                    <p className="mt-2 text-xs text-ink-muted">
-                      Inspect the latest attempt and its worktree below before
-                      you retry. Topiary merged no changes from this run.
-                    </p>
-                    {runs[0].failureKind === "invalid-history" && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <p className="text-xs text-muted-foreground">
-                          The provider rejected this card&apos;s saved Pi
-                          session, so Run again fails the same way. Recovering
-                          starts a fresh session in the same worktree and keeps
-                          its changes and the old session as evidence.
-                        </p>
-                        <Button
-                          variant="secondary"
-                          disabled={busy || card.blocked}
-                          title={
-                            card.blocked
-                              ? "Waiting on unfinished cards. Recover this card after they are Done."
-                              : undefined
-                          }
-                          onClick={() =>
-                            action(() =>
-                              api(
-                                `/boards/${boardId}/cards/${card.id}/recover`,
-                                { method: "POST" },
-                              ),
-                            )
-                          }
-                        >
-                          Recover in a fresh session
-                        </Button>
-                      </div>
-                    )}
-                  </HouseCard>
-                )}
-              </>
-            )}
-            {tab === "reviews" &&
-              card?.status === "review" &&
-              runs[0]?.status === "review" && (
-                <RunAttachments
-                  key={runs[0].id}
-                  boardId={boardId}
-                  cardId={card.id}
-                  count={card.attachmentCount ?? 0}
-                  runId={runs[0].id}
-                  report={runs[0].report ?? null}
-                  onError={(message) => {
-                    setError(message);
-                    onError(message);
-                  }}
-                />
-              )}
-            {tab === "reviews" && reviewEntries.length > 0 && (
-              <ReviewHistory
-                entries={reviewEntries}
-                onTick={
-                  card?.status === "review" &&
-                  latestJob &&
-                  latestJob.state !== "running"
-                    ? (index, ticked) =>
-                        void tickHumanCheck(latestJob, index, ticked)
-                    : undefined
-                }
-                tickRunId={latestJob?.runId}
-              />
-            )}
-            {tab === "attempts" &&
-              (runs.length > 0 ? (
-                <AttemptList
-                  key={card?.id}
-                  runs={runs}
-                  card={card}
-                  reviews={autoJobs}
-                />
-              ) : (
-                <p className="mt-4 text-sm text-muted-foreground">
-                  No attempts yet.
-                </p>
-              ))}
-            {tab === "discuss" && card && (
-              <DiscussionPanel
-                key={card.id}
-                boardId={boardId}
-                cardId={card.id}
-                onError={(message) => {
-                  setError(message);
-                  onError(message);
-                }}
-              />
-            )}
-            {tab === "details" && (
-              <>
-                {card && integration === "github-pr" && (
-                  <PullRequestLink
-                    onOpenPullRequest={
-                      card.prState === "OPEN" ? onOpenPullRequest : undefined
-                    }
-                    card={card}
-                    busy={busy}
-                    onSave={(url) =>
-                      action(() =>
-                        api<Card>(
-                          `/boards/${boardId}/cards/${card.id}/pull-request`,
-                          {
-                            method: "PUT",
-                            body: JSON.stringify({ url }),
-                          },
-                        ),
-                      )
-                    }
-                  />
-                )}
-                {card && (
-                  <Dependencies
-                    card={card}
-                    boardCards={boardCards}
-                    busy={busy}
-                    onOpenCard={onOpenCard}
-                    onChange={(path, method, input) =>
-                      void action(() =>
-                        api<Card>(
-                          `/boards/${boardId}/cards/${card.id}/${path}`,
-                          {
-                            method,
-                            body: input && JSON.stringify(input),
-                          },
-                        ),
-                      )
-                    }
-                  />
-                )}
-                {card && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>Card ID</span>
-                    <code className="select-all font-mono text-foreground">
-                      {card.id}
-                    </code>
-                    <Button
-                      size="sm"
-                      variant="text"
-                      aria-label="Copy card ID"
-                      onClick={() => {
-                        void navigator.clipboard
-                          .writeText(card.id)
-                          .then(() => setCopiedCardId(card.id))
-                          .catch(() =>
-                            setError(
-                              "Could not copy the card ID. Select the ID above to copy it manually.",
-                            ),
-                          );
-                      }}
-                    >
-                      {copiedCardId === card.id ? (
-                        <>
-                          <Check size={13} /> Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={13} /> Copy ID
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                )}
-                {card && (
-                  <div
-                    data-testid="card-source"
-                    className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-                  >
-                    <span>Source</span>
-                    <code className="font-mono text-foreground">
-                      {card.source}
-                    </code>
-                    {card.source === "manual" && (
-                      <span>(made before Topiary recorded sources)</span>
-                    )}
-                  </div>
-                )}
-                <CardHistory entries={history} />
-                {/* Keys the web app makes are only there to make retries safe; a key someone chose is worth showing. */}
-                {card?.idempotencyKey && card.source !== "ui" && (
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span>Idempotency key</span>
-                    <code className="select-all break-all font-mono text-foreground">
-                      {card.idempotencyKey}
-                    </code>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-          <div className="mt-6 flex flex-wrap gap-2 border-t border-border pt-5">
-            {card?.status === "triage" && (
-              <Button
-                variant="main"
-                disabled={busy}
-                onClick={async () => {
-                  const check = await checkBeforeReady([card]);
-                  if (check.choice === "edit") onEdit(card);
-                  if (check.choice !== "ready" && check.choice !== "plan")
-                    return;
-                  await action(async () => {
-                    if (check.choice === "plan")
-                      await turnIntoPlans(boardId, check.cards);
-                    return api(`/boards/${boardId}/cards/${card.id}/status`, {
-                      method: "POST",
-                      body: JSON.stringify({ status: "ready" }),
-                    });
-                  });
-                }}
-              >
-                Move to Ready
-              </Button>
-            )}
-            {card?.status === "ready" && runs.length === 0 && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={() =>
-                  action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/status`, {
-                      method: "POST",
-                      body: JSON.stringify({ status: "triage" }),
-                    }),
-                  )
-                }
-              >
-                Move to Triage
-              </Button>
-            )}
-            {card?.startQueued && (
-              <>
-                <span
-                  className="rounded border border-status-interrupted/50 px-2 py-1 text-xs text-status-interrupted"
-                  data-testid="start-queued-badge"
-                >
-                  {card.blocked
-                    ? "Queued, starts once the cards it waits on are Done"
-                    : card.startQueuedForSlot
-                      ? "Queued, starts when a run finishes"
-                      : "Queued, starts after restart"}
-                </span>
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() =>
-                    action(() =>
-                      api(`/boards/${boardId}/cards/${card.id}/start`, {
-                        method: "DELETE",
-                      }),
-                    )
-                  }
-                >
-                  Cancel queued start
-                </Button>
-              </>
-            )}
-            {card &&
-              !card.startQueued &&
-              ["ready", "failed", "review"].includes(card.status) && (
-                <Button
-                  // In review the next step is a decision. Rerunning is secondary unless changes were
-                  // requested or a conflict needs Pi.
-                  variant={reviewDecisionPending ? "secondary" : "main"}
-                  className={reviewDecisionPending ? "order-last" : undefined}
-                  disabled={
-                    busy ||
-                    !settings ||
-                    card.blocked ||
-                    (card.status === "review" &&
-                      (approvalPending ||
-                        card.reviewWait === "github" ||
-                        autoJobs.some(
-                          (item) =>
-                            item.cardId === card.id && item.state === "running",
-                        ) ||
-                        currentComments.some(
-                          (item) =>
-                            item.runId === runs[0]?.id &&
-                            item.state === "draft",
-                        )))
-                  }
-                  title={
-                    card.blocked
-                      ? "Waiting on unfinished cards. Start this card after they are Done."
+              {tab === "reviews" && reviewEntries.length > 0 && (
+                <ReviewHistory
+                  entries={reviewEntries}
+                  onTick={
+                    card?.status === "review" &&
+                    latestJob &&
+                    latestJob.state !== "running"
+                      ? (index, ticked) =>
+                          void tickHumanCheck(latestJob, index, ticked)
                       : undefined
                   }
-                  onClick={async () => {
-                    if (
-                      settings?.confirmRunStart &&
-                      !(await confirmRun(
-                        "Start Pi on this card? This run may use paid model tokens.",
-                      ))
-                    )
-                      return;
-                    void action(() =>
-                      api(`/boards/${boardId}/cards/${card.id}/start`, {
-                        method: "POST",
-                      }),
-                    );
-                  }}
-                >
-                  <span className="text-base">✳</span>{" "}
-                  {mergeConflict && ["review", "failed"].includes(card.status)
-                    ? "Fix conflict with Pi"
-                    : runs.length
-                      ? "Run again"
-                      : "Start Pi run"}
-                </Button>
+                  tickRunId={latestJob?.runId}
+                />
               )}
-            {card?.status === "running" && runs[0] && (
-              <Button
-                variant="main"
-                disabled={busy}
-                onClick={() =>
-                  action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/stop`, {
-                      method: "POST",
-                    }),
-                  )
-                }
-              >
-                <Square size={13} /> Stop run
-              </Button>
-            )}
-            {card?.status === "review" && latestJob?.reviewAgain && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                title="The agent review stopped without a verdict. Queue another agent review of the same work, without a new attempt."
-                onClick={async () => {
-                  if (
-                    settings?.confirmRunStart &&
-                    !(await confirmRun(
-                      "Queue another agent review of this attempt? The review may use paid model tokens.",
-                      "Review again",
-                    ))
-                  )
-                    return;
-                  void action(() =>
-                    api<Card>(
-                      `/boards/${boardId}/cards/${card.id}/review-again`,
-                      { method: "POST" },
-                    ),
-                  );
-                }}
-              >
-                Review again
-              </Button>
-            )}
-            {card?.status === "review" &&
-              card.prState !== "OPEN" &&
-              currentReview?.files.length === 0 && (
+              {tab === "attempts" &&
+                (runs.length > 0 ? (
+                  <AttemptList
+                    key={card?.id}
+                    runs={runs}
+                    card={card}
+                    reviews={autoJobs}
+                  />
+                ) : (
+                  <p className="mt-4 text-sm text-muted-foreground">
+                    No attempts yet.
+                  </p>
+                ))}
+              {tab === "details" && (
+                <>
+                  {card && integration === "github-pr" && (
+                    <PullRequestLink
+                      onOpenPullRequest={
+                        card.prState === "OPEN" ? onOpenPullRequest : undefined
+                      }
+                      card={card}
+                      busy={busy}
+                      onSave={(url) =>
+                        action(() =>
+                          api<Card>(
+                            `/boards/${boardId}/cards/${card.id}/pull-request`,
+                            {
+                              method: "PUT",
+                              body: JSON.stringify({ url }),
+                            },
+                          ),
+                        )
+                      }
+                    />
+                  )}
+                  {card && (
+                    <Dependencies
+                      card={card}
+                      boardCards={boardCards}
+                      busy={busy}
+                      onOpenCard={onOpenCard}
+                      onChange={(path, method, input) =>
+                        void action(() =>
+                          api<Card>(
+                            `/boards/${boardId}/cards/${card.id}/${path}`,
+                            {
+                              method,
+                              body: input && JSON.stringify(input),
+                            },
+                          ),
+                        )
+                      }
+                    />
+                  )}
+                  {card && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>Card ID</span>
+                      <code className="select-all font-mono text-foreground">
+                        {card.id}
+                      </code>
+                      <Button
+                        size="sm"
+                        variant="text"
+                        aria-label="Copy card ID"
+                        onClick={() => {
+                          void navigator.clipboard
+                            .writeText(card.id)
+                            .then(() => setCopiedCardId(card.id))
+                            .catch(() =>
+                              setError(
+                                "Could not copy the card ID. Select the ID above to copy it manually.",
+                              ),
+                            );
+                        }}
+                      >
+                        {copiedCardId === card.id ? (
+                          <>
+                            <Check size={13} /> Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy size={13} /> Copy ID
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  )}
+                  {card && (
+                    <div
+                      data-testid="card-source"
+                      className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                    >
+                      <span>Source</span>
+                      <code className="font-mono text-foreground">
+                        {card.source}
+                      </code>
+                      {card.source === "manual" && (
+                        <span>(made before Topiary recorded sources)</span>
+                      )}
+                    </div>
+                  )}
+                  <CardHistory entries={history} />
+                  {/* Keys the web app makes are only there to make retries safe; a key someone chose is worth showing. */}
+                  {card?.idempotencyKey && card.source !== "ui" && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>Idempotency key</span>
+                      <code className="select-all break-all font-mono text-foreground">
+                        {card.idempotencyKey}
+                      </code>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            {card?.status === "interrupted" && (
+              <HouseCard tone="warning" className="mt-4 text-xs">
+                <p>
+                  The server restarted during this run. Inspect its worktree and
+                  confirm the Pi process has stopped before releasing the card.
+                </p>
                 <Button
+                  className="mt-3"
+                  size="sm"
                   variant="secondary"
-                  disabled={busy || approvalPending || reviewRunning}
+                  disabled={busy}
                   onClick={async () => {
                     if (
-                      !(await confirmAction(
-                        "Accept this run's report and move the card to Done? The run changed no files, so nothing is merged or pushed.",
-                      ))
+                      await confirmAction(
+                        "I inspected the worktree and confirmed the old Pi process has stopped. Release this card for retry?",
+                      )
                     )
-                      return;
-                    void action(() =>
-                      api(
-                        `/boards/${boardId}/cards/${card.id}/accept-findings`,
-                        {
+                      void action(() =>
+                        api(`/boards/${boardId}/cards/${card.id}/resolve`, {
                           method: "POST",
-                          body: JSON.stringify({
-                            fingerprint: currentReview.fingerprint,
-                          }),
-                        },
-                      ),
-                    );
+                          body: JSON.stringify({ acknowledged: true }),
+                        }),
+                      );
                   }}
                 >
-                  <Check size={13} /> Accept findings
+                  Release for retry
                 </Button>
-              )}
-            {card?.status === "review" && currentReview?.files.length !== 0 && (
-              <Button
-                variant={reviewDecisionPending ? "main" : "secondary"}
-                disabled={
-                  busy ||
-                  !currentReview ||
-                  changesRequested ||
-                  // The open PR already holds this run's work; Approve returns once a newer run exists.
-                  (integration === "github-pr" &&
-                    card.prState === "OPEN" &&
-                    !card.prOverrideUrl &&
-                    !!card.reviewWait) ||
-                  reviewRunning ||
-                  currentComments.some(
-                    (item) =>
-                      item.runId === runs[0]?.id && item.state === "draft",
-                  )
-                }
-                onClick={async () => {
-                  // A new PR's title and body are drafted from the repository's rules and edited in a dialog.
-                  if (
-                    currentReview &&
-                    integration === "github-pr" &&
-                    card.prState !== "OPEN"
-                  ) {
-                    setError("");
-                    setPrDialog(true);
-                    return;
-                  }
-                  if (!currentReview) return;
-                  // Updating an open PR only pushes the card's branch, and the button names the PR, so only a local merge asks first.
-                  if (
-                    integration !== "github-pr" &&
-                    !(await confirmAction(
-                      `Approve the reviewed diff and merge into local main for ${card.repo}? This commits unignored files. Git refuses to overwrite conflicting local changes. Topiary checks Git conflicts and whitespace, but does not run tests or push.`,
-                    ))
-                  )
-                    return;
-                  onConflict(null);
-                  void action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/approve`, {
-                      method: "POST",
-                      body: JSON.stringify({
-                        fingerprint: currentReview.fingerprint,
-                      }),
-                    }),
-                  );
-                }}
-              >
-                {integration === "github-pr" && card.prState === "OPEN"
-                  ? `Approve and update PR #${card.prNumber}`
-                  : integration === "github-pr"
-                    ? draftStarted
-                      ? "Reopen PR draft"
-                      : "Approve and open PR"
-                    : "Approve and merge into local main"}
-              </Button>
+              </HouseCard>
             )}
-            {card?.status === "review" && currentReview && (
-              <PullRequestDialog
-                boardId={boardId}
-                card={card}
-                fingerprint={currentReview.fingerprint}
-                open={prDialog}
+            {card?.status === "review" && tab === "reviews" && (
+              <ReviewPanel
+                review={currentReview}
+                error={reviewError}
+                comments={currentComments}
+                runId={runs[0]?.id}
+                worktree={runs[0]?.worktree}
                 busy={busy}
-                submitError={error}
-                pushProgress={pushProgress}
-                onOpenChange={(open) => {
-                  setPrDialog(open);
-                  if (open) setDraftStarted(true);
-                }}
-                onSubmit={(title, body) => {
-                  onConflict(null);
-                  void action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/approve`, {
-                      method: "POST",
-                      body: JSON.stringify({
-                        fingerprint: currentReview.fingerprint,
-                        title,
-                        body,
-                      }),
-                    }),
-                  ).then((ok) => {
-                    if (ok) setPrDialog(false);
-                  });
-                }}
+                stale={reviewStale}
+                onRefresh={() => setReviewRefresh((value) => value + 1)}
+                onAdd={(path, line, body) =>
+                  action(async () => {
+                    const saved = await api<ReviewComment>(
+                      `/boards/${boardId}/cards/${card.id}/comments`,
+                      {
+                        method: "POST",
+                        body: JSON.stringify({
+                          fingerprint: currentReview?.fingerprint,
+                          path,
+                          line,
+                          body,
+                        }),
+                      },
+                    );
+                    setComments((previous) => [...previous, saved]);
+                  })
+                }
+                onDelete={(id) =>
+                  action(async () => {
+                    await api(
+                      `/boards/${boardId}/cards/${card.id}/comments/${id}`,
+                      { method: "DELETE" },
+                    );
+                    setComments((previous) =>
+                      previous.filter((item) => item.id !== id),
+                    );
+                  })
+                }
               />
             )}
-            {card?.status === "review" && !changesRequested && (
-              <Button
-                variant="secondary"
-                title={
-                  card.blocked
-                    ? "Saves your requested changes without starting a run: this card waits on unfinished cards."
-                    : undefined
-                }
-                disabled={
-                  busy ||
-                  !currentReview ||
-                  approvalPending ||
-                  currentComments.some(
-                    (item) =>
-                      item.state === "draft" &&
-                      item.runId === runs[0]?.id &&
-                      item.fingerprint !== currentReview?.fingerprint,
-                  ) ||
-                  !currentComments.some(
-                    (item) =>
-                      item.state === "draft" &&
-                      item.runId === runs[0]?.id &&
-                      item.fingerprint === currentReview?.fingerprint,
-                  )
-                }
-                onClick={() => {
-                  if (!currentReview) return;
-                  void action(async () => {
-                    setComments(
-                      await api<ReviewComment[]>(
-                        `/boards/${boardId}/cards/${card.id}/request-changes`,
-                        {
-                          method: "POST",
-                          body: JSON.stringify({
-                            fingerprint: currentReview.fingerprint,
-                          }),
-                        },
-                      ),
-                    );
-                  });
-                }}
-              >
-                Request changes
-              </Button>
-            )}
-            {changesRequested && (
-              <span
-                className="self-center text-xs text-muted-foreground"
-                data-testid="changes-requested-note"
-              >
-                {card.blocked
-                  ? card.startQueued
-                    ? "Changes requested; the next attempt starts once the cards this one waits on are Done."
-                    : "Topiary saved your requested changes without starting a run, because this card waits on unfinished cards. Run again once they are Done to send Pi your feedback."
-                  : !card.startQueued
-                    ? "Topiary saved your requested changes, but the new attempt did not start. Run again to send Pi your feedback."
-                    : !card.startQueuedForSlot
-                      ? "Changes requested; the next attempt starts after Topiary restarts."
-                      : card.reviewWait === "github"
-                        ? "Changes requested; the next attempt starts once the pull request stops waiting on GitHub and a run slot frees."
-                        : "Changes requested; the next attempt starts when a run slot frees."}
-              </span>
-            )}
-            {card?.status === "review" &&
-              currentReview &&
-              currentComments.some(
-                (item) =>
-                  item.runId === runs[0]?.id &&
-                  item.state === "draft" &&
-                  item.fingerprint !== currentReview.fingerprint,
-              ) && (
-                <span className="self-center text-xs text-muted-foreground">
-                  Remove draft comments on older diffs before submitting
-                  feedback.
-                </span>
+          </div>
+          <div className="shrink-0 border-t border-ink px-6 py-3">
+            {pushProgress &&
+              (pushing ||
+                (pushProgress.error && card?.status === "review")) && (
+                <PushProgressPanel progress={pushProgress} />
               )}
-            {card?.status === "review" && approvalPending && (
-              <Button
-                variant="text"
-                disabled={busy}
-                onClick={async () => {
-                  if (
-                    !(await confirmAction(
-                      "Withdraw the pending approval? The card's Git commits and worktree remain. You can revise the card and try again.",
-                    ))
-                  )
-                    return;
-                  void action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/withdraw`, {
-                      method: "POST",
-                    }),
-                  );
-                }}
-              >
-                Withdraw approval
-              </Button>
+            {error && (
+              <p role="alert" className="mb-2 text-sm text-destructive">
+                {error}
+              </p>
             )}
-            {card &&
-              ["triage", "ready"].includes(card.status) &&
-              runs.length === 0 && (
+            {card?.status === "review" && (
+              <MessageBox
+                boardId={boardId}
+                cardId={card.id}
+                message={message}
+                onChange={setMessage}
+                drafts={drafts.length}
+                saves={
+                  card.reviewWait === "github"
+                    ? "The pull request is waiting on GitHub."
+                    : card.blocked
+                      ? "This card waits on unfinished cards."
+                      : ""
+                }
+                changesRefusal={changesRefusal}
+                answering={discussion.pending}
+                busy={busy}
+                onAsk={() => void ask()}
+                onRequestChanges={() => void requestChanges()}
+                onError={fail}
+              >
+                {changesRequested ? (
+                  <>
+                    <p
+                      className={saysClass}
+                      data-testid="changes-requested-note"
+                    >
+                      {changesRequestedText(card)}
+                    </p>
+                    {!card.startQueued && !conflict && (
+                      <Button
+                        variant="main"
+                        disabled={busy || !!readyRefusal}
+                        onClick={() => void moveToReady()}
+                      >
+                        Move to Ready
+                      </Button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className={saysClass} data-testid="approve-says">
+                      {conflict
+                        ? "Fix conflict with Pi starts a run that brings this card's work up to date with main."
+                        : approveRefusal || approve.says}
+                    </p>
+                    {approve.kind !== "none" && (
+                      <Button
+                        variant={conflict ? "secondary" : "main"}
+                        disabled={busy || !currentReview || !!approveRefusal}
+                        title={
+                          conflict ? approveRefusal || approve.says : undefined
+                        }
+                        onClick={() => void runApprove()}
+                      >
+                        {approve.label}
+                      </Button>
+                    )}
+                  </>
+                )}
+                {fixConflict}
+              </MessageBox>
+            )}
+            <div className="flex flex-wrap items-center gap-2 not-empty:mt-2">
+              {card?.status === "running" && (
+                <p className={saysClass}>
+                  {runs[0]
+                    ? `Attempt ${runs[0].attempt} is running.`
+                    : "Starting…"}{" "}
+                  To end it, open the status menu.
+                </p>
+              )}
+              {card?.status === "failed" &&
+                !card.startQueued &&
+                !mustRecover && (
+                  <>
+                    <p className={saysClass}>
+                      {conflict
+                        ? "Fix conflict with Pi starts a run that brings this card's work up to date with main."
+                        : readySays}
+                    </p>
+                    {fixConflict}
+                    {!conflict && (
+                      <Button
+                        variant="main"
+                        disabled={busy}
+                        onClick={() => void moveToReady()}
+                      >
+                        Move to Ready
+                      </Button>
+                    )}
+                  </>
+                )}
+              {card?.status === "triage" && (
+                <Button
+                  variant="main"
+                  disabled={busy}
+                  onClick={async () => {
+                    const check = await checkBeforeReady([card]);
+                    if (check.choice === "edit") onEdit(card);
+                    if (check.choice !== "ready" && check.choice !== "plan")
+                      return;
+                    await action(async () => {
+                      if (check.choice === "plan")
+                        await turnIntoPlans(boardId, check.cards);
+                      return api(`/boards/${boardId}/cards/${card.id}/status`, {
+                        method: "POST",
+                        body: JSON.stringify({ status: "ready" }),
+                      });
+                    });
+                  }}
+                >
+                  Move to Ready
+                </Button>
+              )}
+              {card?.status === "ready" && runs.length === 0 && (
                 <Button
                   variant="secondary"
                   disabled={busy}
@@ -1611,42 +1583,165 @@ export function CardDetails({
                     action(() =>
                       api(`/boards/${boardId}/cards/${card.id}/status`, {
                         method: "POST",
-                        body: JSON.stringify({ status: "done" }),
+                        body: JSON.stringify({ status: "triage" }),
                       }),
                     )
                   }
                 >
-                  Mark done
+                  Move to Triage
                 </Button>
               )}
-            {(card?.status === "done" || card?.status === "failed") && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={() =>
-                  action(() =>
-                    api(`/boards/${boardId}/cards/${card.id}/status`, {
-                      method: "POST",
-                      body: JSON.stringify({ status: "ready" }),
-                    }),
-                  )
-                }
-              >
-                {card.status === "failed" ? "Move to Ready" : "Reopen"}
-              </Button>
-            )}
-            {(card?.status === "review" ||
-              card?.status === "failed" ||
-              card?.status === "triage" ||
-              card?.status === "ready") && (
-              <>
+              {card?.startQueued && (
+                <>
+                  <span
+                    className="rounded border border-status-interrupted/50 px-2 py-1 text-xs text-status-interrupted"
+                    data-testid="start-queued-badge"
+                  >
+                    {card.blocked
+                      ? "Queued, starts once the cards it waits on are Done"
+                      : card.startQueuedForSlot
+                        ? "Queued, starts when a run finishes"
+                        : "Queued, starts after restart"}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      action(() =>
+                        api(`/boards/${boardId}/cards/${card.id}/start`, {
+                          method: "DELETE",
+                        }),
+                      )
+                    }
+                  >
+                    Cancel queued start
+                  </Button>
+                </>
+              )}
+              {card?.status === "ready" && !card.startQueued && (
+                <Button
+                  variant="main"
+                  disabled={busy || !settings || card.blocked}
+                  title={
+                    card.blocked
+                      ? "Waiting on unfinished cards. Start this card after they are Done."
+                      : undefined
+                  }
+                  onClick={() => void start()}
+                >
+                  <span className="text-base">✳</span> Start Pi run
+                </Button>
+              )}
+              {card?.status === "review" && latestJob?.reviewAgain && (
                 <Button
                   variant="secondary"
-                  disabled={busy || reviewRunning}
+                  disabled={busy}
+                  title="The agent review stopped without a verdict. Queue another agent review of the same work, without a new attempt."
+                  onClick={async () => {
+                    if (
+                      settings?.confirmRunStart &&
+                      !(await confirmRun(
+                        "Queue another agent review of this attempt? The review may use paid model tokens.",
+                        "Review again",
+                      ))
+                    )
+                      return;
+                    void action(() =>
+                      api<Card>(
+                        `/boards/${boardId}/cards/${card.id}/review-again`,
+                        { method: "POST" },
+                      ),
+                    );
+                  }}
+                >
+                  Review again
+                </Button>
+              )}
+              {card?.status === "review" && currentReview && (
+                <PullRequestDialog
+                  boardId={boardId}
+                  card={card}
+                  fingerprint={currentReview.fingerprint}
+                  open={prDialog}
+                  busy={busy}
+                  submitError={error}
+                  pushProgress={pushProgress}
+                  onOpenChange={setPrDialog}
+                  onSubmit={(title, body) => {
+                    onConflict(null);
+                    void action(() =>
+                      api(`/boards/${boardId}/cards/${card.id}/approve`, {
+                        method: "POST",
+                        body: JSON.stringify({
+                          fingerprint: currentReview.fingerprint,
+                          title,
+                          body,
+                        }),
+                      }),
+                    ).then((ok) => {
+                      if (ok) setPrDialog(false);
+                    });
+                  }}
+                />
+              )}
+              {card?.status === "review" && approvalPending && (
+                <Button
+                  variant="text"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (
+                      !(await confirmAction(
+                        "Withdraw the pending approval? The card's Git commits and worktree remain. You can revise the card and try again.",
+                      ))
+                    )
+                      return;
+                    void action(() =>
+                      api(`/boards/${boardId}/cards/${card.id}/withdraw`, {
+                        method: "POST",
+                      }),
+                    );
+                  }}
+                >
+                  Withdraw approval
+                </Button>
+              )}
+              {card &&
+                ["triage", "ready"].includes(card.status) &&
+                runs.length === 0 && (
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() =>
+                      action(() =>
+                        api(`/boards/${boardId}/cards/${card.id}/status`, {
+                          method: "POST",
+                          body: JSON.stringify({ status: "done" }),
+                        }),
+                      )
+                    }
+                  >
+                    Mark done
+                  </Button>
+                )}
+              {card?.status === "done" && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void setStatus("ready")}
+                >
+                  Reopen
+                </Button>
+              )}
+              {(card?.status === "triage" || card?.status === "ready") && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
                   onClick={() => setClosing(true)}
                 >
                   Close without merging
                 </Button>
+              )}
+              {card && (
                 <CloseCardDialog
                   card={card}
                   open={closing}
@@ -1662,153 +1757,89 @@ export function CardDetails({
                     );
                   }}
                 />
-              </>
-            )}
-            {card?.status === "done" && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={() =>
-                  action(() =>
-                    api(`/boards/${boardId}/cards/archive`, {
-                      method: "POST",
-                      body: JSON.stringify({ cardIds: [card.id] }),
-                    }),
-                  )
-                }
-              >
-                Archive
-              </Button>
-            )}
-            {card?.status === "archived" && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={() =>
-                  action(() =>
-                    api(`/boards/${boardId}/cards/unarchive`, {
-                      method: "POST",
-                      body: JSON.stringify({ cardIds: [card.id] }),
-                    }),
-                  )
-                }
-              >
-                Restore to Done
-              </Button>
-            )}
-            {card?.status === "archived" && (card.attachmentCount ?? 0) > 0 && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  if (
-                    await confirmAction(
-                      `Topiary permanently deletes ${card.attachmentCount === 1 ? "the attachment" : `all ${card.attachmentCount} attachments`} of "${card.title}" from disk. You cannot undo this, even if you restore the card.`,
-                      {
-                        title: "Delete attachments?",
-                        confirmLabel: "Delete attachments",
-                        destructive: true,
-                      },
-                    )
-                  )
-                    void action(() =>
-                      api(`/boards/${boardId}/cards/purge-attachments`, {
+              )}
+              {card?.status === "done" && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    action(() =>
+                      api(`/boards/${boardId}/cards/archive`, {
                         method: "POST",
                         body: JSON.stringify({ cardIds: [card.id] }),
                       }),
-                    );
-                }}
-              >
-                Purge attachments
-              </Button>
-            )}
-          </div>
-          {card?.status === "interrupted" && (
-            <HouseCard tone="warning" className="mt-4 text-xs">
-              <p>
-                The server restarted during this run. Inspect its worktree and
-                confirm the Pi process has stopped before releasing the card.
-              </p>
-              <Button
-                className="mt-3"
-                size="sm"
-                variant="secondary"
-                disabled={busy}
-                onClick={async () => {
-                  if (
-                    await confirmAction(
-                      "I inspected the worktree and confirmed the old Pi process has stopped. Release this card for retry?",
                     )
-                  )
-                    void action(() =>
-                      api(`/boards/${boardId}/cards/${card.id}/resolve`, {
+                  }
+                >
+                  Archive
+                </Button>
+              )}
+              {card?.status === "archived" && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    action(() =>
+                      api(`/boards/${boardId}/cards/unarchive`, {
                         method: "POST",
-                        body: JSON.stringify({ acknowledged: true }),
+                        body: JSON.stringify({ cardIds: [card.id] }),
                       }),
-                    );
-                }}
-              >
-                Release for retry
-              </Button>
-            </HouseCard>
-          )}
-          {pushProgress &&
-            (pushing || (pushProgress.error && card?.status === "review")) && (
-              <PushProgressPanel progress={pushProgress} />
-            )}
-          {error && (
-            <p role="alert" className="mt-4 text-sm text-destructive">
-              {error}
-            </p>
-          )}
-          {card?.status === "review" && tab === "reviews" && (
-            <ReviewPanel
-              review={currentReview}
-              error={reviewError}
-              comments={currentComments}
-              runId={runs[0]?.id}
-              worktree={runs[0]?.worktree}
-              busy={busy}
-              stale={reviewStale}
-              onRefresh={() => setReviewRefresh((value) => value + 1)}
-              onAdd={(path, line, body) =>
-                action(async () => {
-                  const saved = await api<ReviewComment>(
-                    `/boards/${boardId}/cards/${card.id}/comments`,
-                    {
-                      method: "POST",
-                      body: JSON.stringify({
-                        fingerprint: currentReview?.fingerprint,
-                        path,
-                        line,
-                        body,
-                      }),
-                    },
-                  );
-                  setComments((previous) => [...previous, saved]);
-                })
-              }
-              onDelete={(id) =>
-                action(async () => {
-                  await api(
-                    `/boards/${boardId}/cards/${card.id}/comments/${id}`,
-                    { method: "DELETE" },
-                  );
-                  setComments((previous) =>
-                    previous.filter((item) => item.id !== id),
-                  );
-                })
-              }
-            />
-          )}
+                    )
+                  }
+                >
+                  Restore to Done
+                </Button>
+              )}
+              {card?.status === "archived" &&
+                (card.attachmentCount ?? 0) > 0 && (
+                  <Button
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (
+                        await confirmAction(
+                          `Topiary permanently deletes ${card.attachmentCount === 1 ? "the attachment" : `all ${card.attachmentCount} attachments`} of "${card.title}" from disk. You cannot undo this, even if you restore the card.`,
+                          {
+                            title: "Delete attachments?",
+                            confirmLabel: "Delete attachments",
+                            destructive: true,
+                          },
+                        )
+                      )
+                        void action(() =>
+                          api(`/boards/${boardId}/cards/purge-attachments`, {
+                            method: "POST",
+                            body: JSON.stringify({ cardIds: [card.id] }),
+                          }),
+                        );
+                    }}
+                  >
+                    Purge attachments
+                  </Button>
+                )}
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </CardLinks.Provider>
   );
 }
 
-const statusLabel = (status: Status) =>
-  status === "done" || status === "archived" ? "finished" : status;
+/** Where requested changes stand while the card waits in Review with them. */
+const changesRequestedText = (card: Card): string =>
+  card.blocked
+    ? card.startQueued
+      ? "Changes requested; the next attempt starts once the cards this one waits on are Done."
+      : "Topiary saved your requested changes without starting a run, because this card waits on unfinished cards. Move it to Ready to send them to Pi once those are Done."
+    : !card.startQueued
+      ? card.reviewWait === "github"
+        ? "Topiary saved your requested changes without starting a run, because the pull request is waiting on GitHub. Move the card to Ready to send them to Pi."
+        : "Topiary saved your requested changes, but the new attempt did not start. Move the card to Ready to send them to Pi."
+      : !card.startQueuedForSlot
+        ? "Changes requested; the next attempt starts after Topiary restarts."
+        : card.reviewWait === "github"
+          ? "Changes requested; the next attempt starts once the pull request stops waiting on GitHub and a run slot frees."
+          : "Changes requested; the next attempt starts when a run slot frees.";
 /** Lists the cards this one waits on (each opens that card), lets you add or remove one, and names the cards waiting on it. */
 /** github-pr boards: the card's pull request, its state and checks, and an optional link that overrides the branch lookup. */
 function PullRequestLink({

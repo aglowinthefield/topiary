@@ -12,7 +12,7 @@ import { runTimeoutMinutes } from "../shared/run-limits.js";
 import { sharedCaches } from "../shared/shared-caches.js";
 import { repoColors, repoIcons } from "../src/repo-appearance.js";
 import { maxStaleReviewDays } from "../src/stale-review.js";
-import { reviewerSendBackLimit } from "../shared/card-state.js";
+import { messageLimit, reviewerSendBackLimit } from "../shared/card-state.js";
 import { themeNames } from "../src/themes.js";
 import { cardPriority, cardSource, closeReasons } from "./board.js";
 import { isWebhookUrl, webhookUrlRule } from "./webhook.js";
@@ -270,7 +270,7 @@ export const chatMessageRule = rule("Write a message of up to 16000 characters")
 const discussionRule = rule("Write a message of up to 4000 characters, or attach a file"), attachmentIdsRule = rule("attachmentIds must be an array of attachment IDs");
 export const discussionMessage = z.object({
   attachmentIds: z.array(z.string(attachmentIdsRule).regex(/^[\w-]+$/, attachmentIdsRule), attachmentIdsRule).max(50, attachmentIdsRule).default([]),
-  message: z.string(discussionRule).max(4000, discussionRule),
+  message: z.string(discussionRule).max(messageLimit, discussionRule),
 }).refine(input => input.message.trim() !== "" || input.attachmentIds.length > 0, discussionRule)
   .meta({ anyOf: [{ properties: { message: nonBlank } }, { required: ["attachmentIds"], properties: { attachmentIds: { minItems: 1 } } }] });
 const commentRule = rule("Invalid review comment");
@@ -279,7 +279,7 @@ export const reviewComment = z.object({
   fingerprint: fingerprint("Invalid review comment"),
   path: z.string(commentRule).meta({ maxLength: 1000, description: `The file's path in the diff, or empty for a comment on the whole card. ${utf16Limit(1000)}` }),
   line: z.int(commentRule).describe("The line's position in the file's diff, from 1. Ignored for a comment on the whole card."),
-  body: z.string(commentRule).max(1000, commentRule).refine(value => value.trim() !== "", commentRule).meta({ ...nonBlank, description: utf16Limit(1000) }),
+  body: z.string(commentRule).max(messageLimit, commentRule).refine(value => value.trim() !== "", commentRule).meta({ ...nonBlank, description: utf16Limit(messageLimit) }),
 }).meta({ anyOf: [{ properties: { path: { const: "" } } }, { properties: { line: { minimum: 1 } } }] });
 const prRule = rule("Pull request title (up to 250 characters) and body (up to 20,000) are required");
 /** A pull request's title and body, checked on GitHub boards only; a local board's Approve ignores them. */

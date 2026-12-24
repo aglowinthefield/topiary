@@ -52,13 +52,13 @@ test("Review cards marked as your turn come first, cards an agent or GitHub stil
     assert.equal(await tile("mine").getAttribute("data-activity"), null);
     assert.equal(await tile("mine").getAttribute("data-turn"), "yours");
     assert.match(await tile("mine").innerText(), /Your turn/i);
-    assert.doesNotMatch(await tile("mine").innerText(), /PR ready|Accept findings/i, "an unknown next step keeps the generic label");
+    assert.doesNotMatch(await tile("mine").innerText(), /PR ready|Accept report/i, "an unknown next step keeps the generic label");
     assert.match(await tile("code").innerText(), /PR ready/i);
     assert.equal(await tile("code").getAttribute("data-turn"), "yours");
-    assert.match(await tile("findings").innerText(), /Accept findings/i);
+    assert.match(await tile("findings").innerText(), /Accept report/i);
     assert.equal(await tile("findings").getAttribute("data-turn"), "yours");
-    assert.doesNotMatch(await tile("checking").innerText(), /PR ready|Accept findings/i, "a card an agent still has is not labeled");
-    assert.doesNotMatch(await tile("github").innerText(), /PR ready|Accept findings/i);
+    assert.doesNotMatch(await tile("checking").innerText(), /PR ready|Accept report/i, "a card an agent still has is not labeled");
+    assert.doesNotMatch(await tile("github").innerText(), /PR ready|Accept report/i);
     assert.equal(await tile("github").getAttribute("data-turn"), null);
     assert.doesNotMatch(await tile("github").innerText(), /Your turn/i);
     const nav = page.getByRole("list", { name: "Card counts" });

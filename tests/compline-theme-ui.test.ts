@@ -29,7 +29,7 @@ test("Settings switches between the preserved default and Compline after reload"
         await route.fulfill({ json: [{ id: "board", repo: "/tmp/repo" }] });
       } else if (path === "/api/boards/board/cards") {
         await route.fulfill({ json: [{ id: "card", title: "Review card", body: "", repo: "/tmp/repo", source: "manual", status: "review", createdAt: "2026-01-01", updatedAt: "2026-01-01", turns: 1, turnsIncomplete: 0 }] });
-      } else if (path === "/api/boards/board/conflicts" || path.endsWith("/comments") || path.endsWith("/history") || path.endsWith("/auto-review") || path.endsWith("/runs")) {
+      } else if (path === "/api/boards/board/conflicts" || path.endsWith("/comments") || path.endsWith("/history") || path.endsWith("/discussion") || path.endsWith("/auto-review") || path.endsWith("/runs")) {
         await route.fulfill({ json: [] });
       } else if (path.endsWith("/push-progress")) {
         await route.fulfill({ json: null });

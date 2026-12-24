@@ -39,7 +39,7 @@ Try Topiary on a throwaway repository first, so your first card can't change rea
 2. Open the board and enter `~/topiary-sandbox` as the repository. The setup screen first runs the `topiary doctor` checks and shows a fix for each failure.
 3. Create setup's first card, **Fix typos in the README**, then click **Move to Ready** and **Start**. The run costs about $0.10 to $0.50 in model tokens.
 4. When Pi finishes, the card moves to **Review**. A second Pi agent reviews it, using more tokens, and then the card waits for you.
-5. Read the diff, which should change only `README.md`, and click **Approve and merge into local main**. To see a retry instead, comment on a line and click **Request changes**.
+5. Read the diff, which should change only `README.md`, and click **Merge into local main**. To see a retry instead, comment on a line and click **Request changes**.
 6. Check that it landed: `git -C ~/topiary-sandbox log --oneline` shows the card's commit and its merge on `main`, and `README.md` now says "repository" and "losing".
 
 If you already have a board, the setup screen doesn't appear. Run `topiary board-add` and then `topiary add fix the typos in README.md` in `~/topiary-sandbox`, and start the card from **Ready**.

@@ -41,6 +41,7 @@ async function mockReviewCard(page: Page, attachments: object[], report: string 
       "/api/boards/board/cards/card/pr-draft": { startedAt: 0, steps: [], fingerprint: null },
       "/api/boards/board/cards/card/push-progress": null,
       "/api/boards/board/cards/card/history": [],
+      "/api/boards/board/cards/card/discussion": { messages: [], pending: false },
       "/api/boards/board/cards/card/comments": [],
       "/api/boards/board/cards/card/auto-review": [],
       "/api/boards/board/cards/card/follow-ups": [],

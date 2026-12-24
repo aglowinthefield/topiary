@@ -81,7 +81,7 @@ test("approving a card leaves its undecided follow-ups in Triage, unchanged", as
   } finally { item.close(); }
 });
 
-test("a reviewed run that changed no files closes on Accept findings without touching Git", async () => {
+test("a reviewed run that changed no files closes on Accept report without touching Git", async () => {
   const item = fixture("Research");
   try {
     const mainBefore = git(item.repo, "rev-parse", "main"), branchBefore = git(item.worktree, "rev-parse", "HEAD");
@@ -99,7 +99,7 @@ test("a reviewed run that changed no files closes on Accept findings without tou
   } finally { item.close(); }
 });
 
-test("Accept findings refuses a run that changed files, and Close ends the card without merging and keeps its work", () => {
+test("Accept report refuses a run that changed files, and Close ends the card without merging and keeps its work", () => {
   const item = fixture();
   try {
     writeFileSync(join(item.worktree, "README.md"), "changed\n");

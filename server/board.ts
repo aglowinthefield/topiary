@@ -123,7 +123,7 @@ function sourceFromKey(key: string | null): CardSource | null {
 }
 // A dependency is finished once it is Done or archived. Until then the dependent card is blocked.
 const finishedStatuses = "('done', 'archived')";
-type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; linkGeneration: number; prMergeUnproven: number; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
+type CardRow = Omit<Card, "dependsOn" | "blocked" | "reviewWait" | "reviewQueue" | "reviewAction" | "startQueued" | "startQueuedForSlot" | "prDraft" | "locallyMerged" | "planOnly" | "createdCardIds" | "failureSummary"> & { createdCardIds: string | null; knownGapsPending: number; reviewThreadsPending: number; linkGeneration: number; prMergeUnproven: number; prDraft: number | null; prHead: string | null; dependsOn: string; blocked: number; locallyMerged: number; planOnly: number; failedError: string | null; failedKind: string | null };
 export type Approval = { cardId: string; runId: string; candidate: string; preparedHead: string | null; merged: number };
 /**
  * What a review that reached a verdict leaves for the next review of its run: the verdict and its reason (which a
@@ -484,6 +484,10 @@ export class Board {
     if (!read) return;
     try { this.lifecycle.apply(cardId, { type: "observe-pr", read, pr }); }
     catch (error) { if (!(error instanceof LifecycleRefusal)) throw error; }
+  }
+  /** The head commit GitHub sync last saw on the card's open PR, or null when it has not looked since the link or a push. */
+  pullRequestHead(cardId: string): string | null {
+    return (this.db.prepare("SELECT prHead FROM cards WHERE id=? AND prState='OPEN' AND prOverrideUrl IS NULL").get(cardId) as { prHead: string | null } | undefined)?.prHead ?? null;
   }
   /**
    * Topiary pushed `runId`'s work to the card's PR. `sha` is the commit it pushed, or null when the PR head is not a
@@ -1089,10 +1093,10 @@ export class Board {
     const queued = new Map((this.db.prepare("SELECT cardId, untilSlot FROM queued_starts").all() as { cardId: string; untilSlot: number }[]).map(item => [item.cardId, item.untilSlot === 1]));
     return rows.map(row => {
       // The link generation (P5) and an unproven merge (P6) are the lifecycle's; the API has no use for them.
-      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, linkGeneration: _generation, prMergeUnproven: _unproven, ...fields } = row;
+      const { failedError, failedKind, knownGapsPending: _pending, reviewThreadsPending: _threads, linkGeneration: _generation, prMergeUnproven: _unproven, prHead: _head, ...fields } = row;
       const failureSummary = row.status === "failed" ? summarizeFailure({ error: failedError, failureKind: failedKind, prState: row.prState }) : null;
       // Redacted as decoded, as `getReviewerChanges` reads findings: a secret registered later can sit in them JSON-escaped.
-      const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0 };
+      const card = { ...fields, fixList: redactedJson(row.fixList), knownGaps: redactedJson(row.knownGaps), failureSummary, createdCardIds: row.createdCardIds === null ? null : JSON.parse(row.createdCardIds) as string[], dependsOn: JSON.parse(row.dependsOn) as string[], blocked: row.blocked !== 0, locallyMerged: row.locallyMerged !== 0, planOnly: row.planOnly !== 0, prDraft: row.prDraft === null ? null : row.prDraft !== 0 };
       const facts = card.status === "review" ? this.lifecycle.facts(card.id) : undefined;
       const { wait: reviewWait, action: reviewAction } = facts ? deriveStage(facts) : { wait: null, action: null };
       return { ...card, reviewWait, reviewQueue: reviewQueue(card, reviewWait), reviewAction, startQueued: queued.has(card.id), startQueuedForSlot: queued.get(card.id) ?? false };
@@ -1550,7 +1554,7 @@ export class Board {
     if (card.status === "running") throw new Error("Cannot edit a running card");
     if (input.repo !== card.repo) throw new Error("Cannot change a card's repository; create a card on the other board");
     // Topiary rewrites a hotspot card's description as hotspots join, so a person's edit there would be lost.
-    if (input.body !== card.body && this.isHotspotCard(id)) throw new Error("Topiary writes this conflict hotspot card's description; add notes in Discuss instead");
+    if (input.body !== card.body && this.isHotspotCard(id)) throw new Error("Topiary writes this conflict hotspot card's description; ask about it in the card's message box instead");
     this.db.prepare("UPDATE cards SET title=?, body=?, priority=?, updatedAt=? WHERE id=?").run(redact(input.title), redact(input.body), parsePriority(input.priority ?? card.priority), now(), id);
     return this.getCard(id)!;
   }
@@ -1559,23 +1563,26 @@ export class Board {
    * cards only; anything already Ready or further along stays put. One transaction, so the set never half-moves.
    * Returns the card first, then the dependencies it brought, oldest first.
    */
-  moveToReadyWithDependencies(id: string): Card[] {
+  moveToReadyWithDependencies(id: string, fingerprint?: string): Card[] {
     const card = this.getCard(id);
     if (!card) throw new Error("Card not found");
-    if (card.status !== "triage") return [this.setStatus(id, "ready")];
+    if (card.status !== "triage") return [this.setStatus(id, "ready", undefined, { fingerprint })];
     const dependencies = (this.db.prepare(`WITH RECURSIVE reach(id) AS (SELECT ? UNION SELECT d.dependsOn FROM card_dependencies d
         JOIN reach ON d.cardId=reach.id JOIN cards parent ON parent.id=d.dependsOn WHERE parent.status='triage')
       SELECT cards.id FROM reach JOIN cards ON cards.id=reach.id WHERE cards.id<>? ORDER BY cards.createdAt, cards.rowid`)
       .all(id, id) as { id: string }[]).map(row => row.id);
     return this.transaction(() => [this.setStatus(id, "ready"), ...dependencies.map(dep => this.setStatus(dep, "ready", `Moved to Ready because "${card.title}" waits on it`))]);
   }
-  /** A person's move (lifecycle rows L1 to L5, L70 and L71); Ready from Done is a reopen. */
-  setStatus(id: string, status: "triage" | "ready" | "done", reason?: string, expected: Expected = {}): Card {
+  /**
+   * A person's move (lifecycle rows L1 to L5, L70 and L71); Ready from Done is a reopen. A Review card with draft
+   * comments moves to Ready only with the `fingerprint` of its work now, which every draft must match.
+   */
+  setStatus(id: string, status: "triage" | "ready" | "done", reason?: string, { fingerprint, ...expected }: Expected & { fingerprint?: string } = {}): Card {
     const card = this.getCard(id);
     if (!card) throw new Error("Card not found");
     expectCard(card, expected);
     const type = status === "ready" ? card.status === "done" ? "reopen" : "move-to-ready" : status === "triage" ? "move-to-triage" : "mark-done";
-    this.lifecycle.apply(id, { type, reason });
+    this.lifecycle.apply(id, type === "move-to-ready" ? { type, reason, fingerprint } : { type, reason });
     return this.getCard(id)!;
   }
   /** Drops a Triage, Ready, Failed or Review card to Done without merging (lifecycle row L4). */

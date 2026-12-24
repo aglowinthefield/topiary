@@ -77,6 +77,7 @@ test("keyboard shortcuts: n, j/k, ?, cmd+enter", async () => {
         return route.fulfill({ json: { pending: false } });
       if (path.endsWith("/push-progress")) return route.fulfill({ json: null });
       if (path.endsWith("/history")) return route.fulfill({ json: [] });
+      if (path.endsWith("/discussion")) return route.fulfill({ json: { messages: [], pending: false } });
       if (path === "/api/status") {
         await route.fulfill({ json: { draining: false, activeRuns: 0 } });
         return;

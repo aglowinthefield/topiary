@@ -78,8 +78,17 @@ export type CardsSeen = z.infer<typeof cardsSeen>;
 /** Whether an Approve is in progress on the card. */
 export const approvalState = z.strictObject({ pending: z.boolean() });
 export type ApprovalState = z.infer<typeof approvalState>;
-/** Only the review diff's fingerprint, for noticing that the work changed since the diff was loaded. */
-export const reviewFingerprint = z.strictObject({ fingerprint: z.string() });
+/**
+ * Where the card's open pull request stands against the reviewed work. `same`: its head is that work. `lacks`: Approve
+ * pushes the work on top of it. `ahead`: it has commits the card does not. Null when Topiary cannot tell.
+ */
+const pullRequestHead = z.enum(["same", "lacks", "ahead"]).nullable();
+export type PullRequestHead = z.infer<typeof pullRequestHead>;
+/** The review without its diff, for noticing that the work or its pull request changed since the diff was loaded. */
+export const reviewFingerprint = z.strictObject({
+  fingerprint: z.string(),
+  pullRequestHead,
+});
 export type ReviewFingerprint = z.infer<typeof reviewFingerprint>;
 /** The card an idempotency key made, or null once the key is closed. */
 export const resolvedCreate = z.strictObject({ card: card.nullable() });
@@ -550,6 +559,7 @@ export const readyCheck = z.strictObject({ flags: z.array(readyFlag) });
  */
 export const reviewDiff = z.strictObject({
   fingerprint: z.string(),
+  pullRequestHead,
   files: z.array(
     z.strictObject({ path: z.string(), patch: z.string().nullable() }),
   ),

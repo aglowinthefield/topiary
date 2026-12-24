@@ -501,7 +501,6 @@ test("discussion entries fade in, and not under reduced motion", async () => {
     try {
       discussion.messages = [{ id: "d1", role: "user", body: "Why this approach?", createdAt: "2025-01-01T00:00:00Z" }];
       await page.goto(`${url}board/b1/card/k1`);
-      await page.getByRole("tab", { name: "Discuss" }).or(page.getByRole("button", { name: "Discuss", exact: true })).first().click();
       await page.getByText("Why this approach?").waitFor();
       const fades = (await entryFadesAfter(entry(page, "Why this approach?"))).filter(text => text.includes("Why this approach?")).length;
       assert.equal(fades, motion === "reduce" ? 0 : 1);
