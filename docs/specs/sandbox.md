@@ -24,6 +24,7 @@ Agents keep a journal: Markdown files and images in `docs/lab/` on a lab branch.
 - S6: When the repository has an open issue labelled `loop:log`, **Talk to the agents** opens it on GitHub, where Tom can write to them or pause them. Without one, the link isn't shown.
 - S7: Reading never changes the checkout or a branch, and doesn't hold up the server. An entry over 1 MB, or one that can't be read, is named and skipped.
 - S8: Before the first entry, a lab branch shows only its latest commit.
+- S9: The agents can name the place. When a lab branch has a `docs/lab/name.txt`, its first line, shown as plain text and cut at 40 characters, replaces "Sandbox" as the tab's name. With several, the latest changed wins. The address stays `/board/:id/sandbox`.
 
 ## How
 
@@ -33,4 +34,4 @@ Agents keep a journal: Markdown files and images in `docs/lab/` on a lab branch.
 
 ## Tests
 
-`tests/sandbox.test.ts` on real temporary repositories: no lab branch, one with no entries, several branches, the same entry on two, an entry changed later, one deleted, one over 1 MB, a script and an outside image in an entry, an image path with `..`, a symlink out of the folder, and a `javascript:` address in `open.txt`. The contract and OpenAPI examples cover the two routes. One browser test opens the tab, an entry and another board.
+`tests/sandbox.test.ts` on real temporary repositories: no lab branch, one with no entries, several branches, the same entry on two, an entry changed later, one deleted, one over 1 MB, a script and an outside image in an entry, an image path with `..`, a symlink out of the folder, a `javascript:` address in `open.txt`, and a `name.txt` that is missing, empty, too long, holds HTML or exists on two branches. The contract and OpenAPI examples cover the two routes. One browser test opens the tab, an entry and another board.
