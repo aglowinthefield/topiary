@@ -754,3 +754,51 @@ export const draftWithHooks = pullRequestDraft.extend({
   hooks: hookCheck.nullable(),
 });
 export type DraftWithHooks = z.infer<typeof draftWithHooks>;
+
+/**
+ * The Sandbox tab: what agents wrote in docs/lab/ on a repository's lab branches (server/sandbox.ts). An entry is a
+ * Markdown file, or an image no Markdown entry shows. Null when no lab branch has that folder.
+ */
+export const sandboxJournal = z
+  .strictObject({
+    /** The tab's name: the agents' own, or Sandbox. */
+    name: z.string(),
+    /** The open issue labelled loop:log. */
+    talkUrl: z.string().nullable(),
+    branches: z.array(
+      z.strictObject({
+        name: z.string(),
+        message: z.string(),
+        committedAt: z.string(),
+        /** The first line of docs/lab/open.txt; `url` only when it is an http or https address. */
+        open: z
+          .strictObject({ text: z.string(), url: z.string().nullable() })
+          .nullable(),
+      }),
+    ),
+    entries: z.array(
+      z.strictObject({
+        /** `<branch>:<path under docs/lab/>`, the entry's address after the # in the page's URL. */
+        id: z.string(),
+        title: z.string(),
+        branch: z.string(),
+        path: z.string(),
+        changedAt: z.string(),
+        /** Null for an image, whose address is in `image`. */
+        markdown: z.string().nullable(),
+        image: z.string().nullable(),
+        /** The addresses of the files the text names, by the target it writes. Any other file has none. */
+        images: z.record(z.string(), z.string()),
+        links: z.record(z.string(), z.string()),
+      }),
+    ),
+    skipped: z.array(
+      z.strictObject({
+        branch: z.string(),
+        path: z.string(),
+        reason: z.string(),
+      }),
+    ),
+  })
+  .nullable();
+export type SandboxJournal = NonNullable<z.infer<typeof sandboxJournal>>;

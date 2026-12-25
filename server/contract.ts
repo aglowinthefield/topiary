@@ -81,6 +81,7 @@ import {
   reviewFingerprint,
   runningItem,
   runningView,
+  sandboxJournal,
   serverStatus,
   settings,
   stagedUpload,
@@ -254,6 +255,21 @@ export const api = {
     body: boardSettings,
     request: boardSettingsRequest,
     responses: { 200: repoBoard },
+  },
+  "GET /api/boards/:board/sandbox": { responses: { 200: sandboxJournal } },
+  "GET /api/boards/:board/sandbox/images/:commit": {
+    params: { commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) },
+    query: {
+      path: z
+        .string()
+        .describe("The image's path in the repository, under docs/lab/."),
+    },
+    responses: {
+      200: {
+        media: [...rasterTypes],
+        description: "The image's bytes, as the type its contents show.",
+      },
+    },
   },
   "GET /api/boards/:board/local-merges": { responses: { 200: localMerges } },
   "POST /api/boards/:board/main/reset": {

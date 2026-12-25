@@ -56,6 +56,19 @@ function startAppOnNavigation(page: Page): void {
   }
 }
 
+/**
+ * The app asks each open board for its Sandbox journal, and few tests are about it. A test that mocks the whole API gets
+ * a board without a lab, which looks as it did before that tab. A later `page.route` for the address wins over this.
+ */
+function mockNoSandbox(page: Page): void {
+  const route = page.route.bind(page);
+  page.route = async (...args) => {
+    const added = await route(...args);
+    if (args[0] === "**/api/**") await route("**/api/boards/*/sandbox", answer => answer.fulfill({ json: null }));
+    return added;
+  };
+}
+
 // Browser tests wait for conditions, not for fixed deadlines: under load (a
 // reviewer's full suite beside other agent runs) an element can take far longer than usual. Playwright's own limit sits
 // just under the test runner's 120 s (`--test-timeout` in package.json) only as a backstop for a call that never
@@ -84,7 +97,7 @@ if (/-ui\.test\.tsx?$/.test(process.argv[1])) {
       context.setDefaultNavigationTimeout(100_000);
       // Pages a test opens itself, and those the app opens (window.open), both start through this.
       const newPage = context.newPage.bind(context), started = new WeakSet<Page>();
-      const start = (page: Page) => { if (!started.has(page)) { started.add(page); startAppOnNavigation(page); } return page; };
+      const start = (page: Page) => { if (!started.has(page)) { started.add(page); startAppOnNavigation(page); mockNoSandbox(page); } return page; };
       context.on("page", start);
       context.newPage = async () => start(await newPage());
       return context;

@@ -560,6 +560,11 @@ ${checkFragment}`;
   async listOpenPullRequestExtras(repo: string): Promise<(Pick<RepoPullRequest, "number" | "additions" | "deletions" | "reviewDecision"> & { mergeable?: string; statusCheckRollup?: Check[] })[]> {
     return JSON.parse(await this.gh(["pr", "list", "--repo", repo, "--state", "open", "--limit", "1000", "--json", "number,reviewDecision,additions,deletions,mergeable,statusCheckRollup"]));
   }
+  /** The address of the newest open issue with `label`, or null. Topiary only reads issues. */
+  async openIssue(repo: string, label: string): Promise<string | null> {
+    const [issue] = JSON.parse(await this.gh(["issue", "list", "--repo", repo, "--label", label, "--state", "open", "--limit", "1", "--json", "url"])) as { url: string }[];
+    return issue?.url ?? null;
+  }
   /** The failed steps' log of one GitHub Actions job. */
   async failedLog(repo: string, jobId: string): Promise<string> {
     return this.gh(["run", "view", "--job", jobId, "--repo", repo, "--log-failed"]);

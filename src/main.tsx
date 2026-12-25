@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Bot,
   GitMerge,
+  FlaskConical,
   GitPullRequest,
   Pencil,
   Plus,
@@ -85,6 +86,7 @@ import { formatCost } from "./usage.js";
 import { CardDetails } from "./card-details.js";
 import { openPullRequestNote } from "./close-card.js";
 import { PullRequests, mergeMethodLabels } from "./pull-requests.js";
+import { Sandbox, useSandboxJournals } from "./sandbox.js";
 import { Visualizer } from "./visualizer/visualizer.js";
 import { ChatView } from "./chat.js";
 import { Statistics } from "./statistics.js";
@@ -821,6 +823,7 @@ export function App() {
       saved === "pulls" ||
       saved === "visualizer" ||
       saved === "chat" ||
+      saved === "sandbox" ||
       saved === "stats" ||
       saved === "logs" ||
       saved === "settings"
@@ -1294,6 +1297,31 @@ export function App() {
     setView("chat");
     localStorage.setItem("topiary-view", "chat");
   };
+  const openSandbox = (id: string) => {
+    openBoard(id);
+    setView("sandbox");
+    localStorage.setItem("topiary-view", "sandbox");
+    // Opens on the list, not the entry the URL may still name.
+    if (location.hash) {
+      const path = formatRoute({
+        view: "sandbox",
+        boardId: id,
+        cardId: null,
+      });
+      history.pushState(null, "", path);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+  };
+  // Only boards whose pages the sidebar shows, and the one on screen: the rest have nowhere to show a Sandbox link.
+  const sandboxJournals = useSandboxJournals(
+    boards
+      .filter(
+        (board) =>
+          (repoOpen[board.id] ?? board.id === boardId) ||
+          (view === "sandbox" && board.id === boardId),
+      )
+      .map((board) => board.id),
+  );
   const openPage = (page: "stats" | "logs" | "settings") => {
     setView(page);
     localStorage.setItem("topiary-view", page);
@@ -2203,9 +2231,15 @@ export function App() {
               const visualizerActive =
                 view === "visualizer" && boardId === item.id;
               const chatActive = view === "chat" && boardId === item.id;
+              const sandboxActive = view === "sandbox" && boardId === item.id;
+              const journal = sandboxJournals[item.id]?.journal;
               const open =
                 repoOpen[item.id] ??
-                (active || pullsActive || visualizerActive || chatActive);
+                (active ||
+                  pullsActive ||
+                  visualizerActive ||
+                  chatActive ||
+                  sandboxActive);
               return (
                 <div
                   key={item.id}
@@ -2354,6 +2388,28 @@ export function App() {
                             )}
                           </a>
                         </SidebarItem>
+                        {journal && (
+                          <SidebarItem asChild active={sandboxActive}>
+                            <a
+                              href={formatRoute({
+                                view: "sandbox",
+                                boardId: item.id,
+                                cardId: null,
+                              })}
+                              title={journal.name}
+                              onClick={navClick(() => openSandbox(item.id))}
+                            >
+                              <span className="flex min-w-0 items-center gap-2.5">
+                                <FlaskConical
+                                  size={13}
+                                  aria-hidden="true"
+                                  className="shrink-0"
+                                />
+                                <span className="truncate">{journal.name}</span>
+                              </span>
+                            </a>
+                          </SidebarItem>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2612,6 +2668,15 @@ export function App() {
           />
         </main>
       )}
+      {view === "sandbox" && boardId && currentBoard && (
+        <main className="page-fade min-w-0 flex-1">
+          <Sandbox
+            key={boardId}
+            repo={currentBoard.repo}
+            state={sandboxJournals[boardId]}
+          />
+        </main>
+      )}
       {/* Outside the board's main, which is hidden on Today and other pages, so a failed action shows on them too.
           Settings shows the error in its own form instead. */}
       {error && view !== "settings" && (
@@ -2640,6 +2705,7 @@ export function App() {
           view === "today" ||
           (view === "visualizer" && !!currentBoard) ||
           (view === "chat" && !!currentBoard) ||
+          (view === "sandbox" && !!currentBoard) ||
           view === "stats" ||
           view === "logs" ||
           view === "settings" ||

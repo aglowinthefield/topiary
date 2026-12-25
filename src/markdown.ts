@@ -26,6 +26,17 @@ export type Block =
       rows: Inline[][][];
     };
 
+/**
+ * Set when the text is a file from a repository rather than something typed into Topiary: it links and shows only the
+ * files these maps name, by the target the text writes, and a line break inside a paragraph is a space.
+ */
+export type MarkdownFile = {
+  images: Record<string, string>;
+  links: Record<string, string>;
+};
+const fileAddress = (map: Record<string, string>, target: string) =>
+  Object.hasOwn(map, target) ? map[target] : undefined;
+
 const MAX_DEPTH = 8;
 
 const fenceOpen = /^( {0,3})(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
@@ -119,7 +130,11 @@ function stripIndent(line: string, width: number) {
   return line.slice(index);
 }
 
-function parseBlocks(lines: string[], depth: number): Block[] {
+function parseBlocks(
+  lines: string[],
+  depth: number,
+  file?: MarkdownFile,
+): Block[] {
   const blocks: Block[] = [];
   let index = 0;
   while (index < lines.length) {
@@ -129,6 +144,16 @@ function parseBlocks(lines: string[], depth: number): Block[] {
       continue;
     }
 
+    if (file && line.startsWith("    ")) {
+      const body: string[] = [];
+      while (
+        index < lines.length &&
+        (isBlank(lines[index]) || lines[index].startsWith("    "))
+      )
+        body.push(lines[index++].slice(4));
+      blocks.push({ type: "code", lang: "", text: body.join("\n").trimEnd() });
+      continue;
+    }
     const fence = fenceOpen.exec(line);
     if (fence) {
       const [, indent, marker, lang] = fence;
@@ -155,7 +180,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
       blocks.push({
         type: "heading",
         level: heading[1].length,
-        children: parseInline(heading[2] ?? "", depth),
+        children: parseInline(heading[2] ?? "", depth, file),
       });
       index++;
       continue;
@@ -182,7 +207,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
               type: "paragraph",
               children: [{ type: "text", text: body.join("\n") }],
             }
-          : { type: "quote", children: parseBlocks(body, depth + 1) },
+          : { type: "quote", children: parseBlocks(body, depth + 1, file) },
       );
       continue;
     }
@@ -198,7 +223,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
             : null,
       );
       const fit = (cells: string[]) =>
-        align.map((_, column) => parseInline(cells[column] ?? "", depth));
+        align.map((_, column) => parseInline(cells[column] ?? "", depth, file));
       const header = fit(splitRow(line));
       index += 2;
       const rows: Inline[][][] = [];
@@ -262,7 +287,7 @@ function parseBlocks(lines: string[], depth: number): Block[] {
                     children: [{ type: "text", text: body.join("\n") }],
                   },
                 ]
-              : parseBlocks(body, depth + 1),
+              : parseBlocks(body, depth + 1, file),
         });
         // Blank lines between items keep the list going.
         let ahead = index;
@@ -281,7 +306,14 @@ function parseBlocks(lines: string[], depth: number): Block[] {
       continue;
     }
 
-    const paragraph = [line.trim()];
+    // In a file only two trailing spaces or a backslash break the line, as in standard Markdown.
+    const text = (raw: string) =>
+      !file
+        ? raw.trim()
+        : /(?: {2,}|\\)$/.test(raw)
+          ? `${raw.trim().replace(/\\$/, "")}\n`
+          : `${raw.trim()} `;
+    const paragraph = [text(line)];
     index++;
     let level = 0;
     while (index < lines.length && !isBlank(lines[index])) {
@@ -292,10 +324,14 @@ function parseBlocks(lines: string[], depth: number): Block[] {
         break;
       }
       if (startsBlock(lines[index], true) || startsTable(lines, index)) break;
-      paragraph.push(lines[index].trim());
+      paragraph.push(text(lines[index]));
       index++;
     }
-    const children = parseInline(paragraph.join("\n"), depth);
+    const children = parseInline(
+      file ? paragraph.join("").trimEnd() : paragraph.join("\n"),
+      depth,
+      file,
+    );
     blocks.push(
       level
         ? { type: "heading", level, children }
@@ -365,7 +401,11 @@ function findCloser(source: string, delimiter: string, from: number) {
   return -1;
 }
 
-function parseInline(source: string, depth: number): Inline[] {
+function parseInline(
+  source: string,
+  depth: number,
+  file?: MarkdownFile,
+): Inline[] {
   const nodes: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -409,9 +449,19 @@ function parseInline(source: string, depth: number): Inline[] {
 
     if (character === "!" && source[index + 1] === "[") {
       const image = parseLink(source, index + 1);
-      if (image && IMAGE_URL.test(image.href)) {
-        push({ type: "image", src: image.href, alt: image.label });
+      const src =
+        image &&
+        (file
+          ? fileAddress(file.images, image.href)
+          : IMAGE_URL.test(image.href) && image.href);
+      if (src) {
+        push({ type: "image", src, alt: image.label });
         index = image.end;
+        continue;
+      }
+      if (image && file) {
+        // Leaves its description, linked if the address may be.
+        index++;
         continue;
       }
     }
@@ -419,9 +469,12 @@ function parseInline(source: string, depth: number): Inline[] {
     if (character === "[" && depth < MAX_DEPTH) {
       const link = parseLink(source, index);
       if (link) {
-        const children = parseInline(link.label, depth + 1);
-        if (SAFE_URL.test(link.href) || ATTACHMENT_URL.test(link.href))
-          push({ type: "link", href: link.href, children });
+        const children = parseInline(link.label, depth + 1, file);
+        const href =
+          SAFE_URL.test(link.href) || (!file && ATTACHMENT_URL.test(link.href))
+            ? link.href
+            : file && fileAddress(file.links, link.href);
+        if (href) push({ type: "link", href, children });
         else {
           flush();
           nodes.push(...children);
@@ -489,6 +542,7 @@ function parseInline(source: string, depth: number): Inline[] {
           children: parseInline(
             source.slice(index + delimiter.length, closer),
             depth + 1,
+            file,
           ),
         });
         index = closer + delimiter.length;
@@ -532,12 +586,12 @@ function parseLink(source: string, start: number) {
   return { label, href, end: index + 1 + target[0].length };
 }
 
-export function parseMarkdown(source: string): Block[] {
+export function parseMarkdown(source: string, file?: MarkdownFile): Block[] {
   const lines = source
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "    ")
     .split("\n");
-  return parseBlocks(lines, 0);
+  return parseBlocks(lines, 0, file);
 }
 
 function inlineText(nodes: Inline[]): string {

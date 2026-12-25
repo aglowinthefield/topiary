@@ -28,6 +28,7 @@ import { AutoPickup } from "./auto-pickup.js";
 import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
 import { Chats, writeTopic } from "./chat.js";
+import { Sandbox } from "./sandbox.js";
 import { chatImagePath, publishChatImages, rasterType, rasterTypes } from "./chat-images.js";
 import { draftPullRequest } from "./pr-draft.js";
 import { runningWork } from "./running.js";
@@ -199,6 +200,7 @@ const push = new PushNotifications(board, board.sqlite, dataDir);
 // github-pr boards: `gh` resolves from PATH unless TOPIARY_GH_BIN names it. TOPIARY_GITHUB_SYNC_MS sets the per-board interval.
 const github = new GitHub(binSetting(process.env.TOPIARY_GH_BIN || "gh"));
 const pullFeed = new PullRequestFeed(board, github);
+const sandbox = new Sandbox((repo, label) => github.openIssue(repo, label));
 const githubSync = new GitHubSync(board, dataDir, github, wtBin, Number(process.env.TOPIARY_GITHUB_SYNC_MS) || 60_000,
   (card, feedback) => worker.start(card, { kind: "rework", why: feedback?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request", feedback }),
   // A CI fix's push counts toward a restart drain. Once one has begun no push starts, and the sync leaves the card for
@@ -466,6 +468,13 @@ const routes = routeTable([
     }
   }),
   // Done cards Topiary merged into local main whose work is not on origin/main, offered as "Publish as PR".
+  route("GET", "/api/boards/:board/sandbox", {}, async ({ res, params }) => send(res, 200, await sandbox.journal(boardOf(params.board)))),
+  route("GET", "/api/boards/:board/sandbox/images/:commit", {}, async ({ res, params, query }) => {
+    const image = await sandbox.image(boardOf(params.board).repo, params.commit, query.get("path") ?? "");
+    if (!image) throw new HttpError(404, "Image not found");
+    res.writeHead(200, { "Content-Type": image.type, "Content-Length": image.bytes.length, "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox", "Cache-Control": "private, max-age=3600" });
+    res.end(image.bytes);
+  }),
   route("GET", "/api/boards/:board/local-merges", {}, async ({ res, params }) => send(res, 200, await integration.localMerges(boardOf(params.board).repo))),
   route("POST", "/api/boards/:board/main/reset", {}, async ({ res, params, body }) => {
     const repoBoard = boardOf(params.board), { tip } = await body();

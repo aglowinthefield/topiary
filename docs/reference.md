@@ -15,6 +15,7 @@ On this page:
 - [Card lifecycle](#card-lifecycle)
 - [Dependencies](#dependencies)
 - [Visualizer](#visualizer)
+- [Sandbox](#sandbox)
 - [Reviewing and merging](#reviewing-and-merging)
 - [Watching a run](#watching-a-run)
 - [Boards and lanes](#boards-and-lanes)
@@ -141,6 +142,16 @@ A card can depend on other cards on the same board. It doesn't start until every
 - The header counts cards per state and has the **Done** filter. **Relevant** (the default) keeps finished cards only while an unfinished card still depends on them. **All** and **Hide** do what they say. The legend sits in the corner of the graph.
 - Without WebGL, the graph is drawn as plain SVG from the same layout, with the same colors and labels but no animation.
 - The graph updates from the same 2 s card poll as the board. The **Glow** control only applies to the WebGL view.
+
+## Sandbox
+
+**Sandbox** appears under a repository in the sidebar when agents keep a lab there: Markdown files and images in `docs/lab/` on a lab branch. A lab branch is a local branch named `lab` or `lab/<name>`, or any branch of a Git remote named `lab`, which Topiary fetches at most once a minute while the repository is open in the sidebar. The tab only reads.
+
+- Each lab branch shows its latest commit message and age. The entries of every branch follow, latest change first. An entry that is the same on two branches is listed once, and an image that an entry shows or links to is part of that entry.
+- An entry links only to web and mail addresses and to other entries and images on its branch. Links to other files, such as HTML pages, are plain text, and images from anywhere else don't load.
+- Files over 1 MB, symbolic links and files that can't be read are named under the list and skipped.
+- `docs/lab/open.txt` holds the address of a running lab on its first line. `docs/lab/name.txt` holds a name for the tab, up to 40 characters.
+- **Talk to the agents** opens the repository's newest open GitHub issue labelled `loop:log`, if it has one.
 
 ## Reviewing and merging
 
