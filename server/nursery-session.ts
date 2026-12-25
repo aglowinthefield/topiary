@@ -53,7 +53,8 @@ export async function readSession(run: Session, root = join(homedir(), ".pi", "a
   const start = stamp(run.startedAt), end = run.finishedAt === null ? Infinity : stamp(run.finishedAt);
   if (!(start <= end)) return missing;
   try {
-    if (await realpath(file) !== resolve(file)) return missing;
+    // The sessions folder may itself be reached through a link, but nothing in it may lead out.
+    if (!(await realpath(file)).startsWith(await realpath(root) + sep)) return missing;
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat();

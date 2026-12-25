@@ -207,3 +207,15 @@ test("only credentials are hidden, not sentences about them", () => {
     "login --password hunter", "clientSecret = 'abc'", "apiKey: abc", "token abc123def456", "https://me:pw@host/", "DB_PASS=abc", '{"auth-token": "abc"}'])
     assert.equal(redactSessionText(text), "[redacted]", text);
 });
+
+test("a sessions folder reached through a link is read, a link that leads out of it isn't", () => invented(async (_, sessionFile) => {
+  const real = dirname(sessionFile), links = mkdtempSync(join(tmpdir(), "linked-sessions-"));
+  try {
+    const linked = join(links, "sessions");
+    symlinkSync(real, linked);
+    const run = (file: string) => ({ ...session, sessionFile: file, finishedAt: null });
+    const file = join(linked, sessionFile.slice(real.length + 1));
+    assert.ok((await readSession(run(file), linked)).calls?.length);
+    assert.equal((await readSession(run(file), links)).calls, null);
+  } finally { rmSync(links, { recursive: true, force: true }); }
+}));
