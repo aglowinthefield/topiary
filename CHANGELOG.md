@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.36 - 2026-12-25
+
+- Pick a pot in Nursery and choose **Watch it in 30 seconds**. A cat walks between the files as the agent reads, edits and checks them. Open a step for details, then go back to the same pot. In a live run, scroll up to read without losing your place.
+
 ## 0.2.35 - 2026-12-25
 
 - **Nursery shows every agent run as a potted plant.** Open it with `g n` to see active agents across boards, compare finished runs, and replay recorded tool calls without running them again.

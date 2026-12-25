@@ -1,1 +1,0 @@
-- Pick a pot in Nursery and choose **Watch it in 30 seconds**. A cat walks between the files as the agent reads, edits and checks them. Open a step for details, then go back to the same pot. In a live run, scroll up to read without losing your place.
