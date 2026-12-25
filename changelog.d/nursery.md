@@ -1,0 +1,1 @@
+- Open Nursery with `g n` to see active agents across boards, compare finished runs, and replay recorded tool calls without running them again.

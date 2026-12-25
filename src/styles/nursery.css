@@ -1,0 +1,84 @@
+.nursery { container-type: inline-size; font-variant-numeric: tabular-nums; }
+.nursery button { cursor: pointer; }
+.nursery-sill {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  margin: 0 -4px;
+}
+.nursery-sill button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: end;
+  position: relative;
+  min-width: 0;
+  padding: 0;
+}
+.nursery-plant { width: min(100%, 86px); }
+.nursery-sill button::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 30px;
+  height: 6px;
+  border-block: 1px solid var(--color-ink-muted);
+  background: var(--color-hairline);
+}
+.nursery-sill span {
+  margin-top: 6px;
+  height: 30px;
+  padding-top: 6px;
+  color: var(--color-ink-muted);
+  font: 12px ui-monospace, monospace;
+}
+.nursery-sill [aria-pressed=true] span {
+  color: var(--color-pen);
+  font-weight: 600;
+  text-decoration: underline 2px;
+  text-underline-offset: 4px;
+}
+.nursery-sill [aria-pressed=true]::after { background: var(--color-pen); border-color: var(--color-pen); }
+.nursery-sill button:hover, .nursery-sill button:focus-visible { background-color: var(--muted); }
+.nursery-legend { margin: 12px 0 28px; }
+.nursery-legend a { margin-left: auto; }
+.nursery-columns { display: grid; grid-template-columns: 43fr 57fr; gap: 36px; }
+.nursery-list button, .nursery-call, .nursery-models button {
+  width: 100%; text-align: left; border-bottom: 1px solid var(--border);
+  min-width: 0; padding: 6px 4px; font-size: calc(13px * var(--density-text));
+}
+.nursery-list button { display: flex; align-items: center; gap: 8px; min-height: 35px; }
+.nursery-list time { font: 12px ui-monospace, monospace; color: var(--color-ink-muted); }
+.nursery :is(.nursery-list,.nursery-models) svg { flex-shrink: 0; }
+.nursery-columns button:not([data-slot]):hover, .nursery-models button:hover { background: var(--muted); }
+.nursery :is(.nursery-list,.nursery-models,.nursery-run) button[aria-pressed=true] { background: color-mix(in srgb, var(--color-pen-wash) 36%, var(--color-paper)); box-shadow: -3px 0 0 var(--color-pen); }
+.nursery-tape { display: flex; position: relative; height: 40px; margin: 10px 0 4px; align-items: center; }
+.nursery-tape span { flex: 1; height: 14px; background: var(--grow-mid); box-shadow: inset -1px 0 var(--color-paper); }
+.nursery-tape[data-dense=true] span { box-shadow: none; }
+.nursery-tape span[data-result=unknown] { height: 8px; background: var(--color-ink-muted); }
+.nursery-tape span[data-result=error] { height: 26px; background: var(--color-status-danger); }
+.nursery-tape span[data-current=true] { height: 34px; background: var(--color-pen); min-width: 3px; }
+.nursery-tape span[data-current=true][data-result=error] { background: var(--color-status-danger); box-shadow: 0 3px var(--color-pen); }
+.nursery-tape input { position: absolute; inset: 0; width: 100%; height: 100%; appearance: none; opacity: 0; cursor: ew-resize; }
+.nursery-tape input::-webkit-slider-thumb { appearance: none; width: var(--step); height: 40px; }
+.nursery-tape input::-moz-range-thumb { width: var(--step); height: 40px; }
+.nursery-tape:focus-within { outline: 2px solid var(--color-pen); outline-offset: 2px; }
+.nursery-call { display: grid; grid-template-columns: 3ch 8ch minmax(0,1fr) auto; gap: 8px; font-size: var(--text-xs); min-height: 32px; }
+.nursery-call code { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.nursery-call[aria-pressed=true] code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.nursery-models { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,205px),1fr)); gap: 16px; }
+.nursery-models button { display: grid; gap: 4px; padding: 12px 8px; }
+@container (width < 820px) {
+  .nursery-columns { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .nursery-run { grid-row: 1; }
+}
+@container (width < 660px) {
+  .nursery-sill { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .nursery-legend { margin: 12px 0 20px; }
+  .nursery-legend a { margin-left: 0; }
+  .nursery-sill span { font-size: 11px; }
+  .nursery header [data-slot="select"] { font-size: 12px; }
+  .nursery header { padding-top: 24px; padding-bottom: 16px; }
+  .nursery-models { gap: 0; }
+  .nursery-call { grid-template-columns: 3ch 6ch minmax(0,1fr) auto; gap: 4px; }
+}

@@ -1067,6 +1067,8 @@ test("every route answers what the contract says", async () => {
     );
     await hit("GET /api/boards", {}, 200);
     await hit("GET /api/cards", {}, 200);
+    const nursery = await hit("GET /api/nursery", {}, 200);
+    await hit("GET /api/nursery/:run", { params: { run: nursery[0].id } }, 200);
     await hit("GET /api/stats", { query: "?days=all" }, 200);
     await hit("GET /api/running", {}, 200);
     await hit("GET /api/running/view", {}, 200);
