@@ -16,7 +16,7 @@ const calls: NurseryTrail = ["pwd", "cat seed", "ls"].map((preview,i) => ({
   durationMs: 45, mentions: i === 1 ? ["ENOENT"] : [],
 }));
 
-test("Nursery replays a real trail shape, seeks errors, filters attempts and fits a phone", async t => {
+test("Nursery inspects a tool trail, seeks errors, filters attempts and fits a phone", async t => {
   const server = await createServer({ server: { host: "127.0.0.1", port: 0, strictPort: false } });
   await server.listen();
   t.after(() => server.close());
@@ -43,9 +43,7 @@ test("Nursery replays a real trail shape, seeks errors, filters attempts and fit
   await pots.first().press("ArrowRight");
   await page.getByRole("link", { name: "Plant row 1", exact: true }).waitFor();
   await slider.waitFor();
-  await page.keyboard.press("r");
-  await page.getByRole("button", {name: "Pause"}).waitFor();
-  await page.clock.runFor(1000);
+  await slider.press("ArrowRight");
   await page.getByText("Call 2 / 3").waitFor();
   await slider.press("ArrowLeft");
   await page.getByText("Call 1 / 3").waitFor();
@@ -53,6 +51,8 @@ test("Nursery replays a real trail shape, seeks errors, filters attempts and fit
   await page.getByText("Error output mentions “ENOENT”").waitFor();
   await page.getByRole("button", {name: "Older"}).click();
   await page.getByRole("link", {name: "Plant row 12"}).waitFor();
+  const watch = page.getByRole("link", { name: "Watch it in 30 seconds" });
+  assert.equal(await watch.getAttribute("href"), "/nursery/run-12/time-lapse");
   await page.getByLabel("Finished when").selectOption("night");
   await page.getByRole("button", { name: /^ENOENT · / }).click();
   await page.getByText("Call 2 / 3").waitFor();

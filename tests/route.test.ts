@@ -6,6 +6,8 @@ const routes: Route[] = [
   { view: "today", boardId: null, cardId: null },
   { view: "nursery", boardId: null, cardId: null },
   { view: "stats", boardId: null, cardId: null },
+  { view: "nursery", boardId: null, cardId: null, runId: "r/1" },
+  { view: "nursery", boardId: null, cardId: null, runId: "r/1", timeLapse: true },
   { view: "logs", boardId: null, cardId: null },
   { view: "settings", boardId: null, cardId: null, section: "general" },
   { view: "settings", boardId: null, cardId: null, section: "updates" },
@@ -26,6 +28,8 @@ test("routes round-trip through their path", () => {
 test("unknown paths are not routes", () => {
   assert.equal(parseRoute("/"), null, "/ opens the screen viewed last");
   assert.equal(parseRoute("/nope"), null);
+  assert.equal(parseRoute("/runs"), null);
+  assert.equal(parseRoute("/nursery/run/extra"), null);
   assert.equal(parseRoute("/board"), null);
   assert.equal(parseRoute("/board/b1/card"), null);
   assert.equal(parseRoute("/board/b1/visualizer/extra"), null);

@@ -22,6 +22,7 @@ Only Tom can lift the freeze, and only after 50 work issues have merged through 
 
 - Do not add features, modules, plugin systems, clients, or card states.
 - Exception: the Sandbox tab in [docs/specs/sandbox.md](docs/specs/sandbox.md), which Tom asked for on 2026-12-24. Nothing beyond that spec is covered.
+- Exception: Nursery and Time-lapse and their upkeep. Tom asked for “more UI about agent introspection and activity” on 2026-12-25.
 - Change Topiary only to fix a bug that blocked a real card on a real repository. The card or PR for the fix must name the blocked card.
 - For each new idea or bug that blocked nothing, add one line to [docs/later.md](docs/later.md) and write no code.
 - On every Topiary card, the agent reviewer must treat anything outside this scope as a **Non-goal**.

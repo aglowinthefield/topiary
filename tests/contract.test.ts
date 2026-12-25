@@ -252,6 +252,16 @@ test("every route answers what the contract says", async () => {
     const W = inReview("Approving");
     seeded.recordApproval(W.id, W.runId, "0".repeat(40));
     const HC = inReview("Checklist");
+    const told = seeded.getRun(HC.runId)!;
+    const storySecret = "invented-basil-and-peas";
+    const sessions = join(home, ".pi", "agent", "sessions");
+    mkdirSync(sessions, { recursive: true });
+    const sessionFile = join(sessions, "seed.jsonl");
+    writeFileSync(sessionFile, [
+      { type: "session", id: told.sessionId },
+      { type: "message", timestamp: told.startedAt, message: { role: "user", content: `Grow ${storySecret}` } },
+    ].map(row => JSON.stringify(row)).join("\n"));
+    seeded.recordSessionFile(told.id, sessionFile);
     seeded.sqlite
       .prepare(
         "INSERT INTO auto_review_jobs(cardId, runId, state, startedAt) VALUES (?, ?, 'running', ?)",
@@ -328,6 +338,7 @@ test("every route answers what the contract says", async () => {
         env: {
           ...inherited,
           ...identity,
+          STORY_TEST_SECRET: storySecret,
           FAKE_CHAT_GATE: String((gate.address() as AddressInfo).port),
           TOPIARY_HOST: "",
           TOPIARY_ALLOWED_HOSTS: "",
@@ -1067,6 +1078,11 @@ test("every route answers what the contract says", async () => {
     );
     await hit("GET /api/boards", {}, 200);
     await hit("GET /api/cards", {}, 200);
+    const story = await hit("GET /api/runs/:run/story", { params: { run: told.id } }, 200);
+    assert.deepEqual([story.recorded, story.steps.length, story.steps[0]?.said], [true, 1, "Grow [redacted]"]);
+    await hit("GET /api/runs/:run/story", { params: { run: "missing" } }, 404);
+    assert.equal((await hit("GET /api/runs/:run/story/:step", { params: { run: told.id, step: "0" } }, 200)).said, "Grow [redacted]");
+    await hit("GET /api/runs/:run/story/:step", { params: { run: told.id, step: "99" } }, 404);
     const nursery = await hit("GET /api/nursery", {}, 200);
     await hit("GET /api/nursery/:run", { params: { run: nursery[0].id } }, 200);
     await hit("GET /api/stats", { query: "?days=all" }, 200);

@@ -5,6 +5,10 @@
 import { z } from "zod";
 import type { BodyWhen } from "./router.js";
 import {
+  runStory,
+  storyStepDetail,
+} from "../shared/run-story.js";
+import {
   boardSettings,
   boardSettingsRequest,
   cardEdit,
@@ -259,6 +263,11 @@ export const api = {
     body: boardSettings,
     request: boardSettingsRequest,
     responses: { 200: repoBoard },
+  },
+  "GET /api/runs/:run/story": { responses: { 200: runStory } },
+  "GET /api/runs/:run/story/:step": {
+    params: { step: pullNumber },
+    responses: { 200: storyStepDetail },
   },
   "GET /api/boards/:board/sandbox": { responses: { 200: sandboxJournal } },
   "GET /api/boards/:board/sandbox/file": {

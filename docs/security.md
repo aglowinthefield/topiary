@@ -90,7 +90,7 @@ Everything sits in `~/.local/share/topiary/` (`TOPIARY_DATA_DIR` changes it):
 
 Outside that directory:
 
-- Pi keeps card-run sessions, with their tool calls and results, in its own session directory, set by your Pi config.
+- Pi keeps card-run sessions, with their tool calls and results, in its own session directory, set by your Pi config. Nursery reads matching session files under `~/.pi/agent/sessions` only. A time-lapse can show messages, thinking notes, commands and tool output. Topiary redacts its known secrets and hides text that looks like pasted credentials, but cannot recognise every secret in a session.
 - Your repository gets `topiary/<card>` branches, card merge commits on `main`, and a `topiary-recovery/<sha>` branch before Topiary resets `main` to `origin/main` at your request.
 - `topiary service` keeps settings in `~/.config/topiary/topiary.env`.
 

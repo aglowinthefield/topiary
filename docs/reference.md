@@ -18,6 +18,7 @@ On this page:
 - [Sandbox](#sandbox)
 - [Reviewing and merging](#reviewing-and-merging)
 - [Watching a run](#watching-a-run)
+- [Time-lapse](#time-lapse)
 - [Boards and lanes](#boards-and-lanes)
 - [Safety](#safety)
 
@@ -223,6 +224,17 @@ The clock on a card counts completed Pi turns across attempts. Older runs show a
 A card that has run more than once shows an amber attempt count, in every lane including Done and Archive, so cards that needed rework stand out. The **Attempts** list in card details starts with the attempt count and the number of review rounds, meaning reviews that ended in **Request changes**.
 
 Provider errors show only their HTTP status. Pi's stderr goes to the server console, not the board, because it can contain request details.
+
+## Time-lapse
+
+**Nursery** (`g` then `n`) shows up to 200 finished runs. Pick a pot and choose **Watch it in 30 seconds** to open its time-lapse. **Back to Nursery** returns to that pot. You can also open a time-lapse from a card’s attempts. A live run shows what it is doing now. Scroll up to read earlier steps and return to the bottom to follow new ones.
+
+- Each plant is a file, in the order the run came to it. A sprout was only read and a full plant was changed. Hedges are code, sunflowers tests, lavender writing, and mushrooms data and settings. A potted plant is outside the repository. It rains while the last check stands failed.
+- Files come from tool calls and the text of commands, so a file a script changed without naming it is missing. A check's result comes from its exit code or printed tally, and is left unclear when neither says.
+- **Moments** quotes the agent where its wording suggests a cause, a slip or a change of course. One marked **A guess** comes from the pattern of steps and can be wrong. The rest is recorded.
+- The cost of helpers, summaries and keeping the cache warm is shown apart, because a card's total leaves it out.
+- `Space` plays and pauses. The left and right arrows go one step back or on.
+- A missing or invalid session, or one over 64 MiB, can’t be replayed. Partial sessions are marked.
 
 ## Boards and lanes
 
