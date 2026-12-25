@@ -173,8 +173,8 @@ flowchart LR
 | Delivery | `tests/` | `auto-merge` `auto-pull-request` `catch-up-input` `conflict-repair-limit` `dependent-update` `finished-worktrees` `git-identity` `github-*` `github-pr-fixture.ts` `integration` `local-*` `merge-cleanup-guard` `merge-method` `merged-pr-no-duplicate` `origin-main` `pr-title-policy` `pull-request-feed` `push-every-attempt` `review-large-diff` `review-record` |
 | Delivery | `tests/` | `review-thread-block` `root-main` |
 | Card reports | `docs/` | `contract/**` |
-| Card reports | `server/` | `running.ts` `sandbox.ts` `stats.ts` `task-state.ts` |
-| Card reports | `tests/` | `churn` `running-view` `sandbox` `stats` `task-state` |
+| Card reports | `server/` | `nursery.ts` `nursery-session.ts` `running.ts` `sandbox.ts` `stats.ts` `task-state.ts` |
+| Card reports | `tests/` | `churn` `nursery` `running-view` `sandbox` `stats` `task-state` |
 | Health | `.config/` | `wt.toml` |
 | Health | `.` | `.gitattributes` `.gitignore` `.oxfmtrc.json` `.oxlintrc.json` `.worktreeinclude` `AGENTS.md` `ARCHITECTURE.md` `CHANGELOG.md` `CONTRIBUTING.md` `LICENSE` `README.md` `knip.json` `package-lock.json` `package.json` `tsconfig.json` `vite.config.ts` |
 | Health | `.github/` | `ISSUE_TEMPLATE/**` `workflows/ci.yml` |
@@ -189,6 +189,8 @@ flowchart LR
 | Notifications | `tests/` | `push` `telemetry` `webhook` |
 
 </details>
+
+Nursery reads at most 200 finished attempts on visible boards. [Its session reader](server/nursery-session.ts) runs in a worker thread on demand, checks the session root and header, and slices shared sessions by attempt time. [The report](server/nursery.ts) keeps bounded tool previews in memory, not in SQLite. Only the selected trail goes to the browser. Live work comes separately from `/api/running/view`.
 
 ### SQLite
 
@@ -324,9 +326,9 @@ flowchart TB
 
 | Component | Directory | Files |
 | --- | --- | --- |
-| Board view | `src/` | `api.ts` `approve-all.tsx` `card-lint.ts` `close-card.tsx` `command-palette.tsx` `entry.tsx` `local-merges.tsx` `main.tsx` `model.ts` `page-header.tsx` `plan.ts` `pull-requests.tsx` `ready-check.tsx` `remote-link.ts` `repo-appearance.ts` `repo-badge.tsx` `route.ts` `run-kinds.ts` `sandbox-files.ts` `sandbox.tsx` `stale-review.ts` `today.tsx` |
+| Board view | `src/` | `api.ts` `approve-all.tsx` `card-lint.ts` `close-card.tsx` `command-palette.tsx` `entry.tsx` `local-merges.tsx` `main.tsx` `model.ts` `nursery.tsx` `nursery-plant.tsx` `page-header.tsx` `plan.ts` `pull-requests.tsx` `ready-check.tsx` `remote-link.ts` `repo-appearance.ts` `repo-badge.tsx` `route.ts` `run-kinds.ts` `sandbox-files.ts` `sandbox.tsx` `stale-review.ts` `today.tsx` |
 | Board view | `tests/` | `app-startup-ui` `approve-all-ui` `archive-ui` `auto-retry-ui` `card-activity-ui` `card-chips.test.tsx` `card-lint` `card-search-ui` `card-sort-ui` `card-source-ui` `close-reason-ui` `command-palette-ui` `dependencies-ui` `drag-dependencies-ui` `drag-move-ui` `empty-plan-ui` `global-setup.ts` `interventions-ui` `keyboard-shortcuts-ui` `lane-status-ui` |
-| Board view | `tests/` | `new-card-lane-ui` `new-cards-flows-ui` `new-cards-ui` `new-tab-repo-ui` `page-fade-ui` `plan` `priority-ui` `pull-requests-ui` `ready-check-ui` `remote-link` `repo-appearance-ui` `repository-path-ui` `route` `run-kinds` `sandbox-ui` `setup.ts` `sidebar-*` `stale-review` `today-live-ui` `today-ui` `vite.ts` |
+| Board view | `tests/` | `new-card-lane-ui` `new-cards-flows-ui` `new-cards-ui` `new-tab-repo-ui` `nursery-ui` `page-fade-ui` `plan` `priority-ui` `pull-requests-ui` `ready-check-ui` `remote-link` `repo-appearance-ui` `repository-path-ui` `route` `run-kinds` `sandbox-ui` `setup.ts` `sidebar-*` `stale-review` `today-live-ui` `today-ui` `vite.ts` |
 | Card details | `src/` | `attachments.tsx` `attempts.tsx` `card-details.tsx` `card-history.tsx` `card-status-menu.tsx` `diff-lines.ts` `diff-themes.ts` `discussion.tsx` `pr-dialog.tsx` `pr-title.ts` `push-progress.tsx` `review-diff.ts` `review-patch.ts` `review.tsx` |
 | Card details | `tests/` | `attachments-ui` `attempt-count-ui` `attempt-path-ui` `card-body-sections-ui` `card-dialog-server` `card-dialog-ui` `card-history-ui` `failure-summary-ui` `findings-ui` `known-gaps-ui` `merge-reload-ui` `pr-dialog-ui` `request-changes-ui` `review-attachments-ui` `review-diff` `review-findings-ui` `review-lanes-ui` `review-large-diff-ui` `review-navigation-ui` |
 | Card details | `tests/` | `review-thread-block-ui` `rework-cost-ui` `send-back-ui` |

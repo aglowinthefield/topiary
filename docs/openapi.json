@@ -1617,6 +1617,230 @@
         }
       }
     },
+    "/api/nursery": {
+      "get": {
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "cardId": {
+                        "type": "string"
+                      },
+                      "attempt": {
+                        "type": "number"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "running",
+                          "review",
+                          "failed",
+                          "interrupted"
+                        ]
+                      },
+                      "agent": {
+                        "type": "string"
+                      },
+                      "startedAt": {
+                        "type": "string"
+                      },
+                      "finishedAt": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "turns": {
+                        "type": "number"
+                      },
+                      "turnsIncomplete": {
+                        "type": "number"
+                      },
+                      "cost": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "boardId": {
+                        "type": "string"
+                      },
+                      "repo": {
+                        "type": "string"
+                      },
+                      "cardStatus": {
+                        "type": "string",
+                        "enum": [
+                          "triage",
+                          "ready",
+                          "running",
+                          "review",
+                          "failed",
+                          "interrupted",
+                          "done",
+                          "archived"
+                        ]
+                      },
+                      "calls": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "errors": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "partial": {
+                        "type": "boolean"
+                      },
+                      "mentions": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "cardId",
+                      "attempt",
+                      "status",
+                      "agent",
+                      "startedAt",
+                      "finishedAt",
+                      "turns",
+                      "turnsIncomplete",
+                      "cost",
+                      "title",
+                      "boardId",
+                      "repo",
+                      "cardStatus",
+                      "calls",
+                      "errors",
+                      "partial",
+                      "mentions"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/nursery/{run}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "number"
+                          },
+                          "tool": {
+                            "type": "string"
+                          },
+                          "preview": {
+                            "type": "string"
+                          },
+                          "durationMs": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "mentions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "result": {
+                            "type": "string",
+                            "enum": [
+                              "ok",
+                              "error",
+                              "unknown"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "tool",
+                          "preview",
+                          "durationMs",
+                          "mentions",
+                          "result"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/running": {
       "get": {
         "responses": {

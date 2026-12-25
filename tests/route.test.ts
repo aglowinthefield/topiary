@@ -4,6 +4,7 @@ import { formatRoute, parseRoute, type Route } from "../src/route.js";
 
 const routes: Route[] = [
   { view: "today", boardId: null, cardId: null },
+  { view: "nursery", boardId: null, cardId: null },
   { view: "stats", boardId: null, cardId: null },
   { view: "logs", boardId: null, cardId: null },
   { view: "settings", boardId: null, cardId: null, section: "general" },

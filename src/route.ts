@@ -1,5 +1,6 @@
 export type RouteView =
   | "today"
+  | "nursery"
   | "board"
   | "pulls"
   | "visualizer"
@@ -25,12 +26,17 @@ export interface Route {
 }
 
 /**
- * The URL path for a screen: /today, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
+ * The URL path for a screen: /today, /nursery, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
  * `/` is not a screen: it opens whichever screen was viewed last, so a new tab picks up where you were.
  */
 export function formatRoute({ view, boardId, cardId, section }: Route): string {
   if (view === "settings") return `/settings/${section ?? "general"}`;
-  if (view === "today" || view === "stats" || view === "logs")
+  if (
+    view === "today" ||
+    view === "nursery" ||
+    view === "stats" ||
+    view === "logs"
+  )
     return `/${view}`;
   if (!boardId) return "/";
   const base = `/board/${encodeURIComponent(boardId)}`;
@@ -49,7 +55,10 @@ export function parseRoute(path: string): Route | null {
   const parts = path.split("/").filter(Boolean).map(safeDecode);
   if (parts.length === 0) return null;
   if (
-    (parts[0] === "today" || parts[0] === "stats" || parts[0] === "logs") &&
+    (parts[0] === "today" ||
+      parts[0] === "nursery" ||
+      parts[0] === "stats" ||
+      parts[0] === "logs") &&
     parts.length === 1
   )
     return { view: parts[0], boardId: null, cardId: null };

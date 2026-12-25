@@ -31,6 +31,7 @@ import { Chats, writeTopic } from "./chat.js";
 import { Sandbox } from "./sandbox.js";
 import { chatImagePath, publishChatImages, rasterType, rasterTypes } from "./chat-images.js";
 import { draftPullRequest } from "./pr-draft.js";
+import { Nursery } from "./nursery.js";
 import { runningWork } from "./running.js";
 import { runningView } from "../shared/card-state.js";
 import { Readiness } from "./readiness.js";
@@ -282,6 +283,7 @@ function visibleCards(boards = board.listBoards()) {
   return board.listCards().filter(card => repos.has(card.repo) && card.status !== "archived");
 }
 /** The scheduler's work on every board: what runs now and what waits for a slot. */
+const nursery = new Nursery(board.sqlite);
 const running = () => runningWork(board, { runs: worker.activeRuns(), reviews: autoReview.inProgress, drafts: readiness.drafts(), opening: autoPullRequest.inProgress, pushing });
 /** Title, body and an optional priority, as a card create or edit takes them. */
 function cardInput({ title, body: text, priority }: z.output<typeof cardFields>) {
@@ -379,6 +381,8 @@ const routes = routeTable([
     send(res, 201, (await detectGithubIntegration(board, added.id, github, true)) ?? added);
   }),
   route("GET", "/api/cards", {}, ({ res }) => { send(res, 200, worker.withLive(visibleCards())); }),
+  route("GET", "/api/nursery", {}, async ({ res }) => send(res, 200, await nursery.runs())),
+  route("GET", "/api/nursery/:run", {}, async ({ res, params }) => send(res, 200, await nursery.trail(params.run))),
   route("GET", "/api/running", {}, ({ res }) => { send(res, 200, running()); }),
   route("GET", "/api/running/view", {}, ({ res }) => {
     const boards = board.listBoards();

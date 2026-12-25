@@ -10,7 +10,7 @@ import {
 } from "./agent-models.js";
 import { sharedCaches } from "./shared-caches.js";
 import { mergeMethods } from "./merge-method.js";
-import { card, cardStatus, logEntry, usageFields } from "./wire.js";
+import { card, cardStatus, logEntry, run, usageFields } from "./wire.js";
 import { repoColors, repoIcons } from "../src/repo-appearance.js";
 import { themeNames } from "../src/themes.js";
 
@@ -607,6 +607,45 @@ export type MainState = z.infer<typeof mainState>;
 export const published = mainState.extend({ card });
 export type Published = z.infer<typeof published>;
 
+/** One completed attempt. A shared Pi session is sliced to this attempt's clock. */
+export const nurseryRun = run
+  .pick({
+    id: true,
+    cardId: true,
+    attempt: true,
+    status: true,
+    agent: true,
+    startedAt: true,
+    finishedAt: true,
+    turns: true,
+    turnsIncomplete: true,
+    cost: true,
+  })
+  .extend({
+    title: z.string(),
+    boardId: z.string(),
+    repo: z.string(),
+    cardStatus,
+    calls: z.number().nullable(),
+    errors: z.number().nullable(),
+    partial: z.boolean(),
+    mentions: z.array(z.string()),
+  });
+export type NurseryRun = z.infer<typeof nurseryRun>;
+export const nurseryTrail = z
+  .array(
+    z.strictObject({
+      at: z.number(),
+      tool: z.string(),
+      preview: z.string(),
+      durationMs: z.number().nullable(),
+      mentions: z.array(z.string()),
+      result: z.enum(["ok", "error", "unknown"]),
+    }),
+  )
+  .nullable();
+export type NurseryTrail = z.infer<typeof nurseryTrail>;
+
 /**
  * One row of `GET /api/running`. `queued` rows have a null `startedAt`. `continues` says Topiary carries on with the card
  * by itself afterwards, so it is not waiting for you; only a PR draft written at Review, for the Approve dialog, has it
@@ -662,6 +701,8 @@ export const runningView = z.strictObject({
     prs: z.number(),
   }),
 });
+
+export type RunningView = z.infer<typeof runningView>;
 
 /** One open pull request as gh lists it for the Pull requests page. Nested GitHub objects keep the fields gh sends. */
 const repoPullRequest = z.strictObject({

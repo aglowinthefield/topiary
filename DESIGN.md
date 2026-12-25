@@ -125,7 +125,7 @@ Topiary follows the `house-style` skill and takes its parts from the [@house reg
 
 ## Overview
 
-A tool its operator keeps open all day to dispatch, watch and review agent work across repos. It reads like Linear's issue board crossed with a macOS sidebar app, printed in ink on paper: compact rows, quiet neutrals, colour only for card status and diffs, and a pen colour for Topiary's own voice. House draws Topiary as a girl with a speech bubble and a handwriting face; house-topiary keeps none of that, and its one drawing is the grow mark.
+A tool its operator keeps open all day to dispatch, watch and review agent work across repos. It reads like Linear's issue board crossed with a macOS sidebar app, printed in ink on paper: compact rows, quiet neutrals, colour only for card status and diffs, and a pen colour for Topiary's own voice. House draws Topiary as a girl with a speech bubble and a handwriting face; house-topiary keeps none of that, and its drawings are the grow mark and the Nursery windowsill.
 
 ## The registry
 
@@ -160,6 +160,8 @@ House parts use `--radius-house`, 3px, and so do the board, the card dialog, Sta
 Built on the house parts (Radix underneath) with Lucide icons. Buttons come in four weights: main (solid ink, one per view), row (outlined with a 2px hard shadow, repeated on every row), secondary (outlined) and text (underlined). Dialogs fade in over 160 ms and pop over 180 ms, and close without an exit animation; view transitions are off.
 
 Today opens with the date in small print over the display title, the tallies, one pen line naming the stale card that has waited longest, and the capture field. Below, two columns under ruled small-print heads: what needs you on the left (stale reviews with Approve and Close at the right of each row, then the rest of Needs you, then Agent approved) and what is live on the right (In progress, then Finished since your last visit). Below 64rem of content width the right column drops under the left. The pen circles the oldest card's age and stars cards twice past their board's stale threshold. A running card in progress carries the grow mark (`src/grow.tsx`): a 16px pixel hedge that grows a few leaves a frame, is clipped row by row into a ball, cube, cone or stacked balls while clippings fall, then drops its leaves. It steps at 12.5 frames a second in the four hedge greens, and holds still under reduced motion.
+
+Nursery is the exception to keeping the illustration outside the data. Its chart is a sill of twelve hand-pixelled plants, two rows of six on a phone. One pot per finished attempt; stem height follows the log of recorded tool calls, capped at 40 grid units. A flower matches the agent key; the four flower stamps cycle if there are more agents. A ladybird means a tool returned an error, not that the run failed. Each mark has a text equivalent. `src/nursery-plant.tsx` keeps the sprite inks (clay pots, four flower colours and a ladybird) inside the illustration; the UI and tape use theme colours. Plants stay still. Replay moves the pen along the tape only when asked. Error bars stand taller than the rest. Replay, seek and filters control this view only; they never act on a card.
 
 Setup, shown while there are no boards, is built the same way: "First run" in small print over the display title, then ruled sections for the checks, the repository and a first card. Each check is a dense row with its status badge; a problem's fix sits under it with commands set as code, selected whole in one click. A pen line under the title names the next step.
 

@@ -67,6 +67,8 @@ import {
   mainState,
   mergeFailure,
   modelList,
+  nurseryRun,
+  nurseryTrail,
   ok,
   pullRequestMerged,
   published,
@@ -219,6 +221,8 @@ export const api = {
   "GET /api/boards": { responses: { 200: z.array(listedBoard) } },
   "POST /api/boards": { body: repoPath, responses: { 201: repoBoard } },
   "GET /api/cards": { responses: { 200: z.array(card) } },
+  "GET /api/nursery": { responses: { 200: z.array(nurseryRun) } },
+  "GET /api/nursery/:run": { responses: { 200: nurseryTrail } },
   "GET /api/running": { responses: { 200: z.array(runningItem) } },
   "GET /api/running/view": { responses: { 200: runningView } },
   "GET /api/stats": {

@@ -22,6 +22,7 @@ import {
   Search,
   Settings2,
   Sun,
+  Sprout,
   BarChart3,
   ScrollText,
   Globe2,
@@ -92,6 +93,7 @@ import { ChatView } from "./chat.js";
 import { Statistics } from "./statistics.js";
 import { LocalMerges } from "./local-merges.js";
 import { RepoBadge } from "./repo-badge.js";
+import { Nursery } from "./nursery.js";
 import { Today } from "./today.js";
 import { Setup } from "./setup.js";
 import {
@@ -824,6 +826,7 @@ export function App() {
       saved === "visualizer" ||
       saved === "chat" ||
       saved === "sandbox" ||
+      saved === "nursery" ||
       saved === "stats" ||
       saved === "logs" ||
       saved === "settings"
@@ -1047,6 +1050,7 @@ export function App() {
         setPendingG(false);
         const views = {
           t: "today",
+          n: "nursery",
           b: "board",
           p: "pulls",
           s: "stats",
@@ -1274,7 +1278,8 @@ export function App() {
     canCreate: !!boardId && view === "board",
     open: (next) => {
       if (next === "today") openToday();
-      else if (next === "stats" || next === "logs") openPage(next);
+      else if (next === "nursery" || next === "stats" || next === "logs")
+        openPage(next);
       else if (boardId && next === "pulls") openPulls(boardId);
       else if (boardId) openBoard(boardId);
     },
@@ -1320,7 +1325,7 @@ export function App() {
   const sandboxNames = useSandboxNames(
     boards.map((board) => board.id).filter(sidebarOpen),
   );
-  const openPage = (page: "stats" | "logs" | "settings") => {
+  const openPage = (page: "nursery" | "stats" | "logs" | "settings") => {
     setView(page);
     localStorage.setItem("topiary-view", page);
     restoreCard.current = null;
@@ -1362,7 +1367,7 @@ export function App() {
           reopenCard(next as Card[]);
           return;
         }
-        if (!boardId) {
+        if (!boardId || view === "nursery") {
           await listBoards();
           return;
         }
@@ -1407,7 +1412,7 @@ export function App() {
   // 12% to nothing, which looks like the page going from 88% to full opacity. Animating the page's
   // <main> gives all of it its own compositor layer, and the operator saw that fade reveal from a
   // corner (suspected tile-by-tile layer painting in the webview; not reproduced in Chromium).
-  const pageKey = `${view}:${view === "settings" || view === "today" || view === "stats" || view === "logs" ? "" : (boardId ?? "")}`;
+  const pageKey = `${view}:${view === "settings" || view === "today" || view === "nursery" || view === "stats" || view === "logs" ? "" : (boardId ?? "")}`;
   const shownPageKey = useRef<string | null>(null);
   const pageFadeVeil = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2003,6 +2008,13 @@ export function App() {
         keys: ["g", "t"],
         run: openToday,
       },
+      {
+        id: "go-nursery",
+        label: "Go to Nursery",
+        icon: Sprout,
+        keys: ["g", "n"],
+        run: () => openPage("nursery"),
+      },
       ...(boardId
         ? [
             {
@@ -2213,13 +2225,29 @@ export function App() {
             asChild
             active={view === "today"}
             count={needsYouCount > 0 ? needsYouCount : undefined}
-            className="mx-1 mt-1.5 mb-4"
+            className="mx-1 mt-1.5"
           >
             <a
               href={formatRoute({ view: "today", boardId: null, cardId: null })}
               onClick={navClick(openToday)}
             >
               {navLabel(Sun, "Today")}
+            </a>
+          </SidebarItem>
+          <SidebarItem
+            asChild
+            active={view === "nursery"}
+            className="mx-1 mb-4 max-lg:mr-4"
+          >
+            <a
+              href={formatRoute({
+                view: "nursery",
+                boardId: null,
+                cardId: null,
+              })}
+              onClick={(event) => navClick(() => openPage("nursery"))(event)}
+            >
+              {navLabel(Sprout, "Nursery")}
             </a>
           </SidebarItem>
           <div>
@@ -2553,6 +2581,11 @@ export function App() {
           />
         </main>
       )}
+      {view === "nursery" && (
+        <main className="page-fade min-w-0 flex-1">
+          <Nursery />
+        </main>
+      )}
       {view === "stats" && (
         <main className="page-fade min-w-0 flex-1">
           <Statistics boards={boards} />
@@ -2694,6 +2727,7 @@ export function App() {
           (view === "visualizer" && !!currentBoard) ||
           (view === "chat" && !!currentBoard) ||
           (view === "sandbox" && !!currentBoard) ||
+          view === "nursery" ||
           view === "stats" ||
           view === "logs" ||
           view === "settings" ||
@@ -4843,7 +4877,10 @@ export function App() {
         <button
           type="button"
           onClick={() => setShowShortcuts(true)}
-          className="fixed right-3 bottom-3 z-40 flex items-center gap-1.5 rounded-md border bg-card/60 px-2 py-1 text-xs text-muted-foreground opacity-60 backdrop-blur-md transition-opacity hover:opacity-100"
+          className={cn(
+            "fixed right-3 bottom-3 z-40 flex items-center gap-1.5 rounded-md border bg-card/60 px-2 py-1 text-xs text-muted-foreground opacity-60 backdrop-blur-md transition-opacity hover:opacity-100",
+            view === "nursery" && "max-lg:hidden",
+          )}
         >
           Press
           <kbd className="rounded border bg-muted px-1 font-mono text-[11px]">
@@ -5196,6 +5233,7 @@ const shortcutList: [string, string][] = [
   ["Enter", "Open focused card"],
   ["/", "Search cards"],
   ["g then t", "Go to Today"],
+  ["g then n", "Go to Nursery"],
   ["g then b", "Go to Board"],
   ["g then p", "Go to Pull requests"],
   ["g then s", "Go to Statistics"],
