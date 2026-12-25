@@ -11,7 +11,7 @@ Topiary does not own:
 - **Intake and planning.** No triage, prioritisation, issue sync, or task decomposition.
 - **How the agent thinks.** Pi owns models, tools, skills, memory, roles, and profiles.
 - **Anything after merge.**
-- **Other trackers.** Never write to GitHub Issues or Linear.
+- **Other trackers.** Never write to GitHub Issues or Linear. The Sandbox tab's comments and pause issues, posted when Tom clicks, are the one exception.
 - **Non-coding work.**
 
 Anything that plans or routes work runs outside Topiary. It sends work in with `topiary create --key KEY` and reads the result with `topiary show --key KEY --json`.
@@ -21,6 +21,7 @@ Anything that plans or routes work runs outside Topiary. It sends work in with `
 Only Tom can lift the freeze, and only after 50 work issues have merged through Topiary. Until then, these rules take precedence over the notes below:
 
 - Do not add features, modules, plugin systems, clients, or card states.
+- Exception: the Sandbox tab in [docs/specs/sandbox.md](docs/specs/sandbox.md), which Tom approved on 2026-12-24. Nothing beyond that spec is covered.
 - Change Topiary only to fix a bug that blocked a real card on a real repository. The card or PR for the fix must name the blocked card.
 - For each new idea or bug that blocked nothing, add one line to [docs/later.md](docs/later.md) and write no code.
 - On every Topiary card, the agent reviewer must treat anything outside this scope as a **Non-goal**.
