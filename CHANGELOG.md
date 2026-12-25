@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.35 - 2026-12-25
+
+- **Nursery shows every agent run as a potted plant.** Open it with `g n` to see active agents across boards, compare finished runs, and replay recorded tool calls without running them again.
+
 ## 0.2.34 - 2026-12-25
 
 - **Accept findings** is offered only when a card's run changed no files and it has no open pull request, and the server refuses it otherwise. To end any other card without merging, use **Close without merging**, which now says when the card's pull request stays open.

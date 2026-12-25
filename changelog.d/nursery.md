@@ -1,1 +1,0 @@
-- **Nursery shows every agent run as a potted plant.** Open it with `g n` to see active agents across boards, compare finished runs, and replay recorded tool calls without running them again.
