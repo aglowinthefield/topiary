@@ -3270,6 +3270,403 @@
         }
       }
     },
+    "/api/runs/{run}/story": {
+      "get": {
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "run": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "attempt": {
+                          "type": "number"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "agent": {
+                          "type": "string"
+                        },
+                        "startedAt": {
+                          "type": "string"
+                        },
+                        "finishedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "cost": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "attempt",
+                        "status",
+                        "agent",
+                        "startedAt",
+                        "finishedAt",
+                        "cost",
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "card": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "repo": {
+                          "type": "string"
+                        },
+                        "board": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "title",
+                        "repo",
+                        "board"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "recorded": {
+                      "type": "boolean"
+                    },
+                    "partial": {
+                      "type": "boolean"
+                    },
+                    "files": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "path": {
+                            "type": "string"
+                          },
+                          "outside": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "path",
+                          "outside"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "number"
+                          },
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "turn",
+                              "note",
+                              "pack",
+                              "extra"
+                            ]
+                          },
+                          "startedAt": {
+                            "type": "string"
+                          },
+                          "ms": {
+                            "type": "number"
+                          },
+                          "said": {
+                            "type": "string"
+                          },
+                          "thought": {
+                            "type": "string"
+                          },
+                          "cost": {
+                            "type": "number"
+                          },
+                          "spent": {
+                            "type": "object",
+                            "properties": {
+                              "remembered": {
+                                "type": "number"
+                              },
+                              "taken": {
+                                "type": "number"
+                              },
+                              "written": {
+                                "type": "number"
+                              }
+                            },
+                            "required": [
+                              "remembered",
+                              "taken",
+                              "written"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "context": {
+                            "type": "number"
+                          },
+                          "fresh": {
+                            "type": "number"
+                          },
+                          "calls": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "tool": {
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "look",
+                                    "change",
+                                    "check",
+                                    "help",
+                                    "run"
+                                  ]
+                                },
+                                "label": {
+                                  "type": "string"
+                                },
+                                "check": {
+                                  "type": "string"
+                                },
+                                "startedAt": {
+                                  "type": "string"
+                                },
+                                "ms": {
+                                  "type": "number"
+                                },
+                                "failed": {
+                                  "type": "boolean"
+                                },
+                                "passed": {
+                                  "type": [
+                                    "boolean",
+                                    "null"
+                                  ]
+                                },
+                                "open": {
+                                  "type": "boolean"
+                                },
+                                "looks": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number"
+                                  }
+                                },
+                                "changes": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "number"
+                                  }
+                                },
+                                "added": {
+                                  "type": "number"
+                                },
+                                "removed": {
+                                  "type": "number"
+                                },
+                                "undoes": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "tool",
+                                "kind",
+                                "label",
+                                "check",
+                                "startedAt",
+                                "ms",
+                                "failed",
+                                "passed",
+                                "open",
+                                "looks",
+                                "changes",
+                                "added",
+                                "removed",
+                                "undoes"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "error": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "startedAt",
+                          "ms",
+                          "said",
+                          "thought",
+                          "cost",
+                          "spent",
+                          "context",
+                          "fresh",
+                          "calls",
+                          "error"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "run",
+                    "card",
+                    "recorded",
+                    "partial",
+                    "files",
+                    "steps"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/runs/{run}/story/{step}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]+$"
+            }
+          },
+          {
+            "name": "step",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,9}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "said": {
+                      "type": "string"
+                    },
+                    "thought": {
+                      "type": "string"
+                    },
+                    "calls": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "input": {
+                            "type": "string"
+                          },
+                          "output": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "input",
+                          "output"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "cut": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "said",
+                    "thought",
+                    "calls",
+                    "cut"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/boards/{board}/sandbox": {
       "get": {
         "parameters": [

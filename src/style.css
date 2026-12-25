@@ -226,3 +226,19 @@ fieldset > legend + * { clear: both; }
 @media (prefers-reduced-motion: reduce) {
   .grow-mark > use { animation: none; transform: translateX(calc(var(--grow-still) * -16px)); }
 }
+
+/* The time-lapse (src/timelapse): colours for the cat, its pots and flowers, and the weather. The hedges use the grow
+   mark's greens. A canvas draws them, so palettes that override nothing here still look planted. */
+:root {
+  --lapse-soil: #8A6B4F; --lapse-straw: #D9AE52; --lapse-band: #9D3038; --lapse-fur: #DE8F4C; --lapse-stripe: #B5662B;
+  --lapse-cream: #F7E3C2; --lapse-nose: #C2556A; --lapse-line: #3A3430; --lapse-pot: #C4714A; --lapse-pot-dark: #9E5536;
+  --lapse-sun: #D99E1F; --lapse-violet: #8674B8; --lapse-cap: #B8483F; --lapse-rain: #6E93B5; --lapse-cloud: #A3ADB3;
+}
+.dark {
+  --lapse-soil: #8F7760; --lapse-straw: #DBBC7F; --lapse-band: #C4636A; --lapse-fur: #E69875; --lapse-stripe: #BC6F4D;
+  --lapse-cream: #F0E3C8; --lapse-nose: #E67E80; --lapse-line: #1A1E21; --lapse-pot: #C77B58; --lapse-pot-dark: #9C5C40;
+  --lapse-sun: #DBBC7F; --lapse-violet: #B7A5D6; --lapse-cap: #D0686B; --lapse-rain: #7FA6BB; --lapse-cloud: #859289;
+}
+@keyframes lapse-words-in { from { opacity: 0; } }
+.lapse-words { animation: lapse-words-in 160ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .lapse-words { animation: none; } }

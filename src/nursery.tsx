@@ -4,7 +4,6 @@ import {
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
-  Pause,
   Play,
 } from "lucide-react";
 import type { NurseryRun, NurseryTrail, RunningView } from "../shared/api.js";
@@ -16,7 +15,7 @@ import { laneName } from "./model.js";
 import { Flower, Ladybird, Plant } from "./nursery-plant.js";
 import { PageHeader } from "./page-header.js";
 import { repoName } from "./repo-appearance.js";
-import { formatRoute } from "./route.js";
+import { formatRoute, nurseryPath, visit } from "./route.js";
 import { formatCost } from "./usage.js";
 import "./styles/nursery.css";
 
@@ -47,7 +46,13 @@ function Now({ live }: { live: RunningView }) {
   );
 }
 
-export function Nursery() {
+export function Nursery({
+  selection,
+  select,
+}: {
+  selection?: string;
+  select(runId?: string): void;
+}) {
   const top = useRef<HTMLDivElement>(null);
   const columns = useRef<HTMLDivElement>(null);
   const [snapshot, setSnapshot] = useState<{
@@ -89,7 +94,6 @@ export function Nursery() {
   const [period, setPeriod] = useState("all");
   const [filter, setFilter] = useState("all");
   const [agent, setAgent] = useState<string | null>(null);
-  const [selection, select] = useState<string>();
   const { runs = [], live, now = 0 } = snapshot ?? {};
   const agents = [...new Set(runs.map((run) => run.agent))].sort();
   const until = new Date(now);
@@ -528,13 +532,20 @@ function RunInspector({
           <span className="text-status-danger">Run {run.status}</span>
         )}
       </div>
+      {calls && (
+        <Button asChild variant="main" className="mt-4">
+          <a href={nurseryPath(run.id, true)} onClick={visit}>
+            <Play /> Watch it in 30 seconds
+          </a>
+        </Button>
+      )}
       {run.partial && (
         <p className="mt-3 text-xs text-ink-muted">
           Partial session · up to 512 calls shown.
         </p>
       )}
       {calls?.length ? (
-        <Replay
+        <CallInspector
           calls={calls}
           initial={calls.findIndex((call) =>
             filter === "errors"
@@ -556,92 +567,17 @@ function RunInspector({
   );
 }
 
-function Replay({ calls, initial }: { calls: Calls; initial: number }) {
+function CallInspector({ calls, initial }: { calls: Calls; initial: number }) {
   const [position, seek] = useState(Math.max(0, initial));
-  const [playing, play] = useState(false);
-  const [speed, setSpeed] = useState(1);
   const last = calls.length - 1;
-  const toggle = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const key = (event: KeyboardEvent) => {
-      if (
-        event.key !== "r" ||
-        event.repeat ||
-        event.defaultPrevented ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.altKey
-      )
-        return;
-      if (
-        (event.target as HTMLElement)?.closest(
-          "[role=dialog],input,select,textarea,[contenteditable]",
-        )
-      )
-        return;
-      event.preventDefault();
-      toggle.current?.focus();
-      toggle.current?.click();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, []);
   const problems = calls.flatMap((call, i) =>
     call.result === "error" ? [i] : [],
   );
   const current = calls[position];
   const start = Math.max(0, Math.min(position - 2, calls.length - 6));
-  const move = (i: number) => {
-    seek(i);
-    play(false);
-  };
-  useEffect(() => {
-    if (!playing) return;
-    const timer = setTimeout(() => {
-      seek(position + 1);
-      if (position + 1 >= last) play(false);
-    }, 1000 / speed);
-    return () => clearTimeout(timer);
-  }, [playing, position, last, speed]);
   return (
     <div className="mt-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="main"
-          ref={toggle}
-          title="Play or pause replay (R)"
-          aria-keyshortcuts="r"
-          className="min-w-24"
-          disabled={!last}
-          onClick={() => {
-            if (position === last) seek(0);
-            play(!playing);
-          }}
-        >
-          {playing ? (
-            <>
-              <Pause />
-              Pause
-            </>
-          ) : (
-            <>
-              <Play />
-              {position > 0 && position < last ? "Resume" : "Replay"}
-            </>
-          )}
-        </Button>
-        <Select
-          className="w-auto"
-          aria-label="Replay speed in calls per second"
-          value={speed}
-          onChange={(event) => setSpeed(Number(event.target.value))}
-        >
-          {[1, 2, 4].map((n) => (
-            <option key={n} value={n}>
-              {n} call{n === 1 ? "" : "s"}/s
-            </option>
-          ))}
-        </Select>
         {problems.length === 1 && problems[0] === position ? (
           <span className="inline-flex items-center gap-1.5 text-xs text-ink-muted">
             <Ladybird />
@@ -652,7 +588,7 @@ function Replay({ calls, initial }: { calls: Calls; initial: number }) {
             <Button
               variant="text"
               onClick={() =>
-                move(problems.find((i) => i > position) ?? problems[0])
+                seek(problems.find((i) => i > position) ?? problems[0])
               }
             >
               Next error ({problems.length})
@@ -677,7 +613,7 @@ function Replay({ calls, initial }: { calls: Calls; initial: number }) {
           min={0}
           max={last}
           value={position}
-          onChange={(event) => move(Number(event.target.value))}
+          onChange={(event) => seek(Number(event.target.value))}
         />
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-ink-muted">
@@ -708,7 +644,7 @@ function Replay({ calls, initial }: { calls: Calls; initial: number }) {
           <button
             type="button"
             key={start + i}
-            onClick={() => move(start + i)}
+            onClick={() => seek(start + i)}
             aria-pressed={position === start + i}
             className="nursery-call"
             title={call.preview}

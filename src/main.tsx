@@ -93,6 +93,7 @@ import { ChatView } from "./chat.js";
 import { Statistics } from "./statistics.js";
 import { LocalMerges } from "./local-merges.js";
 import { RepoBadge } from "./repo-badge.js";
+import { Timelapse } from "./timelapse/timelapse.js";
 import { Nursery } from "./nursery.js";
 import { Today } from "./today.js";
 import { Setup } from "./setup.js";
@@ -749,6 +750,10 @@ export function App() {
   const [setupBoard, setSetupBoard] = useState<Board | null>(null);
   const [boardId, setBoardId] = useState<string | null>(null);
   const [settings, setSettings] = useState<TopiarySettings | null>(null);
+  const [nursery, setNursery] = useState<{
+    runId?: string;
+    timeLapse?: boolean;
+  }>({ runId: initialRoute?.runId, timeLapse: initialRoute?.timeLapse });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(
     () => initialRoute?.section ?? "general",
   );
@@ -1221,6 +1226,7 @@ export function App() {
       boardId,
       cardId: selected,
       section: settingsSection,
+      ...nursery,
     });
     if (path === location.pathname) {
       // Already canonical, so the next change is a real navigation and gets its own history entry.
@@ -1231,12 +1237,13 @@ export function App() {
     // Switching categories inside Settings replaces the entry, so back leaves Settings in one step.
     if (
       firstSync.current ||
+      (view === "nursery" && previousView.current === "nursery") ||
       (view === "settings" && previousView.current === "settings")
     )
       history.replaceState(null, "", path);
     else history.pushState(null, "", path);
     firstSync.current = false;
-  }, [view, boardId, selected, routeTick, settingsSection]);
+  }, [view, boardId, selected, routeTick, settingsSection, nursery]);
   useEffect(() => {
     previousView.current = view;
   }, [view]);
@@ -1245,6 +1252,7 @@ export function App() {
       const route = parseRoute(location.pathname);
       if (!route) return;
       setView(route.view);
+      setNursery({ runId: route.runId, timeLapse: route.timeLapse });
       if (route.section) setSettingsSection(route.section);
       if (route.boardId && route.boardId !== boardId) {
         if (!boards.some((item) => item.id === route.boardId)) return;
@@ -1327,6 +1335,7 @@ export function App() {
   );
   const openPage = (page: "nursery" | "stats" | "logs" | "settings") => {
     setView(page);
+    setNursery({});
     localStorage.setItem("topiary-view", page);
     restoreCard.current = null;
     setSelected(null);
@@ -2583,7 +2592,14 @@ export function App() {
       )}
       {view === "nursery" && (
         <main className="page-fade min-w-0 flex-1">
-          <Nursery />
+          {nursery.timeLapse && nursery.runId ? (
+            <Timelapse key={nursery.runId} run={nursery.runId} />
+          ) : (
+            <Nursery
+              selection={nursery.runId}
+              select={(runId) => setNursery({ runId })}
+            />
+          )}
         </main>
       )}
       {view === "stats" && (

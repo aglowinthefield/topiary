@@ -23,13 +23,25 @@ export interface Route {
   cardId: string | null;
   /** Only on the settings view: which category is open. */
   section?: SettingsSection;
+  /** Nursery shows the selected pot or its time-lapse. */
+  runId?: string;
+  timeLapse?: boolean;
 }
 
 /**
- * The URL path for a screen: /today, /nursery, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
+ * The URL path for a screen: /today, /nursery, /nursery/:run, /nursery/:run/time-lapse, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
  * `/` is not a screen: it opens whichever screen was viewed last, so a new tab picks up where you were.
  */
-export function formatRoute({ view, boardId, cardId, section }: Route): string {
+export function formatRoute({
+  view,
+  boardId,
+  cardId,
+  section,
+  runId,
+  timeLapse,
+}: Route): string {
+  if (view === "nursery" && runId)
+    return `/nursery/${encodeURIComponent(runId)}${timeLapse ? "/time-lapse" : ""}`;
   if (view === "settings") return `/settings/${section ?? "general"}`;
   if (
     view === "today" ||
@@ -62,6 +74,18 @@ export function parseRoute(path: string): Route | null {
     parts.length === 1
   )
     return { view: parts[0], boardId: null, cardId: null };
+  if (
+    parts[0] === "nursery" &&
+    parts[1] &&
+    (parts.length === 2 || (parts.length === 3 && parts[2] === "time-lapse"))
+  )
+    return {
+      view: "nursery",
+      boardId: null,
+      cardId: null,
+      runId: parts[1],
+      ...(parts.length === 3 && { timeLapse: true }),
+    };
   if (parts[0] === "settings" && parts.length <= 2) {
     const section = settingsSections.find(
       (item) => item === (parts[1] ?? "general"),
@@ -84,6 +108,24 @@ export function parseRoute(path: string): Route | null {
   if (parts.length === 4 && parts[2] === "card" && parts[3])
     return { view: "board", boardId, cardId: parts[3] };
   return null;
+}
+
+export function nurseryPath(runId: string, timeLapse = false) {
+  return formatRoute({
+    view: "nursery",
+    boardId: null,
+    cardId: null,
+    runId,
+    timeLapse,
+  });
+}
+
+/** Enter a deep link through the same handler as browser navigation. */
+export function visit(event: React.MouseEvent<HTMLAnchorElement>) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  history.pushState(null, "", event.currentTarget.href);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
 function safeDecode(part: string) {

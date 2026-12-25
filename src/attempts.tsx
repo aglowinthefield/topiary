@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Clock3 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock3, Sprout } from "lucide-react";
 import { date } from "./api.js";
 import { Badge } from "./components/ui/badge.js";
 import { Button } from "./components/ui/button.js";
@@ -12,6 +12,7 @@ import {
 } from "./model.js";
 import { costByKind, runKindLabels } from "./run-kinds.js";
 import { ErrorMessage } from "./error-message.js";
+import { nurseryPath, visit } from "./route.js";
 import { formatCost, usageTitle, type UsageFields } from "./usage.js";
 
 // Cost of one attempt or review. Older attempts without a usage record show "—", never $0.
@@ -180,6 +181,16 @@ function CostSplit({ runs, reviews }: { runs: Run[]; reviews: UsageFields[] }) {
   );
 }
 
+function TimelapseLink({ run }: { run: string }) {
+  return (
+    <Button asChild variant="secondary" size="sm">
+      <a href={nurseryPath(run, true)} onClick={visit}>
+        <Sprout /> Watch the time-lapse
+      </a>
+    </Button>
+  );
+}
+
 export function AttemptList({
   runs,
   card,
@@ -297,6 +308,11 @@ export function AttemptList({
                   id={`attempt-${run.id}`}
                   className="border-t border-border"
                 >
+                  {run.sessionFile && (
+                    <div className="px-4 pt-3">
+                      <TimelapseLink run={run.id} />
+                    </div>
+                  )}
                   {(run.worktree || run.error) && (
                     <div className="px-4 pt-3 text-[11px]">
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
