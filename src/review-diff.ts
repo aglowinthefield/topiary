@@ -16,7 +16,8 @@ const languages: Record<string, string> = {
   sh: "bash", bash: "bash", yml: "yaml", yaml: "yaml",
 };
 export function languageForPath(path: string): string | null {
-  return languages[path.split(".").at(-1)?.toLowerCase() ?? ""] ?? null;
+  const extension = path.split(".").at(-1)!.toLowerCase();
+  return Object.hasOwn(languages, extension) ? languages[extension] : null;
 }
 
 function escapeHtml(code: string): string {

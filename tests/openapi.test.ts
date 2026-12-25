@@ -621,5 +621,6 @@ test("responses that are not JSON declare the media types they come as", () => {
     "application/octet-stream",
   ]);
   assert.deepEqual(types("/api/boards/{board}/chats/{chat}/images/{hash}"), ["image/png", "image/jpeg", "image/gif", "image/webp"]);
+  assert.deepEqual(types("/api/boards/{board}/sandbox/file"), ["text/plain", "image/png", "image/jpeg", "image/gif", "image/webp"]);
   assert.deepEqual(types("/api/boards/{board}/chats/{chat}/events"), ["text/event-stream"]);
 });

@@ -16,7 +16,12 @@ import {
   TriangleAlert,
   type LucideIcon,
 } from "lucide-react";
-import { parseMarkdown, type Block, type Inline } from "./markdown.js";
+import {
+  parseMarkdown,
+  type Block,
+  type Inline,
+  type MarkdownFile,
+} from "./markdown.js";
 import { criteriaWords } from "../shared/criteria.js";
 import { highlightDiffCode, languageForPath } from "./review-diff.js";
 import { AttachmentLightbox, type LightboxImage } from "./attachments.js";
@@ -133,6 +138,8 @@ function withCardChips(text: string, key: number): ReactNode {
 const MarkdownImages = createContext<{
   open: (src: string) => void;
   failed: (src: string) => void;
+  /** The images are a repository file's, so one that cannot load has nothing to link to. */
+  file: boolean;
 } | null>(null);
 
 /** A stored image shown inline; a click opens it in the lightbox. If the file cannot load, a plain link to it takes its place. */
@@ -140,6 +147,7 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
   const images = useContext(MarkdownImages);
   const name = alt || "image";
+  if (failed && images?.file) return <>{name} (image unavailable)</>;
   if (failed)
     return (
       <a href={src} target="_blank" rel="noreferrer">
@@ -236,6 +244,13 @@ function renderInline(nodes: Inline[]): ReactNode[] {
       case "image":
         return <MarkdownImage key={index} src={node.src} alt={node.alt} />;
       case "link":
+        // Another entry on the same page (src/sandbox.tsx).
+        if (node.href.startsWith("#"))
+          return (
+            <a key={index} href={node.href}>
+              {renderInline(node.children)}
+            </a>
+          );
         return (
           <a key={index} href={node.href} target="_blank" rel="noreferrer">
             {renderInline(node.children)}
@@ -334,12 +349,12 @@ function leadLabel(
   };
 }
 
-function renderBlocks(blocks: Block[], top = false): ReactNode[] {
+function renderBlocks(blocks: Block[], top = false, page = false): ReactNode[] {
   return blocks.map((block, index) => {
     switch (block.type) {
       case "heading": {
         const Heading = `h${block.level}` as "h1";
-        if (block.level > 2)
+        if (page || block.level > 2)
           return <Heading key={index}>{renderInline(block.children)}</Heading>;
         return (
           <Heading key={index} className="markdown-head small-print">
@@ -448,15 +463,17 @@ function renderSections(blocks: Block[]): ReactNode[] {
   });
 }
 
-/** Renders a card description written in markdown. Raw HTML is shown as text. */
+/** Renders a card description, or a repository's file with `file`, written in markdown. Raw HTML is shown as text. */
 export function Markdown({
   source,
+  file,
   className,
 }: {
   source: string;
+  file?: MarkdownFile;
   className?: string;
 }) {
-  const blocks = useMemo(() => parseMarkdown(source), [source]);
+  const blocks = useMemo(() => parseMarkdown(source, file), [source, file]);
   const [broken, setBroken] = useState<string[]>([]);
   const [viewing, setViewing] = useState<string | null>(null);
   // Images that failed to load are links now, so they stay out of the carousel.
@@ -469,13 +486,15 @@ export function Markdown({
     () => ({
       open: setViewing,
       failed: (src: string) => setBroken((list) => [...list, src]),
+      file: !!file,
     }),
-    [],
+    [file],
   );
   return (
     <div className={cn("markdown", className)}>
       <MarkdownImages.Provider value={controls}>
-        {renderSections(blocks)}
+        {/* A file is a page to read, not a card in labelled parts. */}
+        {file ? renderBlocks(blocks, false, true) : renderSections(blocks)}
       </MarkdownImages.Provider>
       <AttachmentLightbox
         boardId=""

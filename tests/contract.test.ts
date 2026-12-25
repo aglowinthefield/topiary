@@ -187,6 +187,17 @@ test("every route answers what the contract says", async () => {
       git(repo, "push", "-q", "origin", "main");
     }
 
+    // A lab branch, for the Sandbox tab.
+    git(repos.local, "checkout", "-q", "-b", "lab/a");
+    mkdirSync(join(repos.local, "docs/lab"), { recursive: true });
+    writeFileSync(join(repos.local, "docs/lab/a.md"), "# Night one\n\n![Seed](a.png)\n");
+    writeFileSync(join(repos.local, "docs/lab/a.png"), png);
+    writeFileSync(join(repos.local, "docs/lab/open.txt"), "http://127.0.0.1:9\n");
+    writeFileSync(join(repos.local, "docs/lab/bad.md"), Buffer.from([0xff]));
+    git(repos.local, "add", ".");
+    git(repos.local, ...commit, "lab");
+    git(repos.local, "checkout", "-q", "main");
+
     // The server runs from a checkout whose latest published release, as scripts/latest-release.mjs records it, is one
     // commit ahead, so it has an update to install. Its
     // scripts/update.sh installs nothing, so HEAD stays where the server started and no restart follows.
@@ -1019,6 +1030,18 @@ test("every route answers what the contract says", async () => {
       200,
     );
     await hit("DELETE /api/boards/:board/chats/:chat", C, 200);
+
+    // The Sandbox tab: a journal, none on a board without a lab, an entry's text and its image.
+    const lab = await hit("GET /api/boards/:board/sandbox", { params: { board: L } }, 200);
+    assert.deepEqual(lab.entries.map((entry: { title: string }) => entry.title), ["Night one"]);
+    assert.equal(lab.skipped.length, 1);
+    assert.equal(await hit("GET /api/boards/:board/sandbox", { params: { board: G } }, 200), null);
+    const labFile = (path: string, status: number) => hit("GET /api/boards/:board/sandbox/file", { params: { board: L }, query: `?branch=lab/a&path=${path}` }, status);
+    assert.match((await labFile("docs/lab/a.md", 200)).bytes.toString(), /^# Night one/);
+    const labImage = await labFile("docs/lab/a.png", 200);
+    assert.equal(labImage.type, "image/png");
+    assert.ok(labImage.bytes.equals(png));
+    await labFile("docs/lab/../../README.md", 404);
 
     // Board-wide reads, now that the boards hold cards, runs and chats.
     const all = await hit("GET /api/boards/:board/cards", cards(L), 200);

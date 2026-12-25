@@ -81,6 +81,7 @@ import {
   reviewFingerprint,
   runningItem,
   runningView,
+  sandboxJournal,
   serverStatus,
   settings,
   stagedUpload,
@@ -254,6 +255,23 @@ export const api = {
     body: boardSettings,
     request: boardSettingsRequest,
     responses: { 200: repoBoard },
+  },
+  "GET /api/boards/:board/sandbox": { responses: { 200: sandboxJournal } },
+  "GET /api/boards/:board/sandbox/file": {
+    query: {
+      branch: z.string().describe("A lab branch the journal lists."),
+      path: z
+        .string()
+        .describe(
+          "A Markdown file or image under docs/lab/, read at the branch's current commit.",
+        ),
+    },
+    responses: {
+      200: {
+        media: ["text/plain", ...rasterTypes],
+        description: "The file's bytes: Markdown as text, or the image.",
+      },
+    },
   },
   "GET /api/boards/:board/local-merges": { responses: { 200: localMerges } },
   "POST /api/boards/:board/main/reset": {

@@ -754,3 +754,47 @@ export const draftWithHooks = pullRequestDraft.extend({
   hooks: hookCheck.nullable(),
 });
 export type DraftWithHooks = z.infer<typeof draftWithHooks>;
+
+/**
+ * The Sandbox tab: what agents wrote in docs/lab/ on a repository's lab branches (server/sandbox.ts), without the texts.
+ * Null when no lab branch has that folder.
+ */
+export const sandboxJournal = z
+  .strictObject({
+    /** The tab's name: the agents' own, or Sandbox. */
+    name: z.string(),
+    branches: z.array(
+      z.strictObject({
+        name: z.string(),
+        message: z.string(),
+        committedAt: z.string(),
+        /** The first line of docs/lab/open.txt; `url` only when it is an http or https address. */
+        open: z
+          .strictObject({ text: z.string(), url: z.string().nullable() })
+          .nullable(),
+      }),
+    ),
+    /** Older branches exist that are not read. */
+    moreBranches: z.boolean(),
+    entries: z.array(
+      z.strictObject({
+        title: z.string(),
+        branch: z.string(),
+        /** Other branches with the same entry. */
+        copies: z.array(z.string()),
+        path: z.string(),
+        changedAt: z.string(),
+      }),
+    ),
+    /** Older entries exist that are not listed. */
+    moreEntries: z.boolean(),
+    skipped: z.array(
+      z.strictObject({
+        branch: z.string(),
+        path: z.string(),
+        reason: z.string(),
+      }),
+    ),
+  })
+  .nullable();
+export type SandboxJournal = NonNullable<z.infer<typeof sandboxJournal>>;

@@ -27,6 +27,7 @@ test("syntax highlights known languages and escapes untrusted patch contents", (
   assert.equal(languageForPath("src/main.tsx"), "typescript");
   assert.equal(languageForPath("src/style.css"), "css");
   assert.equal(languageForPath("assets/photo.png"), null);
+  for (const name of ["constructor", "__proto__", "toString"]) assert.equal(languageForPath(`code.${name}`), null);
   assert.match(highlightDiffCode("const next = 2;", "src/main.tsx"), /hljs-keyword[^>]*>const<\/span>/);
   assert.equal(highlightDiffCode("<img src=x onerror=alert(1)>", "assets/file.unknown"), "&lt;img src=x onerror=alert(1)&gt;");
   assert.doesNotMatch(highlightDiffCode("const x = '<script>';", "src/main.tsx"), /<script>/);
