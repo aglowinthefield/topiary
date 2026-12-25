@@ -2,6 +2,12 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.34 - 2026-12-25
+
+- **Accept findings** is offered only when a card's run changed no files and it has no open pull request, and the server refuses it otherwise. To end any other card without merging, use **Close without merging**, which now says when the card's pull request stays open.
+- **The card dialog has one message box.** Write in it and choose **Request changes**, which starts a new run with your message, files and draft comments, or **Ask**, which only gets an answer. Questions and answers show under the report, so the Discuss tab is gone. The approve button now names its result, such as **Mark PR #12 ready**, **Push to PR #12** or **Merge into local main**, with a line saying what happens. **Run again** is gone from the web app: open the card's status and choose **Move to Ready**, which keeps the worktree, session and unsent feedback. **Accept findings** is now **Accept report**.
+- **A Sandbox tab shows what agents are experimenting with in a repository.** When a repository has a local `lab` or `lab/<name>` branch with Markdown in `docs/lab/`, its board lists those entries, latest first, and opens them to read. The agents can name the tab and link a running lab. Topiary only reads the branches.
+
 ## 0.2.33 - 2026-12-22
 
 - No user-facing changes.

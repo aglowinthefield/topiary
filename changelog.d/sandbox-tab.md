@@ -1,1 +1,0 @@
-- **A Sandbox tab shows what agents are experimenting with in a repository.** When a repository has a local `lab` or `lab/<name>` branch with Markdown in `docs/lab/`, its board lists those entries, latest first, and opens them to read. The agents can name the tab and link a running lab. Topiary only reads the branches.
