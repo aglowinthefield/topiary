@@ -162,12 +162,21 @@ export function readCommand(command: string): CommandReading {
   return { kind: check ? "check" : lasting.length || undoes ? "change" : help ? "help" : ran ? "run" : "look", check, looks: seen, changes: lasting, undoes };
 }
 
-/** A check's result: its exit code, or the tally it printed when a pipe hid that. Null when neither says. */
-export function checkPassed(output: string, failed: boolean, command: string): boolean | null {
-  if (failed) return false;
-  const text = output.replace(/\u001b\[[\d;]*m/g, "");
-  if (/(^|\n)[\d:]*[^\w\n:]*fail(ed|ures?|ing)?:? +[1-9]|\b[1-9]\d* (failed|failing|failures?)\b|\berror TS\d+|\bFound [1-9]\d* (errors?|issues?)|\b[1-9]\d* errors?\b|(^|\n)not ok |ELIFECYCLE|\b(rc|exit(ed)?( with)?( code)?)[ =:]+[1-9]/i.test(text)) return false;
-  if (/(^|\n)[\d:]*[^\w\n:]*fail:? +0\b|\ball (tests|checks) passed\b|\b(?<all>[1-9]\d*) successful, \k<all> total|\b0 (failed|failures|errors)\b|\b[1-9]\d* (passed|passing)\b|(^|\n)[^\w\n]*pass:? +[1-9]|built in|All matched files use|no (errors|issues)|\b(rc|exit(ed)?( with)?( code)?)[ =:]+0\b/i.test(text)) return true;
-  // Compilers say nothing when all is well.
-  return /^(\(no output\))?$/.test(text.trim()) && !/>\s*[^&\s]/.test(command) ? true : null;
+/** Prefer a final, standalone tally to the shell's status. Test titles and log messages are not tallies. */
+export function checkPassed(output: string, failed: boolean | undefined, command: string): boolean | null {
+  if (command.length >= maxSource) return null; // A clipped command may have more segments.
+  const parts = segments(takeHeredocs(command).shell);
+  // A single label cannot tell us which of several checks produced the tally.
+  if (parts.length > 1 && parts.filter(part => checkName(unwrap(part.words))).length !== 1) return null;
+  const lines = output.replace(/\u001b\[[\d;]*m/g, "").split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    const failures = /^(?:[#ℹ]\s*)?fail(?:ed|ures?)?:?\s+(\d+)$/i.exec(line)
+      ?? /^(?:Found (?:\d+ warnings? and )?)?(\d+) (?:failed|failures?|errors?|issues?)\.?$/i.exec(line);
+    if (failures) return Number(failures[1]) === 0;
+    if (/^all (tests|checks) passed[.!]?$/i.test(line)) return true;
+  }
+  // Another command in a chain or pipeline can determine the exit status.
+  if (parts.length !== 1 || parts[0].words[0] === "!" || typeof failed !== "boolean") return null;
+  return !failed;
 }

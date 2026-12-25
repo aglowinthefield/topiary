@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { RunStory } from "../shared/run-story.js";
-import { readCommand } from "../server/read-command.js";
-import { readStory } from "../server/nursery-session.js";
+import { checkPassed, readCommand } from "../server/read-command.js";
+import { readSession, readStory } from "../server/nursery-session.js";
 import { addSecret } from "../server/secrets.js";
 import { findMoments, pickMoments } from "../src/timelapse/moments.js";
 import { doingAt, doingNow, lapseTime, playbackOf, realTime } from "../src/timelapse/playback.js";
@@ -18,7 +18,7 @@ async function invented(use: (story: RunStory, sessionFile: string) => Promise<v
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "timelapse-"))), sessionFile = join(dir, "run.jsonl");
   try {
     const { finishedAt, cost } = writeInventedRun(sessionFile), run = { ...session, sessionFile, finishedAt };
-    await use({ run: { id: "r1", attempt: 1, status: "succeeded", agent: "pi", error: null, cost, startedAt: inventedStart, finishedAt }, card: { id: "c1", title: "Reminders", repo: "/work/windowsill", board: "b1" }, ...(await readStory(run, dir)).summary }, sessionFile);
+    await use({ run: { id: "r1", attempt: 1, status: "review", agent: "pi", error: null, cost, startedAt: inventedStart, finishedAt }, card: { id: "c1", title: "Reminders", repo: "/work/windowsill", board: "b1" }, ...(await readStory(run, dir)).summary }, sessionFile);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -58,18 +58,18 @@ test("a live snapshot stops at the last entry, with the command still open", () 
   const now = Date.parse(long.startedAt) + 60_000;
   const {summary: part} = await readStory({ ...session, sessionFile, finishedAt: new Date(now).toISOString() }, dirname(sessionFile));
   assert.equal(part.steps.at(-1)!.calls[0].open, true);
-  assert.deepEqual(doingNow(asOf({ ...story, ...part, run: { ...story.run, status: "running", finishedAt: null } }, now)), { activity: "wait", file: null, step: part.steps.length - 1, label: "npm test" });
+  assert.deepEqual(doingNow(asOf({ ...story, ...part, run: { ...story.run, status: "running", finishedAt: null } }, now)), { activity: "wait", file: null, label: "npm test" });
 }));
 
 test("moments tell quotes, records and guesses apart", () => invented(story => {
   const moments = findMoments(story), titled = (title: string) => moments.find(moment => moment.title.startsWith(title));
   assert.equal(titled("May have been stuck: 3")!.basis, "pattern");
-  assert.equal(titled("Checks passed again after 3 failures")!.basis, "record");
+  assert.equal(titled("npm test passed after 3 failures")!.basis, "record");
   assert.deepEqual([titled("Named a cause")!.basis, titled("Named a cause")!.quoted], ["words", true]);
   assert.match(titled("Named a cause")!.detail, /^That explains it/);
   assert.match(titled("Owned up to a slip")!.detail, /^I missed that/);
   assert.match(titled("Changed course")!.detail, /^I'm backing out/);
-  assert.match(titled("Paid about")!.detail, /no longer cached/);
+  assert.equal(titled("May have paid about")!.basis, "pattern");
   assert.equal(titled("Finished with a report")!.step, story.steps.length - 1);
   assert.equal(new Set(moments.map(moment => moment.key)).size, moments.length);
   const top = pickMoments(moments, 5);
@@ -151,4 +151,50 @@ test("one oversized turn cannot exceed the call limit, even in detail", () => in
   assert.equal(result.summary.partial, true);
   assert.equal(result.summary.steps[0].calls.length, 512);
   assert.equal(result.detail!.calls.length, 512);
+}));
+
+test("Nursery and the film hide pasted assignments, tokens and private keys before extracting fields", () => invented(async (_, sessionFile) => {
+  const marker = "inventedCredentialValue";
+  const credentials = ["AWS_SECRET_ACCESS_KEY=", "SECRET_KEY=", "STRIPE_KEY=", "DB_PASS=", '"auth-token": "', "ghp_", "github_pat_", "sk_live_", "xoxb-", "-----BEGIN RSA PRIVATE KEY-----\n"];
+  const content = credentials.map((prefix, index) => ({type: "toolCall", name: "bash", id: String(index), arguments: {command: `echo ${prefix}${marker}.ts`}}));
+  const entry = (message: object) => JSON.stringify({type: "message", timestamp: inventedStart, message});
+  writeFileSync(sessionFile, [
+    '{"type":"session","id":"e0"}',
+    entry({role: "assistant", content}),
+    ...credentials.map((prefix, index) => entry({role: "toolResult", toolCallId: String(index), content: `${prefix}${marker}`})),
+  ].join("\n"));
+  const run = {...session, sessionFile, finishedAt: null};
+  const nursery = await readSession(run, dirname(sessionFile));
+  const story = await readStory(run, dirname(sessionFile), 0);
+  assert.equal(nursery.calls?.length, credentials.length);
+  assert.equal(story.detail?.calls.length, credentials.length);
+  assert.deepEqual([nursery, story].map(result => JSON.stringify(result).includes(marker)), [false, false]);
+}));
+
+test("check results use the final tally, not test titles or an unrelated command's exit", () => {
+  const suite = "✔ catches exit code 1\n✔ reports 2 errors\nℹ pass 2\nℹ fail 0\nℹ skipped 0";
+  assert.equal(checkPassed(suite, false, "npm test"), true);
+  assert.equal(checkPassed(suite, true, "npm test; false"), true);
+  assert.equal(checkPassed("pass 2\nfail 1", false, "npm test | tail"), false);
+  assert.equal(checkPassed("oxlint exit 0\nexit 1", true, "oxlint; another"), null);
+  assert.equal(checkPassed("", false, "npm test || true"), null);
+  assert.equal(checkPassed("", true, "npm test"), false);
+  assert.equal(checkPassed("", undefined, "npm test"), null);
+  assert.equal(checkPassed(suite, false, "npm test && npm run lint"), null);
+  assert.equal(checkPassed("Found 0 errors", false, "tsc"), true);
+});
+
+test("a passing check never clears failures from another check", () => invented(story => {
+  const checks = story.steps.flatMap(step => step.calls).filter(call => call.kind === "check");
+  checks[2].check = checks[3].check = "npm lint";
+  const recoveries = findMoments(story).filter(moment => moment.key.startsWith("green"));
+  assert.deepEqual(recoveries.map(moment => moment.title), ["npm lint passed after 1 failure", "npm test passed after 3 failures"]);
+}));
+
+test("an unknown check result clears the earlier weather and does not claim a recovery", () => invented(story => {
+  const checks = story.steps.flatMap(step => step.calls).filter(call => call.kind === "check");
+  checks.at(-1)!.passed = null;
+  checks.at(-2)!.passed = null;
+  assert.equal(findMoments(story).filter(moment => moment.key.startsWith("green")).length, 1);
+  assert.equal(playbackOf(story, []).weather.at(-1)?.passed, null);
 }));

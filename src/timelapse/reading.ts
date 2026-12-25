@@ -70,7 +70,7 @@ export interface Tally {
 
 /** A run still going, with its open calls counted up to now. */
 export function asOf(story: RunStory, now: number): RunStory {
-  if (story.run.finishedAt) return story;
+  if (story.run.finishedAt || story.partial) return story;
   return {
     ...story,
     steps: story.steps.map((step) =>
@@ -99,7 +99,7 @@ export function tallyRun(story: RunStory, now = Date.now()): Tally {
     ? Date.parse(story.run.finishedAt)
     : Math.max(
         start,
-        story.run.status === "running" ? now : 0,
+        story.run.status === "running" && !story.partial ? now : 0,
         ...steps.map(endOf),
       );
   const turns = steps.filter((step) => step.type === "turn");

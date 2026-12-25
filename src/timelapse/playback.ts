@@ -22,7 +22,7 @@ interface Touch {
 interface Weather {
   t: number;
   check: string;
-  passed: boolean;
+  passed: boolean | null;
 }
 interface Caption {
   t: number;
@@ -84,7 +84,7 @@ export function playbackOf(story: RunStory, moments: Moment[]): Playback {
           changed,
         });
       });
-      if (call.kind === "check" && call.passed !== null)
+      if (call.kind === "check")
         weather.push({ t: to, check: call.check, passed: call.passed });
     }
   });
@@ -191,7 +191,6 @@ export function lapseTime(playback: Playback, at: number): number {
 export interface Doing {
   activity: Activity | "think" | "pack" | "wait";
   file: number | null;
-  step: number;
   /** The command under way, or empty while it writes its reply. */
   label: string;
 }
@@ -205,7 +204,6 @@ export function doingAt(story: RunStory, playback: Playback, t: number): Doing {
   const idle: Doing = {
     activity: "think",
     file: null,
-    step: beat?.step ?? 0,
     label: "",
   };
   if (!step) return idle;
@@ -240,11 +238,10 @@ function callDoing(
   };
 }
 
-/** What a run still going is doing now, given its story as of now: its open call, or its next reply. */
-export function doingNow(story: RunStory): Doing {
-  const step = story.steps.length - 1;
-  const call = story.steps[step]?.calls.find((item) => item.open);
-  if (!call) return { activity: "think", file: null, step, label: "" };
+/** Only an open call in a complete session tells us what is happening now. */
+export function doingNow(story: RunStory): Doing | undefined {
+  const call = story.steps.at(-1)?.calls.find((item) => item.open);
+  if (story.partial || !call) return;
   const file = call.changes[0] ?? call.looks[0] ?? null;
-  return { step, file, ...callDoing(call, file) };
+  return { file, ...callDoing(call, file) };
 }

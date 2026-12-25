@@ -48,6 +48,18 @@ export function redact(text: string): string {
   return text;
 }
 
+// Sessions also contain credentials pasted independently of the server environment. Hide the whole field
+// before clipping it, or deriving filenames and check labels from a command. Scan each assignment name once.
+const pastedCredential = /(?:password|token|secret|api[-_]?key|authorization|bearer)["']?[:=\s]|:\/\/[^\s/:]+:[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|[sr]k_(?:live|test)_|\bsk-[a-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}/i;
+export function redactSessionText(value: string, hidden = redacted): string {
+  const safe = redact(value);
+  if (pastedCredential.test(safe)) return hidden;
+  for (const [, name] of safe.matchAll(/(?<![\w-])([\w-]+)["']?\s*[:=]/g)) {
+    if (/key|token|secret|pass/i.test(name)) return hidden;
+  }
+  return safe;
+}
+
 /**
  * `value` with every string in its arrays, plain objects (keys too) and errors (message, stack, cause, custom fields) redacted,
  * copying only what changed. Use it before JSON or console formatting, which escapes quotes and newlines so the

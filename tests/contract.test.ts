@@ -262,6 +262,9 @@ test("every route answers what the contract says", async () => {
       { type: "message", timestamp: told.startedAt, message: { role: "user", content: `Grow ${storySecret}` } },
     ].map(row => JSON.stringify(row)).join("\n"));
     seeded.recordSessionFile(told.id, sessionFile);
+    // Interrupted attempts have a SQLite UTC finish with no zone.
+    const finish = new Date(Date.parse(told.startedAt) + 600_000).toISOString().slice(0, 19);
+    seeded.sqlite.prepare("UPDATE runs SET finishedAt=? WHERE id=?").run(finish.replace("T", " "), told.id);
     seeded.sqlite
       .prepare(
         "INSERT INTO auto_review_jobs(cardId, runId, state, startedAt) VALUES (?, ?, 'running', ?)",
@@ -1079,6 +1082,7 @@ test("every route answers what the contract says", async () => {
     await hit("GET /api/boards", {}, 200);
     await hit("GET /api/cards", {}, 200);
     const story = await hit("GET /api/runs/:run/story", { params: { run: told.id } }, 200);
+    assert.equal(story.run.finishedAt, `${finish}.000Z`);
     assert.deepEqual([story.recorded, story.steps.length, story.steps[0]?.said], [true, 1, "Grow [redacted]"]);
     await hit("GET /api/runs/:run/story", { params: { run: "missing" } }, 404);
     assert.equal((await hit("GET /api/runs/:run/story/:step", { params: { run: told.id, step: "0" } }, 200)).said, "Grow [redacted]");

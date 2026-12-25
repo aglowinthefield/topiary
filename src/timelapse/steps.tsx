@@ -32,9 +32,7 @@ const keeps: Record<Filter, (step: StoryStep) => boolean> = {
   all: () => true,
   change: (step) => step.calls.some((call) => call.changes.length > 0),
   check: (step) => step.calls.some((call) => call.kind === "check"),
-  failed: (step) =>
-    !!step.error ||
-    step.calls.some((call) => call.failed || call.passed === false),
+  failed: (step) => !!step.error || step.calls.some(isTrouble),
 };
 const shownCalls = 3;
 
@@ -97,7 +95,7 @@ export function Steps({
       refreshed ||
       (story.run.status === "running" && player.t === player.playback.length)
     ) {
-      if (atEnd.current) box.scrollTop = box.scrollHeight;
+      if (atEnd.current && player.atEnd()) box.scrollTop = box.scrollHeight;
       return;
     }
     const row = box.querySelector<HTMLElement>(`[data-step="${current}"]`);
@@ -271,7 +269,8 @@ function Step({
   );
 }
 
-const isTrouble = (call: StoryCall) => call.failed || call.passed === false;
+const isTrouble = (call: StoryCall) =>
+  call.kind === "check" ? call.passed === false : call.failed;
 
 function CallLine({ call }: { call: StoryCall }) {
   return (

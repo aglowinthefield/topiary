@@ -2,6 +2,7 @@
 // `words` quotes the agent, and `pattern` is a guess from the shape of the record that can be wrong.
 import type { RunStory, StoryStep } from "../../shared/run-story.js";
 import {
+  clock,
   endOf,
   fileName,
   firstSentences,
@@ -12,12 +13,6 @@ import {
   tokens,
 } from "./reading.js";
 
-export type Basis = "record" | "words" | "pattern";
-export const basisLabels: Record<Basis, string> = {
-  record: "Recorded",
-  words: "Its words",
-  pattern: "A guess",
-};
 export interface Moment {
   key: string;
   /** Position in the story's steps. */
@@ -27,7 +22,7 @@ export interface Moment {
   detail: string;
   /** The detail is quoted from the agent. */
   quoted?: boolean;
-  basis: Basis;
+  basis: "record" | "words" | "pattern";
   tone: "neutral" | "danger" | "warning" | "success" | "pen";
   /** Higher is shown first when there are too many. */
   weight: number;
@@ -88,8 +83,8 @@ export function findMoments(story: RunStory): Moment[] {
 
   // The file it went on to change most, when it first came up, and the first change of all.
   const inRepo = tallyFiles(story).filter((file) => !file.outside);
-  const most = [...inRepo].sort((a, b) => b.changes - a.changes)[0];
-  if (most && most.changes > 1)
+  const [most, second] = inRepo.sort((a, b) => b.changes - a.changes);
+  if (most && most.changes > 1 && most.changes !== second?.changes)
     add(most.first, "main-file", {
       title: `First came to ${fileName(most.path)}`,
       detail: `It changed this file in ${most.changes} replies, more than any other.`,
@@ -115,49 +110,42 @@ export function findMoments(story: RunStory): Moment[] {
     });
   }
 
-  // Failing checks in a row, and the pass that ended them.
-  let failing: { step: number; check: string; at: number }[] = [];
-  const closeStreak = (passed?: { step: number; check: string }) => {
-    if (failing.length >= 3) {
-      const [first] = failing,
-        last = failing.at(-1)!;
-      const names = [...new Set(failing.map((item) => item.check))];
-      add(first.step, "stuck", {
-        title: `May have been stuck: ${failing.length} failing checks`,
-        detail: `${names.slice(0, 2).join(" and ")}${names.length > 2 ? ` and ${names.length - 2} more` : ""}, over ${span(last.at - first.at)}, before any of them passed.`,
+  // Only the same check can end its streak. A result we could not read breaks the evidence for a streak.
+  const failures = new Map<string, { step: number; at: number }[]>();
+  const closeStreak = (check: string, passed?: number) => {
+    const streak = failures.get(check);
+    if (!streak) return;
+    failures.delete(check);
+    const first = streak[0],
+      last = streak.at(-1)!;
+    if (streak.length >= 3)
+      add(first.step, `stuck-${check}`, {
+        title: `May have been stuck: ${streak.length} failing checks`,
+        detail: `${check} failed ${streak.length} times over ${span(last.at - first.at)}.`,
         basis: "pattern",
         tone: "danger",
-        weight: 10 + failing.length,
+        weight: 10 + streak.length,
       });
-    }
-    if (failing.length && passed)
-      add(passed.step, "green", {
-        title:
-          failing.length === 1
-            ? "Fixed a failing check"
-            : `Checks passed again after ${failing.length} failures`,
-        detail: passed.check,
+    if (passed !== undefined)
+      add(passed, `green-${check}`, {
+        title: `${check} passed after ${streak.length} failure${streak.length === 1 ? "" : "s"}`,
+        detail: `First failure at ${clock(first.at)}.`,
         basis: "record",
         tone: "success",
-        weight: 3 + failing.length,
+        weight: 3 + streak.length,
       });
-    failing = [];
   };
   steps.forEach((step, position) => {
     for (const call of step.calls) {
-      if (call.kind !== "check" || call.passed === null) continue;
-      if (!call.passed)
-        failing.push({
-          step: position,
-          check: call.check,
-          at: Date.parse(call.startedAt),
-        });
-      // Another check passing says nothing about the one that failed.
-      else if (failing.some((item) => item.check === call.check))
-        closeStreak({ step: position, check: call.check });
+      if (call.kind !== "check" || !call.check) continue;
+      if (call.passed === false) {
+        const streak = failures.get(call.check) ?? [];
+        streak.push({ step: position, at: Date.parse(call.startedAt) });
+        failures.set(call.check, streak);
+      } else closeStreak(call.check, call.passed ? position : undefined);
     }
   });
-  closeStreak();
+  for (const check of failures.keys()) closeStreak(check);
 
   // The longest wait on one command.
   let slowest: { step: number; ms: number; label: string } | undefined;
@@ -196,9 +184,9 @@ export function findMoments(story: RunStory): Moment[] {
       if (again > 20_000 && extra > 0.05) {
         const gap = startOf(step) - (startOf(previous) + previous.ms);
         add(position, "cold", {
-          title: `Paid about $${extra.toFixed(2)} to send the same context again`,
-          detail: `${tokens(again)} tokens were no longer cached${gap > 240_000 ? `, ${span(gap)} after its last reply` : ""}.`,
-          basis: "record",
+          title: `May have paid about $${extra.toFixed(2)} to send the same context again`,
+          detail: `${tokens(again)} tokens may no longer have been cached${gap > 240_000 ? `, ${span(gap)} after its last reply` : ""}.`,
+          basis: "pattern",
           tone: "warning",
           weight: 4 + extra * 5,
         });
@@ -264,7 +252,9 @@ export function findMoments(story: RunStory): Moment[] {
         tone: "neutral",
         weight: 3,
       });
-    const undo = step.calls.find((call) => call.undoes);
+    const undo = step.calls.find(
+      (call) => call.undoes && !call.failed && !call.open,
+    );
     if (undo && undone++ < 6)
       add(position, "undo", {
         title:
@@ -272,7 +262,7 @@ export function findMoments(story: RunStory): Moment[] {
             ? "Shelved or discarded work with Git"
             : "Put back what an earlier edit had replaced",
         detail: undo.label.slice(0, 140),
-        basis: "record",
+        basis: "pattern",
         tone: "warning",
         weight: 5,
       });
@@ -297,7 +287,15 @@ export function findMoments(story: RunStory): Moment[] {
   });
 
   const last = turns.at(-1);
-  if (last && !last.step.calls.length && last.step.said && story.run.finishedAt)
+  if (
+    last &&
+    !last.step.calls.length &&
+    last.step.said &&
+    !last.step.error &&
+    !story.partial &&
+    story.run.status === "review" &&
+    story.run.finishedAt
+  )
     add(last.position, "end", {
       title: "Finished with a report",
       detail: firstSentences(last.step.said, 220),

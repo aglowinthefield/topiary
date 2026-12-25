@@ -5,12 +5,7 @@ import { api, date } from "../api.js";
 import { Button } from "../components/ui/button";
 import { PageHeader } from "../page-header.js";
 import { formatRoute, nurseryPath, visit } from "../route.js";
-import {
-  basisLabels,
-  findMoments,
-  pickMoments,
-  type Moment,
-} from "./moments.js";
+import { findMoments, pickMoments, type Moment } from "./moments.js";
 import { playbackOf } from "./playback.js";
 import { usePlayer, usePlayerStep, type Player } from "./player.js";
 import {
@@ -34,27 +29,42 @@ function useStory(run: string) {
   const [story, setStory] = useState<RunStory | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    let current = true;
+    let request: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = () => {
+      clearTimeout(timer);
+      request?.abort();
+    };
     const load = async () => {
+      if (document.hidden) return;
+      request = new AbortController();
+      const { signal } = request;
       try {
         const next = await api<RunStory>(
           `/runs/${encodeURIComponent(run)}/story`,
+          { signal },
         );
-        if (!current) return;
+        if (signal.aborted) return;
         setStory(asOf(next, Date.now()));
-        setError("");
-        if (next.run.status === "running") timer = setTimeout(load, pollMs);
+        if (next.run.status === "running") {
+          timer = setTimeout(load, pollMs);
+          return;
+        }
       } catch (failure) {
-        if (!current) return;
+        if (signal.aborted) return;
         setError((failure as Error).message);
-        timer = setTimeout(load, pollMs * 5);
       }
+      document.removeEventListener("visibilitychange", visibility);
     };
+    const visibility = () => {
+      stop();
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", visibility);
     void load();
     return () => {
-      current = false;
-      clearTimeout(timer);
+      stop();
+      document.removeEventListener("visibilitychange", visibility);
     };
   }, [run]);
   return { story, error };
@@ -171,6 +181,14 @@ function RunPage({ story, error }: { story: RunStory; error: string }) {
             {error}
           </p>
         )}
+        {(run.status === "failed" ||
+          run.status === "interrupted" ||
+          run.error) && (
+          <p className="mb-3 text-sm text-status-danger [overflow-wrap:anywhere]">
+            <strong>Run {run.status}</strong>
+            {run.error && `: ${run.error}`}
+          </p>
+        )}
         {story.partial && (
           <p className="mb-3 text-sm text-ink-muted">
             Partial session. Some steps or calls are missing.
@@ -184,7 +202,7 @@ function RunPage({ story, error }: { story: RunStory; error: string }) {
           </p>
         ) : (
           <>
-            <Summary tally={tally} live={live} />
+            <Summary tally={tally} live={live} partial={story.partial} />
             <div className="mt-5">
               <Stage
                 story={story}
@@ -281,7 +299,15 @@ const listed = (parts: string[]) =>
     ? parts.join("")
     : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 
-function Summary({ tally, live }: { tally: Tally; live: boolean }) {
+function Summary({
+  tally,
+  live,
+  partial,
+}: {
+  tally: Tally;
+  live: boolean;
+  partial: boolean;
+}) {
   const inside = tally.files.filter((file) => !file.outside);
   const changed = inside
     .filter((file) => file.changes)
@@ -289,11 +315,11 @@ function Summary({ tally, live }: { tally: Tally; live: boolean }) {
   const length = tally.end - tally.start;
   const did = [
     `named ${plural(inside.length, "file")}`,
-    `changed ${changed.length || "none"}${changed.length ? ` (mostly ${fileName(changed[0].path)})` : ""}`,
+    `changed ${changed.length || "none"}${changed.length && changed[0].changes !== changed[1]?.changes ? ` (mostly ${fileName(changed[0].path)})` : ""}`,
     tally.checks
-      ? `ran ${plural(tally.checks, "check")}, ${tally.checksFailed || "none"} of them failing`
-      : "ran no checks",
-  ];
+      ? `ran ${plural(tally.checks, "check")}${tally.checksFailed ? `, ${tally.checksFailed} of them failing` : ""}`
+      : "",
+  ].filter(Boolean);
   const parts = [
     { label: "taking in new context", value: tally.spent.taken },
     { label: "rereading its context", value: tally.spent.remembered },
@@ -302,9 +328,11 @@ function Summary({ tally, live }: { tally: Tally; live: boolean }) {
   return (
     <div className="max-w-[78ch] space-y-1.5 text-[15px] leading-[1.5] [overflow-wrap:anywhere] max-sm:text-sm">
       <p>
-        {live
-          ? `Going for ${span(length)}. So far it has `
-          : `In ${span(length)} it `}
+        {partial
+          ? "In the recorded steps it "
+          : live
+            ? `Going for ${span(length)}. So far it has `
+            : `In ${span(length)} it `}
         {listed(did)}. It spent {span(tally.replying)} on replies and{" "}
         {span(tally.running)} waiting for commands.
       </p>
@@ -395,7 +423,7 @@ function Moments({
                 </span>
                 <span className="min-w-0">
                   <span className="flex items-baseline gap-2">
-                    <span className="min-w-0 text-[14px] leading-[20px] font-medium">
+                    <span className="min-w-0 text-[14px] leading-[20px] font-medium [overflow-wrap:anywhere]">
                       {moment.title}
                     </span>
                     <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums text-ink-muted">
@@ -405,10 +433,7 @@ function Moments({
                   <span className="line-clamp-3 text-[13px] leading-[19px] text-ink-muted [overflow-wrap:anywhere]">
                     {moment.quoted ? `“${moment.detail}”` : moment.detail}
                     {moment.basis === "pattern" && (
-                      <span className="text-status-danger">
-                        {" "}
-                        {basisLabels.pattern}.
-                      </span>
+                      <span className="text-status-danger"> A guess.</span>
                     )}
                   </span>
                 </span>

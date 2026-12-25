@@ -3,6 +3,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 import type { RunStory } from "../../shared/run-story.js";
@@ -16,7 +17,6 @@ import {
   type Palette,
 } from "./garden.js";
 import {
-  beatAt,
   captionAt,
   doingAt,
   doingNow,
@@ -73,7 +73,7 @@ export function Stage({
   story,
   player,
   files,
-  live,
+  live: running,
   now,
   picked,
   onPick,
@@ -87,6 +87,8 @@ export function Stage({
   picked: number | null;
   onPick(file: number | null): void;
 }) {
+  const atEnd = useSyncExternalStore(player.watch, player.atEnd);
+  const live = running && atEnd && !story.partial;
   const [box, width] = useWidth();
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
@@ -127,7 +129,7 @@ export function Stage({
       }
       const doing = live ? doingNow(story) : doingAt(story, playback, player.t);
       // With no file in hand the cat stays where the last one was.
-      let at = doing.file !== null ? plots.get(doing.file) : undefined;
+      let at = doing?.file != null ? plots.get(doing.file) : undefined;
       if (!at)
         for (let index = playback.touches.length - 1; index >= 0; index--) {
           const touch = playback.touches[index];
@@ -158,10 +160,12 @@ export function Stage({
         fresh,
         cat: cat.current,
         walking,
-        activity: doing.activity,
+        activity: doing?.activity ?? "think",
         passed:
-          (live ? playback.weather.at(-1) : weatherAt(playback, player.t))
-            ?.passed ?? null,
+          story.partial && player.atEnd()
+            ? null
+            : ((live ? playback.weather.at(-1) : weatherAt(playback, player.t))
+                ?.passed ?? null),
         tick,
         picked: hovered ?? picked,
         ghost: !live,
@@ -180,7 +184,7 @@ export function Stage({
     draw();
     const stop = player.onDraw(draw);
     const loop = () => {
-      draw();
+      if (performance.now() - last >= 80) draw();
       frame = requestAnimationFrame(loop);
     };
     if (live && !still.matches) frame = requestAnimationFrame(loop);
@@ -347,7 +351,8 @@ function Sky({
   const weather = live
     ? playback.weather.at(-1)
     : weatherAt(playback, player.t);
-  const over = !live && player.t >= playback.length;
+  const over = !live && player.atEnd();
+  if (over && story.partial) return null;
   return (
     <div
       className="absolute inset-x-0 top-0 flex items-start justify-between gap-4 pt-2.5"
@@ -360,9 +365,9 @@ function Sky({
             className="shrink-0 font-mono tabular-nums text-ink"
           />
           <span className="shrink-0">
-            {over ? "The end" : doingLabels[doing.activity]}
+            {over ? "The end" : doing && doingLabels[doing.activity]}
           </span>
-          {!over && doing.label && (
+          {!over && doing?.label && (
             <span className="truncate font-mono text-[11px]">
               {doing.label}
             </span>
@@ -383,7 +388,7 @@ function Sky({
         )}
       </div>
       <p className="shrink-0 pt-11 text-right text-[11px] leading-[1.3] text-ink-muted sm:max-w-52">
-        {weather ? (
+        {weather && weather.passed !== null && (
           <>
             <span className={weather.passed ? "" : "text-status-danger"}>
               {weather.passed ? "Last check passed" : "Last check failed"}
@@ -392,13 +397,8 @@ function Sky({
               {weather.check}
             </span>
           </>
-        ) : (
-          "No checks yet"
         )}
       </p>
-      <span className="sr-only" aria-live="off">
-        Step {(beatAt(playback, player.t)?.step ?? 0) + 1}
-      </span>
     </div>
   );
 }

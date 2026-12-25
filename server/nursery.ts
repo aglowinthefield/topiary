@@ -5,7 +5,7 @@ import type { StoryStepDetail } from "../shared/run-story.js";
 import type { StoryReading } from "./run-story.js";
 import type { Reading, Session } from "./nursery-session.js";
 import { HttpError } from "./router.js";
-import { knownSecrets, redactValue } from "./secrets.js";
+import { knownSecrets, redactSessionText, redactValue } from "./secrets.js";
 
 type Row = Omit<NurseryRun, "calls" | "errors" | "partial" | "mentions"> & Session;
 
@@ -74,7 +74,7 @@ export class Nursery {
     return (await this.load()).map(({ sessionFile: _file, sessionId: _session, ...row }) => {
       const reading = this.cache.get(row.id);
       const calls = reading?.calls;
-      return { ...row, calls: calls?.length ?? null, errors: calls?.filter(call => call.result === "error").length ?? null,
+      return { ...row, title: redactSessionText(row.title), agent: redactSessionText(row.agent), calls: calls?.length ?? null, errors: calls?.filter(call => call.result === "error").length ?? null,
         mentions: [...new Set(calls?.flatMap(call => call.mentions))], partial: reading?.partial ?? false };
     });
   }

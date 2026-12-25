@@ -122,3 +122,93 @@ test("a run still going shows what it is doing and has nothing to play", () => w
   await append("Another step at the end");
   assert.ok(await remaining() <= 2);
 }));
+
+const liveTime = "2026-01-14T15:10:00.000Z";
+const film = "/nursery/r1/time-lapse";
+
+test("a failed run shows its status and error instead of claiming it finished with a report", () => withRun(undefined, async (page, url, story) => {
+  story.run.status = "failed";
+  story.run.error = "Water supply interrupted";
+  await page.goto(url(film));
+  await page.locator(".lapse-stage").waitFor();
+  const text = await page.locator(".lapse").innerText();
+  assert.match(text, /Run failed/);
+  assert.match(text, /Water supply interrupted/);
+  assert.doesNotMatch(text, /Finished with a report/);
+}));
+
+async function countPolls(page: Page) {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    let polls = 0;
+    window.fetch = (...args) => {
+      const data = document.documentElement.dataset;
+      if (String(args[0]).endsWith("/story")) data.polls = String(++polls);
+      return fetch(...args);
+    };
+  });
+  return () => page.evaluate(() => Number(document.documentElement.dataset.polls));
+}
+
+test("a hidden time-lapse stops polling and refreshes once when visible", () => withRun(liveTime, async (page, url) => {
+  const polls = await countPolls(page);
+  await page.goto(url(film));
+  await page.locator(".lapse-stage").waitFor();
+  const hide = (hidden: boolean) => page.evaluate(hidden => {
+    Object.defineProperty(document, "hidden", {configurable: true, value: hidden});
+    Object.defineProperty(document, "visibilityState", {configurable: true, value: hidden ? "hidden" : "visible"});
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await hide(true);
+  await page.clock.runFor(6500);
+  assert.equal(await polls(), 1);
+  await hide(false);
+  assert.equal(await polls(), 2);
+}));
+
+test("a missing run does not poll forever", () => withRun(liveTime, async (page, url) => {
+  const polls = await countPolls(page);
+  await page.route("**/api/runs/r1/story", route => route.fulfill({status: 404, json: {error: "Run missing"}}));
+  await page.goto(url(film));
+  await page.getByText("Run missing").waitFor();
+  await page.clock.runFor(30_000);
+  assert.equal(await polls(), 1);
+}));
+
+test("a selected live moment stays selected as steps arrive", () => withRun(liveTime, async (page, url, story) => {
+  await page.goto(url(film));
+  const moments = page.getByRole("region", {name: "Moments"});
+  await moments.getByRole("button").first().click();
+  const selected = page.locator("li[aria-current=step]");
+  const before = await selected.getAttribute("data-step");
+  assert.notEqual(before, String(story.steps.length - 1));
+  story.steps.push({...story.steps[0], id: story.steps.length, said: "The next task"});
+  await page.clock.runFor(2000);
+  await page.getByRole("region", {name: "Step by step"}).getByText("The next task").waitFor({state: "attached"});
+  assert.equal(await selected.getAttribute("data-step"), before);
+}));
+
+test("the live garden draws at most one frame every 80 ms", () => withRun(liveTime, async (page, url) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(url(film));
+  const canvas = page.locator(".lapse-stage canvas");
+  await canvas.waitFor();
+  await page.clock.runFor(160);
+  await canvas.evaluate(canvas => {
+    const context = (canvas as HTMLCanvasElement).getContext("2d")!;
+    const clear = context.clearRect.bind(context);
+    canvas.dataset.frames = "0";
+    context.clearRect = (...args) => { canvas.dataset.frames = String(Number(canvas.dataset.frames) + 1); clear(...args); };
+  });
+  await page.clock.runFor(800);
+  const frames = Number(await canvas.getAttribute("data-frames"));
+  assert.ok(frames > 0 && frames <= 10, `${frames} frames in 800ms`);
+}));
+
+test("a partial live run does not present the last captured command as current", () => withRun(liveTime, async (page, url, story) => {
+  story.partial = true;
+  await page.goto(url(film));
+  await page.getByText(/^Partial session/).waitFor();
+  await page.locator(".lapse-stage canvas").waitFor();
+  assert.doesNotMatch(await page.locator(".lapse-stage").innerText(), /Waiting for a command|npm test|Last check|Working out a reply/);
+}));

@@ -1,4 +1,4 @@
-// A made-up run in the shape Pi writes, for the Time-lapse tests and the pictures in docs/lab. Nothing here happened.
+// A made-up run in the shape Pi writes, for the Time-lapse tests. Nothing here happened.
 import { writeFileSync } from "node:fs";
 
 export const inventedRoot = "/work/windowsill";

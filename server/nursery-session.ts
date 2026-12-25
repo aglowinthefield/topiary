@@ -4,8 +4,8 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import type { NurseryTrail } from "../shared/api.js";
-import { StoryBuilder, sessionText, type StoryReading } from "./run-story.ts";
-import { addSecret, redact } from "./secrets.ts";
+import { StoryBuilder, type StoryReading } from "./run-story.ts";
+import { addSecret, redactSessionText } from "./secrets.ts";
 
 export type Session = { id: string; sessionFile: string | null; sessionId: string; startedAt: string; finishedAt: string | null };
 export type Reading = { calls: NurseryTrail; partial: boolean };
@@ -17,7 +17,7 @@ const missing = { calls: null, partial: false };
 function preview(tool: string, args: Record<string, unknown> | undefined) {
   const value = tool === "bash" ? args?.command : args?.path;
   if (typeof value !== "string") return "";
-  const safe = sessionText(value, "[command hidden]").trim();
+  const safe = redactSessionText(value, "[command hidden]").trim();
   const line = safe.slice(0, 200).split(/\r?\n/, 1)[0];
   return line + (line.length < safe.length ? "…" : "");
 }
@@ -67,7 +67,7 @@ export async function readSession(run: Session, root = join(homedir(), ".pi", "a
         catch { if (!header) return missing; partial = true; continue; }
         if (!header) {
           if (entry?.type !== "session" || entry.id !== run.sessionId) return missing;
-          if (story && typeof entry.cwd === "string") story.root = sessionText(entry.cwd).slice(0, 1024);
+          if (story && typeof entry.cwd === "string") story.root = redactSessionText(entry.cwd).slice(0, 1024);
           header = true;
           continue;
         }
@@ -98,7 +98,7 @@ export async function readSession(run: Session, root = join(homedir(), ".pi", "a
           for (const part of message.content) {
             if (part?.type !== "toolCall" || typeof part.name !== "string") continue;
             if (calls.length === 512) return { calls, partial: true };
-            const call = { at, tool: redact(part.name).slice(0, 48), preview: preview(part.name, part.arguments), durationMs: null, mentions: [], result: "unknown" as const };
+            const call = { at, tool: redactSessionText(part.name).slice(0, 48), preview: preview(part.name, part.arguments), durationMs: null, mentions: [], result: "unknown" as const };
             story?.call(part, timestamp);
             if (typeof part.id === "string" && part.id.length <= 512) pending.set(part.id, calls.length);
             calls.push(call);

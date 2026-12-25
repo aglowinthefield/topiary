@@ -1,6 +1,6 @@
 // The time-lapse's clock. It lives outside React so the drawing can move every frame while the page around it renders
 // only when the step changes.
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { beatAt, type Playback } from "./playback.js";
 
 export class Player {
@@ -12,11 +12,22 @@ export class Player {
   private readonly watchers = new Set<() => void>();
   private shown = "";
 
-  constructor(readonly playback: Playback) {
-    // At rest the whole garden stands grown, as the run left it.
+  constructor(
+    readonly playback: Playback,
+    previous?: Player,
+  ) {
     this.t = playback.length;
+    if (previous && !previous.atEnd()) {
+      this.t = Math.min(previous.t, playback.length);
+      // New steps can change how the run fits in 30 seconds. Keep the selected beat if it moved.
+      const step = beatAt(previous.playback, previous.t)?.step;
+      if (step !== undefined && beatAt(playback, this.t)?.step !== step)
+        this.seekStep(step);
+    }
     this.shown = this.key();
   }
+
+  atEnd = () => this.t >= this.playback.length;
 
   /** Changes only with the step on screen or play and pause, for components that need no more than that. */
   key = () =>
@@ -78,7 +89,8 @@ export class Player {
 }
 
 export function usePlayer(playback: Playback): Player {
-  const player = useMemo(() => new Player(playback), [playback]);
+  const [player, setPlayer] = useState(() => new Player(playback));
+  if (player.playback !== playback) setPlayer(new Player(playback, player));
   useEffect(() => player.stop, [player]);
   return player;
 }

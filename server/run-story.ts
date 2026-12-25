@@ -1,16 +1,10 @@
 import { isAbsolute, relative } from "node:path";
 import type { RunStory, StoryCall, StoryStep, StoryStepDetail } from "../shared/run-story.js";
 import { checkPassed, readCommand, readScript } from "./read-command.ts";
-import { redact } from "./secrets.ts";
+import { redactSessionText } from "./secrets.ts";
 
 // The Nursery worker supplies only validated entries from this attempt. No paths named by a tool are opened.
 const maxFiles = 400, maxSaid = 700, maxLabel = 220, maxDetail = 60_000;
-
-// Besides server secrets, hide pasted credentials before splitting commands into paths or clipping previews.
-export function sessionText(value: string, hidden = "[redacted]") {
-  const safe = redact(value);
-  return /(?:password|token|secret|api[-_]?key|authorization|bearer)["']?[:=\s]|:\/\/[^\s/:]+:[^\s/]+@/i.test(safe) ? hidden : safe;
-}
 
 type Block = { type: string; text?: string; thinking?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
 type Usage = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number } };
@@ -28,12 +22,12 @@ const earlier = (iso: string, ms: number) => new Date(Date.parse(iso) - ms).toIS
 
 function fileAt(telling: StoryBuilder, path: string): number[] {
   const root = telling.root;
-  let full = sessionText(path).slice(0, 1024).replace(/^\.\//, "");
+  let full = redactSessionText(path).slice(0, 1024).replace(/^\.\//, "");
   if (isAbsolute(full) && root) { const inside = relative(root, full); if (!inside.startsWith("..")) full = inside; }
   const known = telling.fileIndex.get(full);
   if (known !== undefined) return [known];
   if (!full || telling.files.length >= maxFiles) return [];
-  telling.files.push({ path: redact(full), outside: isAbsolute(full) || full.startsWith("~") || full.startsWith("..") });
+  telling.files.push({ path: redactSessionText(full), outside: isAbsolute(full) || full.startsWith("~") || full.startsWith("..") });
   telling.fileIndex.set(full, telling.files.length - 1);
   return [telling.files.length - 1];
 }
@@ -66,11 +60,11 @@ function applyEdits(telling: StoryBuilder, call: StoryCall, name: string, args: 
 }
 
 function readCall(telling: StoryBuilder, block: Block, startedAt: string): { call: StoryCall; command: string } {
-  const name = sessionText(text(block.name)).slice(0, 48), args = block.arguments ?? {}, command = sessionText(text(args.command), "[command hidden]");
+  const name = redactSessionText(text(block.name)).slice(0, 48), args = block.arguments ?? {}, command = redactSessionText(text(args.command), "[command hidden]");
   const call: StoryCall = { tool: name, kind: "run", label: "", check: "", startedAt, ms: 0, failed: false, passed: null, open: true, looks: [], changes: [], added: 0, removed: 0, undoes: false };
   if (name === "bash") {
     const reading = readCommand(command);
-    Object.assign(call, { kind: reading.kind, check: sessionText(reading.check).slice(0, 80), undoes: reading.undoes, looks: filesAt(telling, reading.looks), changes: filesAt(telling, reading.changes) });
+    Object.assign(call, { kind: reading.kind, check: redactSessionText(reading.check).slice(0, 80), undoes: reading.undoes, looks: filesAt(telling, reading.looks), changes: filesAt(telling, reading.changes) });
     call.label = command.replace(/^\s*cd\s+\S+\s*(&&|;|\n)\s*/, "");
   } else if (name === "edit" || name === "write") {
     call.kind = "change"; applyEdits(telling, call, name, args); call.label = text(args.path) || text(args.file_path);
@@ -80,14 +74,14 @@ function readCall(telling: StoryBuilder, block: Block, startedAt: string): { cal
   } else if (/subagent|supervisor|intercom|^task$/i.test(name)) {
     call.kind = "help"; call.label = [text(args.agent), text(args.task) || text(args.message) || text(args.action)].filter(Boolean).join(": ") || name;
   } else {
-    const code = sessionText(text(args.code) || JSON.stringify(args)), script = readScript(code);
+    const code = redactSessionText(text(args.code) || JSON.stringify(args)), script = readScript(code);
     call.kind = script.changes.length ? "change" : script.looks.length ? "look" : "run";
     call.looks = filesAt(telling, script.looks); call.changes = filesAt(telling, script.changes);
     call.label = code;
   }
-  call.label = sessionText(call.label);
+  call.label = redactSessionText(call.label);
   if (telling.root) call.label = call.label.replaceAll(`${telling.root}/`, "");
-  call.label = redact(flat(call.label.slice(0, maxLabel * 4))).slice(0, maxLabel);
+  call.label = redactSessionText(flat(call.label.slice(0, maxLabel * 4))).slice(0, maxLabel);
   return { call, command: command.slice(0, 16_384) };
 }
 
@@ -140,10 +134,10 @@ export class StoryBuilder {
       Object.assign(step, spend(message.usage));
       step.said = textOf(message.content);
       step.thought = blocks.map(block => block?.type === "thinking" ? text(block.thinking) : "").filter(Boolean).join("\n");
-      if (message.stopReason === "error" || message.stopReason === "aborted") step.error = sessionText(text(message.errorMessage) || message.stopReason).slice(0, 300);
+      if (message.stopReason === "error" || message.stopReason === "aborted") step.error = redactSessionText(text(message.errorMessage) || message.stopReason).slice(0, 300);
     } else return;
-    step.said = sessionText(step.said).trim();
-    step.thought = sessionText(step.thought).trim();
+    step.said = redactSessionText(step.said).trim();
+    step.thought = redactSessionText(step.thought).trim();
     if (step.id === this.requested) {
       this.detail = { said: "", thought: "", calls: [], cut: false };
       this.detail.said = this.keep(step.said);
@@ -163,7 +157,7 @@ export class StoryBuilder {
       const args = block.arguments ?? {};
       const input = text(args.command) || text(args.code) || Object.entries(args).filter(([, value]) => value !== null)
         .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`).join("\n");
-      detail = { input: this.keep(sessionText(input)), output: "" };
+      detail = { input: this.keep(redactSessionText(input)), output: "" };
       this.detail!.calls.push(detail);
     }
     this.calls.push({ call, command, detail });
@@ -174,9 +168,9 @@ export class StoryBuilder {
     const ms = message.durationMs == null ? Math.max(0, Date.parse(at) - Date.parse(call.startedAt)) : number(message.durationMs);
     Object.assign(call, { open: false, ms, startedAt: earlier(at, ms), failed: !!message.isError });
     if (detail || call.kind === "check") {
-      const output = sessionText(textOf(message.content));
-      if (detail) detail.output = this.keep(output);
-      if (call.kind === "check") call.passed = checkPassed(output.slice(-20_000), call.failed, command);
+      const output = textOf(message.content);
+      if (detail) detail.output = this.keep(redactSessionText(output));
+      if (call.kind === "check") call.passed = checkPassed(output.slice(-20_000), message.isError, command);
     }
     // A script tool lists the calls it made, which says more than its text.
     const looks = new Set(call.looks);

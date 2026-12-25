@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { join, extname, resolve, sep } from "node:path";
 import { approvalInProgress, Board, CardChangedError, DrainingError, RunLimitError, StaleChecklistError, type Card } from "./board.js";
 import { LifecycleRefusal, queuedRefusal } from "./lifecycle.js";
-import { buildStats } from "./stats.js";
+import { buildStats, parseTime } from "./stats.js";
 import { renderMetrics } from "./metrics.js";
 import { turboCacheUsage } from "./turbo-summary.js";
 import { PoisonedSessionError, Worker } from "./worker.js";
@@ -49,7 +49,7 @@ import { Updates, installScript, promoteStagedUi, updateChannel } from "./update
 import { PushNotifications } from "./push.js";
 import { Telemetry, doctorCheck, errorType, runOutcome } from "./telemetry.js";
 import { machineChecks, sharedRun } from "./doctor.js";
-import { addEnvSecrets, addWebhookSecret, redactValue } from "./secrets.js";
+import { addEnvSecrets, addWebhookSecret, redactSessionText, redactValue } from "./secrets.js";
 
 // Secret values in this environment are hidden from logs, stored transcripts and PR bodies. Agents, hooks and every
 // other child inherit this environment, and none of them needs the webhook, so the legacy webhook variables leave the
@@ -482,8 +482,12 @@ const routes = routeTable([
     if (!card) throw new HttpError(404, "Run not found");
     const { id, attempt, status, agent, startedAt, finishedAt, cost, error } = run;
     const { summary } = await nursery.story(run);
-    send(res, 200, { ...redactValue({ run: { id, attempt, status, agent, startedAt, finishedAt, cost, error },
-      card: { id: card.id, title: card.title, repo: card.repo, board: board.boardForRepo(card.repo)?.id ?? null } }), ...summary });
+    const end = parseTime(finishedAt);
+    send(res, 200, { ...redactValue({
+      run: { id, attempt, status, agent: redactSessionText(agent), startedAt, finishedAt: end === null ? null : new Date(end).toISOString(),
+        cost, error: error && redactSessionText(error) },
+      card: { id: card.id, title: redactSessionText(card.title), repo: card.repo, board: board.boardForRepo(card.repo)?.id ?? null },
+    }), ...summary });
   }),
   route("GET", "/api/runs/:run/story/:step", {}, async ({ res, params }) => {
     const { detail } = await nursery.story(runOf(params.run), params.step);
