@@ -1,50 +1,36 @@
 # Sandbox
 
-A tab on a board that shows what a self-directed agent loop is trying in that repository, and lets Tom steer it. Cards stay for structured work. The first loop is Impression's ([its spec](https://github.com/aglowinthefield/impression/blob/main/docs/specs/improvement/improvement-loop.md)).
+A tab on a board where Tom sees what agents are experimenting with in that repository. The work is freeform: no cards, no states, no approvals. The first one is Impression's lab ([its spec](https://github.com/aglowinthefield/impression/blob/main/docs/specs/improvement/improvement-loop.md)).
 
-Tom approved this on 24 December 2026 and lifted the feature freeze for it alone.
+Tom asked for this on 24 December 2026 and lifted the feature freeze for it alone.
 
 ## What it is not
 
-- Topiary doesn't run the loop, choose its work or hold its budget. It reads GitHub and writes what Tom clicks.
-- No new card state, no database table and no run started from this tab.
-- No sandbox for repositories without a loop. Running one inside Topiary needs isolation first, because card runs act as Tom.
+- Topiary doesn't run the agents, choose their work or limit their spending.
+- It is read-only. It writes nothing to the repository, GitHub or Topiary's database, and puts nothing the agents wrote into a prompt or a card.
 - No iOS or CLI version.
 
-## Where the data lives
+## Where it reads from
 
-```mermaid
-flowchart LR
-  L[Agent loop] -->|comments| I[Log issue on GitHub]
-  I -->|read every minute| T[Topiary Sandbox tab]
-  T -->|Tom's clicks, as comments| I
-  T -->|Make it a card| C[Triage card]
-```
-
-- The **log issue** is the open issue labelled `loop:log`. Tom creates it, and the first line of its body is `Loop account: <login>`. On a public repository only people with write access can add a label, so a stranger can't create one.
-- A **finding** is a comment on it by that account that holds one block: `<!-- sandbox:finding {"id","kind","question","outcome","summary","costUsd","links"} -->`. `kind` is `exploration` or `upkeep`. `outcome` is `worked`, `didnt-work` or `cant-tell`. The rest of the comment is the write-up.
-- **Now** is one comment by that account, edited in place, holding `<!-- sandbox:now {"question","startedAt","costUsd","monthSpentUsd","monthLimitUsd"} -->`.
+Agents keep a journal: Markdown files and images in `docs/lab/` on a lab branch. A lab branch is a local branch named `lab` or `lab/<name>`, or any branch of a Git remote named `lab`. Git already holds the text, the author, the time and the history, so there is no format for agents to fill in.
 
 ## Criteria
 
-- S1: A board shows a Sandbox tab when its GitHub repository has a log issue. Other boards look as they do today. With two log issues, the tab uses the oldest and says so.
-- S2: The tab shows, in this order: what is being explored now with its cost so far, the month's spending against its limit, then findings, newest first. Each finding shows its question, outcome, summary, cost and links, and opens to the full write-up.
-- S3: Only comments by the loop's account count as findings or as Now. A malformed block is skipped, and the tab says how many were skipped. Write-ups render through Topiary's existing Markdown view, and links open only `https` addresses.
-- S4: When Now is more than 5 hours old, the tab says the loop may have stopped, not that it is working. A run lasts 4 hours at most.
-- S5: **More like this** and **Drop it** post a comment as Tom that names the finding's id. The box for a nudge posts what he typed. Each posts once per click, shows when GitHub has accepted it, and keeps the text when GitHub refuses. Findings show a reaction that was already posted.
-- S6: **Make it a card** creates one Triage card on this board, holding the finding's question, summary and links, marked as written by an agent. Clicking twice opens the same card. Nothing starts until Tom moves it to Ready.
-- S7: **Pause** opens an issue labelled `loop:pause`, and **Resume** closes every open one. The tab shows the state GitHub reports, not the click.
-- S8: The spending limit is shown and can't be edited. It is set at the model providers.
-- S9: When GitHub can't be reached, the tab keeps the last findings with their age. No other part of Topiary waits on it.
-- S10: Before the first finding, the tab says what will appear and that nothing has been found yet.
+- S1: A board shows a Sandbox tab when its repository has a lab branch with a `docs/lab/` folder. Other boards look as they do today.
+- S2: The tab lists journal entries from every lab branch, latest change first, each with its title, branch and time. Opening one shows the whole entry with its images. An entry that is identical on two branches appears once.
+- S3: Above the list, each lab branch shows its latest commit message and how long ago it was made. The tab doesn't claim an agent is working, since it can't know.
+- S4: When a branch has a `docs/lab/open.txt`, its first line is shown as a link to the running lab. Only `http` and `https` addresses become links.
+- S5: Entries render through Topiary's Markdown view, so no script or raw HTML in them runs. Images load only from `docs/lab/` on the same branch.
+- S6: When the repository has an open issue labelled `loop:log`, **Talk to the agents** opens it on GitHub, where Tom can write to them or pause them. Without one, the link isn't shown.
+- S7: Reading never changes the checkout or a branch, and doesn't hold up the server. An entry over 1 MB, or one that can't be read, is named and skipped.
+- S8: Before the first entry, a lab branch shows only its latest commit.
 
 ## How
 
-- `server/sandbox-feed.ts` follows `PullRequestFeed`: memory only, refreshed in the background, one pass at a time per board. It asks for comments changed since the last pass.
-- Three routes in `server/contract.ts`: read the sandbox, post a reaction or nudge, and pause or resume. Make it a card reuses card creation with the finding's id as its key.
+- `server/sandbox.ts` reads with `git for-each-ref`, `git ls-tree`, `git log` and `git show`, all asynchronous. It remembers results by commit, so an unchanged branch costs one Git call. A remote named `lab` is fetched in the background at most once a minute.
+- Two GET routes in `server/contract.ts`: the journal, and one image by commit and path.
 - `src/sandbox.tsx`, and `/board/:id/sandbox` in `src/route.ts`.
-- `server/agent.ts` and card runs are untouched. A finding's text never goes into a prompt by itself, only through a card Tom moved to Ready.
 
 ## Tests
 
-`tests/sandbox.test.ts`, with a stubbed GitHub: no log issue, two, a finding by another account, a malformed block, a stale Now, a refused comment, a double click, pause and resume with two pause issues, and GitHub down after a good read. One browser test covers the tab with a real write-up from Impression.
+`tests/sandbox.test.ts` on real temporary repositories: no lab branch, one with no entries, several branches, the same entry on two, an entry changed later, one deleted, one over 1 MB, a script and an outside image in an entry, an image path with `..`, a symlink out of the folder, and a `javascript:` address in `open.txt`. The contract and OpenAPI examples cover the two routes. One browser test opens the tab, an entry and another board.
