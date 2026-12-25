@@ -17,6 +17,7 @@ test("a file that would take too much to parse is shown whole as plain text", ()
     "an address ending in brackets": `https://a${")".repeat(100_000)}`,
     "blank lines inside a list item": `- a\n${"\n".repeat(100_000)}  b`,
     "a great many elements": "*a*\n\n".repeat(20_000),
+    "a great many line breaks": "x  \n".repeat(30_000),
   };
   for (const [name, text] of Object.entries(hostile)) assert.deepEqual(parseMarkdown(text, file), plain(text), name);
 });

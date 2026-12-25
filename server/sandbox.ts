@@ -18,12 +18,12 @@ const isMarkdown = (path: string) => /\.(md|markdown)$/i.test(path), isImage = (
 
 let running = 0;
 const waiting: (() => void)[] = [];
-/** Git off the event loop, a few at a time. Output is bytes, since images pass through it. A read never fetches or prompts. */
+/** Git off the event loop, a few at a time. Output is bytes, since images pass through it. A read never fetches, prompts or follows a replacement ref. */
 async function git(repo: string, args: string[]): Promise<Buffer> {
   if (running < maxGitProcesses) running++;
   else await new Promise<void>(resolve => waiting.push(resolve));
   try {
-    return await new Promise((resolve, reject) => execFile("git", ["-C", repo, ...args], { encoding: "buffer", timeout: 30_000, maxBuffer: 8 * maxFileBytes, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" } },
+    return await new Promise((resolve, reject) => execFile("git", ["-C", repo, ...args], { encoding: "buffer", timeout: 30_000, maxBuffer: 8 * maxFileBytes, env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0" } },
       (error, stdout, stderr) => error ? reject(new Error(`git ${args[0]} failed: ${safeGitOutput(stderr.toString() || error.message).trim().slice(0, 500)}`)) : resolve(stdout)));
   } finally {
     const next = waiting.shift();

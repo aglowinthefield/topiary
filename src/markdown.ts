@@ -431,6 +431,7 @@ function parseInline(source: string, depth: number, file?: Parsing): Inline[] {
   const flush = () => {
     const parts = text.split("\n");
     parts.forEach((part, index) => {
+      if (index > 0) spend(file, elementCost);
       if (index > 0) nodes.push({ type: "break" });
       if (part) nodes.push({ type: "text", text: part });
     });

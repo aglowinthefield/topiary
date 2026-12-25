@@ -232,6 +232,14 @@ test("Git runs at most four at a time, is never given a name from a branch or a 
   } finally { process.env.PATH = path; f.done(); }
 });
 
+withRepo("S7: a replacement ref can't swap in a file from outside the lab", async f => {
+  f.on("lab/a");
+  f.commit("One", { "docs/lab/a.md": "# In the lab\n" });
+  f.git("replace", f.git("rev-parse", "lab/a:docs/lab/a.md"), f.git("rev-parse", "main:secret.md"));
+  assert.deepEqual(titles(await f.journal()), ["In the lab"]);
+  assert.equal(await f.read("lab/a", "docs/lab/a.md"), "# In the lab\n");
+});
+
 withRepo("S7: a partial clone's missing entry is skipped, not fetched", async f => {
   f.on("lab/a");
   f.commit("One", { "docs/lab/a.md": "# A\n" });
