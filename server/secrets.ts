@@ -49,13 +49,19 @@ export function redact(text: string): string {
 }
 
 // Sessions also contain credentials pasted independently of the server environment. Hide the whole field
-// before clipping it, or deriving filenames and check labels from a command. Scan each assignment name once.
-const pastedCredential = /(?:password|token|secret|api[-_]?key|authorization|bearer)["']?[:=\s]|:\/\/[^\s/:]+:[^\s/]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|[sr]k_(?:live|test)_|\bsk-[a-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}/i;
+// before clipping it, or deriving filenames and check labels from a command. Prose that only mentions a password or
+// says "Passed: 12" stays: a name needs a value after it, and after a space that value must look like a credential.
+const pastedCredential = new RegExp([
+  /:\/\/[^\s/:]+:[^\s/]+@/, /-----BEGIN [A-Z ]*PRIVATE KEY-----/, /gh[pousr]_|github_pat_|glpat-|xox[baprs]-|[sr]k_(?:live|test)_/,
+  /\bsk-[a-z0-9_-]{12,}/, /(?:AKIA|ASIA)[A-Z0-9]{16}/, /\b(?:bearer|basic)\s+[\w.~+/=-]{12,}/, /--?[\w-]*(?:password|token|secret|key)\s+\S/,
+  /(?:password|token|secret|api[-_ ]?key)["'`]?\s+(?:is\s+)?["'`]?(?=[^\s"'`]*\d)[^\s"'`]{8,}/,
+].map(part => part.source).join("|"), "i");
+const credentialName = /(?:^|[_-])(?:api)?(?:key|token|secret|pass|password|passwd|passphrase|authorization)(?:[_-]?id)?$|[a-z](?:Key|Token|Secret|Password)$/i;
 export function redactSessionText(value: string, hidden = redacted): string {
   const safe = redact(value);
   if (pastedCredential.test(safe)) return hidden;
-  for (const [, name] of safe.matchAll(/(?<![\w-])([\w-]+)["']?\s*[:=]/g)) {
-    if (/key|token|secret|pass/i.test(name)) return hidden;
+  for (const [, name] of safe.matchAll(/(?<![\w-])([\w-]+)["']?\s*[:=]\s*["'`]?[^\s"'`]/g)) {
+    if (credentialName.test(name)) return hidden;
   }
   return safe;
 }

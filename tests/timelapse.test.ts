@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { RunStory } from "../shared/run-story.js";
 import { checkPassed, readCommand } from "../server/read-command.js";
 import { readSession, readStory } from "../server/nursery-session.js";
-import { addSecret } from "../server/secrets.js";
+import { addSecret, redactSessionText } from "../server/secrets.js";
 import { findMoments, pickMoments } from "../src/timelapse/moments.js";
 import { doingAt, doingNow, lapseTime, playbackOf, realTime } from "../src/timelapse/playback.js";
 import { asOf, tallyRun } from "../src/timelapse/reading.js";
@@ -198,3 +198,12 @@ test("an unknown check result clears the earlier weather and does not claim a re
   assert.equal(findMoments(story).filter(moment => moment.key.startsWith("green")).length, 1);
   assert.equal(playbackOf(story, []).weather.at(-1)?.passed, null);
 }));
+
+test("only credentials are hidden, not sentences about them", () => {
+  for (const text of ["Passed: 12 tests", "The secret question is skipped now.", "Reset your password from the token page.",
+    "Passing: all suites", "It bypasses: nothing", "The API key check runs first", "187k tokens: mostly cache"])
+    assert.equal(redactSessionText(text), text);
+  for (const text of ["password: hunter2", "the password is hunter2hunter2", "Authorization: Bearer abc", "curl -H 'X: bearer abcdefghijkl'",
+    "login --password hunter", "clientSecret = 'abc'", "apiKey: abc", "token abc123def456", "https://me:pw@host/", "DB_PASS=abc", '{"auth-token": "abc"}'])
+    assert.equal(redactSessionText(text), "[redacted]", text);
+});
