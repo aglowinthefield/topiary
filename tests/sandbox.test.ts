@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { SandboxJournal } from "../shared/api.js";
 import { Sandbox } from "../server/sandbox.js";
 import { parseMarkdown } from "../src/markdown.js";
+import { entryId, sandboxFileUrl, sandboxMarkdownFile } from "../src/sandbox-files.js";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
 /** A real repository. `commit` writes files on a branch (null deletes one), each commit a minute after the last. */
-function fixture(remoteUrl = "") {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), "topiary-sandbox-"));
   const repo = join(root, "repo");
   let minute = 0;
@@ -36,34 +37,33 @@ function fixture(remoteUrl = "") {
   };
   const on = (branch: string, from = "main") => { git("checkout", "-q", "-B", branch, from); };
   commit("Start", { "secret.md": "# Outside the lab\n", "outside.png": png });
-  let issue: string | null = null;
-  const asked: string[][] = [];
-  const clock = { now: 0 };
-  const sandbox = new Sandbox(async (...args) => { asked.push(args); return issue; }, () => clock.now);
-  const board = { id: "b1", repo, remoteUrl };
-  const journal = async () => { const found = await sandbox.journal(board); assert.ok(found, "a journal"); return found; };
-  return { root, repo, git, commit, on, sandbox, board, journal, asked, clock, setIssue: (url: string | null) => { issue = url; }, minuteOf: (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString(), done: async () => { await sandbox.settled(); rmSync(root, { recursive: true, force: true }); } };
+  const sandbox = new Sandbox();
+  const journal = async () => { const found = await sandbox.journal(repo); assert.ok(found, "a journal"); return found; };
+  const read = async (branch: string, path: string) => (await sandbox.file(repo, branch, path))?.bytes.toString();
+  return { root, repo, git, commit, on, sandbox, journal, read, minuteOf: (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString(), done: () => rmSync(root, { recursive: true, force: true }) };
 }
 type Fixture = ReturnType<typeof fixture>;
-const withRepo = (name: string, run: (f: Fixture) => Promise<void>, remoteUrl?: string) => test(name, async () => {
-  const f = fixture(remoteUrl);
-  try { await run(f); } finally { await f.done(); }
+const withRepo = (name: string, run: (f: Fixture) => Promise<void>) => test(name, async () => {
+  const f = fixture();
+  try { await run(f); } finally { f.done(); }
 });
+const ids = (journal: SandboxJournal) => journal.entries.map(entryId);
 const titles = (journal: SandboxJournal) => journal.entries.map(entry => entry.title);
 
 withRepo("S1: a repository without a lab branch, or whose lab branches have no docs/lab/, has no journal", async f => {
-  assert.equal(await f.sandbox.journal(f.board), null);
+  assert.equal(await f.sandbox.journal(f.repo), null);
   // Names that only look like a lab branch.
   for (const name of ["laboratory", "topiary/lab"]) { f.on(name); f.commit("Not a lab", { "docs/lab/a.md": "# A\n" }); }
+  f.git("update-ref", "refs/remotes/lab/night", "HEAD");
   f.on("lab/empty");
   f.commit("Thinking", { "notes.md": "# Not in the folder\n" });
-  assert.equal(await f.sandbox.journal(f.board), null);
+  assert.equal(await f.sandbox.journal(f.repo), null);
 });
 
 withRepo("S1: a branch named just lab counts", async f => {
   f.on("lab");
   f.commit("Start the lab", { "docs/lab/a.md": "# A\n" });
-  assert.deepEqual((await f.journal()).entries.map(entry => [entry.id, entry.title]), [["lab:a.md", "A"]]);
+  assert.deepEqual((await f.journal()).entries.map(entry => [entryId(entry), entry.title]), [["lab:a.md", "A"]]);
 });
 
 withRepo("S3 and S8: a lab branch without entries shows only its latest commit", async f => {
@@ -92,7 +92,7 @@ withRepo("S2: entries from every lab branch come latest change first, and a chan
   f.commit("Say more", { "docs/lab/one.md": "# One\n\nfirst\n\nsecond\n" });
   journal = await f.journal();
   assert.deepEqual(titles(journal), ["One", "Three things", "deep/two.md"]);
-  assert.equal(journal.entries[0].markdown, "# One\n\nfirst\n\nsecond\n");
+  assert.equal(await f.read("lab/a", "docs/lab/one.md"), "# One\n\nfirst\n\nsecond\n");
   assert.equal(journal.entries[0].changedAt, f.minuteOf(5));
   f.commit("Drop it", { "docs/lab/one.md": null });
   assert.deepEqual(titles(await f.journal()), ["Three things", "deep/two.md"]);
@@ -103,49 +103,157 @@ withRepo("S2: an entry identical on two branches appears once, and one that diff
   f.commit("Shared", { "docs/lab/shared.md": "# Shared\n", "docs/lab/own.md": "# Own\n" });
   f.on("lab/b", "lab/a");
   f.commit("Change one", { "docs/lab/own.md": "# Own, revised\n" });
-  assert.deepEqual((await f.journal()).entries.map(entry => entry.id), ["lab/b:own.md", "lab/a:own.md", "lab/a:shared.md"]);
+  const journal = await f.journal();
+  assert.deepEqual(ids(journal), ["lab/b:own.md", "lab/a:own.md", "lab/a:shared.md"]);
+  assert.deepEqual(journal.entries.map(entry => entry.copies), [[], [], ["lab/b"]]);
+  // A link on lab/b to the entry they share opens the one that is listed.
+  assert.equal(sandboxMarkdownFile("b1", journal.entries[0], journal.entries).link("shared.md"), "#lab%2Fa%3Ashared.md");
 });
 
-withRepo("S2 and S5: an entry shows images from docs/lab/ on its own branch, and nothing else", async f => {
-  f.on("lab/other");
-  f.commit("Another branch's image", { "docs/lab/theirs.png": png });
+withRepo("S2: identical text that shows an image appears once per branch, each with its own image", async f => {
+  const other = Buffer.concat([png, Buffer.from("other")]);
   f.on("lab/a");
+  f.commit("Result", { "docs/lab/report.md": "# Report\n\n![result](result.png)\n", "docs/lab/result.png": png });
+  f.on("lab/b", "lab/a");
+  f.commit("Another result", { "docs/lab/result.png": other });
+  // Images are part of the entries that show them, never entries themselves.
+  assert.deepEqual(ids(await f.journal()), ["lab/a:report.md", "lab/b:report.md"]);
+  assert.deepEqual((await f.sandbox.file(f.repo, "lab/a", "docs/lab/result.png")), { bytes: png, type: "image/png" });
+  assert.deepEqual((await f.sandbox.file(f.repo, "lab/b", "docs/lab/result.png")), { bytes: other, type: "image/png" });
+});
+
+test("S2 and S5: an entry shows images from docs/lab/ on its own branch and links to listed entries, and nothing else", () => {
+  const entry = (branch: string, path: string) => ({ title: path, branch, copies: [], path, changedAt: "" });
+  const pictures = entry("lab/a", "docs/lab/deep #1/pictures.md");
+  const entries = [pictures, entry("lab/a", "docs/lab/next.md"), entry("lab/b", "docs/lab/theirs.md")];
   const text = [
-    "# Pictures", "<script>alert(1)</script>",
-    "![in](img/in.png)", "![rooted](/docs/lab/img/in.png)",
-    "![up](../../outside.png)", "![web](https://example.com/x.png)", "![theirs](theirs.png)", "![data](data:image/png;base64,AAAA)", "![fake](fake.png)",
-    "[next](next.md)", "[page](page.html)", "[secret](../../secret.md)", "[js](javascript:alert(1))", "[proto](__proto__)",
+    "<script>alert(1)</script>",
+    "![in](img/in.png)", "![rooted](/docs/lab/img/in.png)", "![spaced](<my%20pic.png>)",
+    "![up](../../../outside.png)", "![escaped](..%2F..%2F..%2Foutside.png)", "![web](https://example.com/x.png)", "![host](//example.com/x.png)", "![data](data:image/png;base64,AAAA)", "![page](page.html)",
+    "`![code](img/in.png)`",
+    "[next](../next.md#part)", "[theirs](../theirs.md)", "[page](page.html)", "[secret](../../../secret.md)", "[js](javascript:alert(1))", "[proto](__proto__)", "[anchor](#part)",
   ].join("\n\n");
-  f.commit("Pictures", { "docs/lab/pictures.md": text, "docs/lab/next.md": "# Next\n", "docs/lab/img/in.png": png, "docs/lab/alone.png": png, "docs/lab/fake.png": "<svg onload=alert(1)>", "docs/lab/page.html": "<p>" });
-  const journal = await f.journal();
-  const entry = journal.entries.find(item => item.id === "lab/a:pictures.md")!;
-  const commit = f.git("rev-parse", "lab/a");
-  const url = `/api/boards/b1/sandbox/images/${commit}?path=docs%2Flab%2Fimg%2Fin.png`;
-  assert.deepEqual(entry.images, { "img/in.png": url, "/docs/lab/img/in.png": url });
-  assert.deepEqual(entry.links, { ...entry.images, "next.md": "#lab/a:next.md" });
-  // An image no entry shows is an entry itself; one that is part of an entry is not.
-  assert.deepEqual(journal.entries.filter(item => item.image).map(item => item.title).sort(), ["alone.png", "theirs.png"]);
-  assert.deepEqual(journal.skipped, [{ branch: "lab/a", path: "docs/lab/fake.png", reason: "isn't an image a browser can show" }]);
-
-  // What the page renders: two images, one link to an entry, and the rest as text.
-  const shown = JSON.stringify(parseMarkdown(entry.markdown!, entry));
-  assert.deepEqual([...shown.matchAll(/"src":"([^"]*)"/g)].map(match => match[1]), [url, url]);
-  assert.deepEqual([...shown.matchAll(/"href":"([^"]*)"/g)].map(match => match[1]), ["https://example.com/x.png", "#lab/a:next.md"]);
+  const shown = JSON.stringify(parseMarkdown(text, sandboxMarkdownFile("b1", pictures, entries)));
+  const url = (path: string) => sandboxFileUrl("b1", "lab/a", path);
+  assert.equal(url("docs/lab/a b.png"), "/api/boards/b1/sandbox/file?branch=lab%2Fa&path=docs%2Flab%2Fa+b.png");
+  assert.deepEqual([...shown.matchAll(/"src":"([^"]*)"/g)].map(match => match[1]), [url("docs/lab/deep #1/img/in.png"), url("docs/lab/img/in.png"), url("docs/lab/deep #1/my pic.png")]);
+  assert.deepEqual([...shown.matchAll(/"href":"([^"]*)"/g)].map(match => match[1]), ["https://example.com/x.png", "#lab%2Fa%3Anext.md"]);
   assert.ok(shown.includes(`{"type":"text","text":"<script>alert(1)</script>"}`));
+});
 
-  const image = await f.sandbox.image(f.repo, commit, "docs/lab/img/in.png");
-  assert.deepEqual(image, { bytes: png, type: "image/png" });
-  for (const path of ["outside.png", "docs/lab/../../outside.png", "docs/lab/img/../img/in.png", "/docs/lab/img/in.png", "docs/lab/pictures.md", "docs/lab/fake.png", "docs/lab/theirs.png", "docs/lab/", ""])
-    assert.equal(await f.sandbox.image(f.repo, commit, path), undefined, path);
-  assert.equal(await f.sandbox.image(f.repo, f.git("rev-parse", "main"), "outside.png"), undefined);
-  assert.equal(await f.sandbox.image(f.repo, "0".repeat(40), "docs/lab/img/in.png"), undefined);
+withRepo("S5: only Markdown and images in docs/lab/ at the tip of a lab branch are served", async f => {
+  // The same path on a branch that is not a lab.
+  f.commit("Not a lab", { "docs/lab/a.png": png, "docs/lab/a.md": "# A\n" });
+  f.git("tag", "lab/tag");
+  f.on("lab/a");
+  f.commit("Files", { "docs/lab/fake.png": "<svg onload=alert(1)>", "docs/lab/page.html": "<p>", "docs/lab/link.png": { link: "../../outside.png" } });
+  assert.deepEqual(await f.sandbox.file(f.repo, "lab/a", "docs/lab/a.png"), { bytes: png, type: "image/png" });
+  assert.equal((await f.sandbox.file(f.repo, "lab/a", "docs/lab/a.md"))?.type, "text/plain; charset=utf-8");
+  for (const branch of ["main", "lab/tag", "refs/heads/lab/a", "lab/a~0", f.git("rev-parse", "lab/a"), "--all", ""])
+    assert.equal(await f.sandbox.file(f.repo, branch, "docs/lab/a.png"), undefined, branch);
+  for (const path of ["outside.png", "secret.md", "docs/lab/../../outside.png", "docs/lab/./a.png", "/docs/lab/a.png", "docs/lab/fake.png", "docs/lab/page.html", "docs/lab/link.png", "docs/lab/", ""])
+    assert.equal(await f.sandbox.file(f.repo, "lab/a", path), undefined, path);
+});
+
+withRepo("S5: a file is no longer served once its branch drops it or is deleted, though it was read before", async f => {
+  f.on("lab/a");
+  f.commit("One", { "docs/lab/a.md": "# A\n", "docs/lab/a.png": png });
+  f.on("lab/b");
+  f.commit("Two", { "docs/lab/b.md": "# B\n" });
+  assert.deepEqual(titles(await f.journal()), ["B", "A"]);
+  assert.ok(await f.sandbox.file(f.repo, "lab/a", "docs/lab/a.png"));
+  f.git("update-ref", "refs/heads/lab/a", "main");
+  assert.equal(await f.sandbox.file(f.repo, "lab/a", "docs/lab/a.png"), undefined);
+  f.git("branch", "-q", "-D", "lab/a");
+  assert.equal(await f.sandbox.file(f.repo, "lab/a", "docs/lab/a.md"), undefined);
+  assert.deepEqual(titles(await f.journal()), ["B"]);
+});
+
+withRepo("the newest 200 entries are listed, and many paths to one large file make a small answer", async f => {
+  f.on("lab/a");
+  const nul = "\0".repeat(1024 * 1024);
+  f.commit("Old", Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`docs/lab/old-${i}.md`, nul])));
+  f.commit("New", { "docs/lab/new.md": "# New\n" });
+  let journal = await f.journal();
+  assert.deepEqual([journal.entries.length, journal.moreEntries], [151, false]);
+  assert.ok(JSON.stringify(journal).length < 100_000);
+  // Over the limit within one branch, then only across two.
+  f.commit("Newer", Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`docs/lab/newer-${i}.md`, `# ${i}\n`])));
+  journal = await f.journal();
+  assert.deepEqual([journal.entries.length, journal.moreEntries, journal.entries[100].title], [200, true, "New"]);
+  f.on("lab/b");
+  f.commit("Latest", { "docs/lab/latest.md": "# Latest\n", ...Object.fromEntries(Array.from({ length: 199 }, (_, i) => [`docs/lab/b-${i}.md`, `# b ${i}\n`])) });
+  f.git("branch", "-q", "-D", "lab/a");
+  assert.equal((await f.journal()).moreEntries, false);
+  f.on("lab/c");
+  f.commit("One more", { "docs/lab/c.md": "# C\n" });
+  journal = await f.journal();
+  assert.deepEqual([journal.entries.length, journal.moreEntries, journal.entries[0].title], [200, true, "C"]);
+});
+
+withRepo("the latest 20 lab branches are listed", async f => {
+  for (let i = 0; i < 20; i++) { f.on(`lab/${i}`); f.commit(`Night ${i}`, { "docs/lab/a.md": `# ${i}\n` }); }
+  let journal = await f.journal();
+  assert.deepEqual([journal.branches.length, journal.moreBranches], [20, false]);
+  f.on("lab/late");
+  f.commit("Late", {});
+  journal = await f.journal();
+  assert.deepEqual([journal.branches.length, journal.moreBranches, journal.branches[0].name], [20, true, "lab/late"]);
+  assert.ok(!titles(journal).includes("0"));
+  assert.equal(await f.sandbox.file(f.repo, "lab/0", "docs/lab/a.md"), undefined);
+});
+
+test("Git runs at most four at a time, is never given a name from a branch or a request, and reads a remembered commit once", { skip: process.platform === "win32" }, async () => {
+  const f = fixture(), path = process.env.PATH;
+  try {
+    for (let i = 0; i < 12; i++) { f.on(`lab/${i}`); f.commit("Night", { [`docs/lab/${i}.md`]: `# ${i}\n` }); }
+    // A git first on the PATH that notes when each call starts and ends.
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), log = join(f.root, "log"), bin = join(f.root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho "start $*" >> '${log}'\n'${real}' "$@"\ncode=$?\necho end >> '${log}'\nexit $code\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}${delimiter}${path}`;
+    const calls = () => { const lines = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []; rmSync(log, { force: true }); return lines; };
+    await Promise.all([f.journal(), f.journal(), f.sandbox.file(f.repo, "lab/3", "docs/lab/3.md")]);
+    const lines = calls();
+    let now = 0, most = 0;
+    for (const line of lines) most = Math.max(most, now += line === "end" ? -1 : 1);
+    assert.ok(most <= 4, `${most} at once`);
+    assert.ok(!lines.some(line => /lab\/3|3\.md/.test(line)));
+    assert.equal(lines.filter(line => line.includes(" log ")).length, 12);
+    await f.journal();
+    assert.deepEqual(calls().filter(line => line !== "end").map(line => line.split(" ")[3]), ["for-each-ref"]);
+    // Another repository's labs push the oldest out, so memory has a fixed size.
+    for (let round = 0; round < 3; round++) { for (let i = 0; i < 12; i++) { f.git("checkout", "-q", `lab/${i}`); f.commit("Again", {}); } await f.journal(); }
+    for (let i = 0; i < 12; i++) f.git("update-ref", `refs/heads/lab/${i}`, `refs/heads/lab/${i}~3`);
+    calls();
+    await f.journal();
+    assert.ok(calls().some(line => line.includes(" log ")));
+  } finally { process.env.PATH = path; f.done(); }
+});
+
+withRepo("S7: a partial clone's missing entry is skipped, not fetched", async f => {
+  f.on("lab/a");
+  f.commit("One", { "docs/lab/a.md": "# A\n" });
+  f.commit("Two", { "docs/lab/b.md": "# B\n" });
+  f.git("config", "uploadpack.allowFilter", "true");
+  const partial = join(f.root, "partial");
+  execFileSync("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", "-b", "lab/a", `file://${f.repo}`, partial], { stdio: "pipe" });
+  const blob = f.git("rev-parse", "lab/a:docs/lab/a.md");
+  const missing = () => execFileSync("git", ["-C", partial, "rev-list", "--objects", "--missing=print", "lab/a"], { encoding: "utf8" }).includes(`?${blob}`);
+  assert.equal(missing(), true);
+  const journal = (await f.sandbox.journal(partial))!;
+  assert.deepEqual(journal.entries, []);
+  assert.deepEqual(journal.skipped.map(file => file.reason), ["couldn't be read", "couldn't be read"]);
+  assert.equal(await f.sandbox.file(partial, "lab/a", "docs/lab/a.md"), undefined);
+  assert.equal(missing(), true);
 });
 
 withRepo("S7: a file over 1 MB, a symlink and a file that isn't text are named and skipped", async f => {
   f.on("lab/a");
   f.commit("Trouble", {
     "docs/lab/big.md": "x".repeat(1024 * 1024 + 1), "docs/lab/limit.md": "x".repeat(1024 * 1024),
-    "docs/lab/link.md": { link: "../../secret.md" }, "docs/lab/passwd.png": { link: "/etc/passwd" }, "docs/lab/open.txt": { link: "/etc/hostname" },
+    "docs/lab/link.md": { link: "../../secret.md" }, "docs/lab/passwd.md": { link: "/etc/passwd" }, "docs/lab/open.txt": { link: "/etc/hostname" },
     "docs/lab/bytes.md": Buffer.from([0xff, 0xfe, 0x00]),
   });
   const journal = await f.journal();
@@ -154,7 +262,7 @@ withRepo("S7: a file over 1 MB, a symlink and a file that isn't text are named a
     ["docs/lab/big.md", "is over 1 MB"],
     ["docs/lab/bytes.md", "isn't UTF-8 text"],
     ["docs/lab/link.md", "is a link, not a file"],
-    ["docs/lab/passwd.png", "is a link, not a file"],
+    ["docs/lab/passwd.md", "is a link, not a file"],
   ]);
   assert.equal(journal.branches[0].open, null);
 });
@@ -181,7 +289,7 @@ withRepo("S7: reading leaves the checkout, the index and every ref as they were"
   const state = () => [f.git("for-each-ref"), f.git("symbolic-ref", "HEAD"), readFileSync(join(f.repo, "secret.md"), "utf8"), readFileSync(join(f.repo, ".git/index")).toString("hex"), statSync(join(f.repo, ".git/index")).mtimeMs];
   const before = state();
   await f.journal();
-  await f.sandbox.settled();
+  await f.read("lab/a", "docs/lab/a.md");
   assert.deepEqual(state(), before);
 });
 
@@ -209,41 +317,4 @@ withRepo("S9: name.txt names the tab in plain text of at most 40 characters, the
   f.git("checkout", "-q", "lab/a");
   f.commit("Later work", { "docs/lab/a.md": "# A again\n" });
   assert.equal((await f.journal()).name, "The potting shed");
-});
-
-withRepo("S6: Talk to the agents is the open issue labelled loop:log, looked up at most once a minute", async f => {
-  f.on("lab/a");
-  f.commit("One", { "docs/lab/a.md": "# A\n" });
-  const talk = async () => { await f.sandbox.journal(f.board); await f.sandbox.settled(); return (await f.journal()).talkUrl; };
-  assert.equal(await talk(), null);
-  f.setIssue("https://github.com/o/r/issues/7");
-  f.clock.now = 59_999;
-  assert.equal(await talk(), null);
-  f.clock.now = 60_000;
-  assert.equal(await talk(), "https://github.com/o/r/issues/7");
-  assert.deepEqual(f.asked, [["o/r", "loop:log"], ["o/r", "loop:log"]]);
-}, "git@github.com:o/r.git");
-
-withRepo("a remote named lab is fetched in the background at most once a minute, whatever its configured refspec", async f => {
-  const remote = join(f.root, "remote.git");
-  execFileSync("git", ["init", "-q", "--bare", remote]);
-  f.on("tmp");
-  f.commit("From afar", { "docs/lab/far.md": "# Far\n" });
-  f.git("push", "-q", remote, "tmp:night", "tmp:lab/a");
-  f.git("checkout", "-q", "main");
-  f.git("branch", "-q", "-D", "tmp");
-  f.git("remote", "add", "lab", remote);
-  f.git("config", "remote.lab.fetch", "+refs/heads/night:refs/heads/overwritten");
-  const read = async () => { await f.sandbox.journal(f.board); await f.sandbox.settled(); return f.sandbox.journal(f.board); };
-  const journal = (await read())!;
-  assert.deepEqual(journal.branches.map(branch => branch.name).sort(), ["lab/lab/a", "lab/night"]);
-  assert.equal(journal.entries.length, 1);
-  assert.equal(f.git("for-each-ref", "--format=%(refname)", "refs/heads"), "refs/heads/main");
-  // A minute later a deleted branch goes, and a local branch at the same commit as the remote's is one branch.
-  execFileSync("git", ["-C", remote, "update-ref", "-d", "refs/heads/lab/a"]);
-  assert.equal((await read())!.branches.length, 2);
-  f.clock.now = 60_000;
-  assert.equal((await read())!.branches.length, 1);
-  f.git("branch", "-q", "lab/night", "refs/remotes/lab/night");
-  assert.deepEqual((await f.journal()).branches.map(branch => branch.name), ["lab/night"]);
 });

@@ -193,7 +193,7 @@ test("every route answers what the contract says", async () => {
     writeFileSync(join(repos.local, "docs/lab/a.md"), "# Night one\n\n![Seed](a.png)\n");
     writeFileSync(join(repos.local, "docs/lab/a.png"), png);
     writeFileSync(join(repos.local, "docs/lab/open.txt"), "http://127.0.0.1:9\n");
-    writeFileSync(join(repos.local, "docs/lab/bad.png"), "not an image");
+    writeFileSync(join(repos.local, "docs/lab/bad.md"), Buffer.from([0xff]));
     git(repos.local, "add", ".");
     git(repos.local, ...commit, "lab");
     git(repos.local, "checkout", "-q", "main");
@@ -1031,16 +1031,17 @@ test("every route answers what the contract says", async () => {
     );
     await hit("DELETE /api/boards/:board/chats/:chat", C, 200);
 
-    // The Sandbox tab: a journal, none on a board without a lab, and an image at a lab branch's commit.
+    // The Sandbox tab: a journal, none on a board without a lab, an entry's text and its image.
     const lab = await hit("GET /api/boards/:board/sandbox", { params: { board: L } }, 200);
     assert.deepEqual(lab.entries.map((entry: { title: string }) => entry.title), ["Night one"]);
     assert.equal(lab.skipped.length, 1);
     assert.equal(await hit("GET /api/boards/:board/sandbox", { params: { board: G } }, 200), null);
-    const labCommit = git(repos.local, "rev-parse", "lab/a");
-    const labImage = await hit("GET /api/boards/:board/sandbox/images/:commit", { params: { board: L, commit: labCommit }, query: "?path=docs/lab/a.png" }, 200);
+    const labFile = (path: string, status: number) => hit("GET /api/boards/:board/sandbox/file", { params: { board: L }, query: `?branch=lab/a&path=${path}` }, status);
+    assert.match((await labFile("docs/lab/a.md", 200)).bytes.toString(), /^# Night one/);
+    const labImage = await labFile("docs/lab/a.png", 200);
     assert.equal(labImage.type, "image/png");
     assert.ok(labImage.bytes.equals(png));
-    await hit("GET /api/boards/:board/sandbox/images/:commit", { params: { board: L, commit: labCommit }, query: "?path=docs/lab/../../README.md" }, 404);
+    await labFile("docs/lab/../../README.md", 404);
 
     // Board-wide reads, now that the boards hold cards, runs and chats.
     const all = await hit("GET /api/boards/:board/cards", cards(L), 200);

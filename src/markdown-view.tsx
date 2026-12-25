@@ -138,6 +138,8 @@ function withCardChips(text: string, key: number): ReactNode {
 const MarkdownImages = createContext<{
   open: (src: string) => void;
   failed: (src: string) => void;
+  /** The images are a repository file's, so one that cannot load has nothing to link to. */
+  file: boolean;
 } | null>(null);
 
 /** A stored image shown inline; a click opens it in the lightbox. If the file cannot load, a plain link to it takes its place. */
@@ -145,6 +147,7 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
   const images = useContext(MarkdownImages);
   const name = alt || "image";
+  if (failed && images?.file) return <>{name} (image unavailable)</>;
   if (failed)
     return (
       <a href={src} target="_blank" rel="noreferrer">
@@ -483,8 +486,9 @@ export function Markdown({
     () => ({
       open: setViewing,
       failed: (src: string) => setBroken((list) => [...list, src]),
+      file: !!file,
     }),
-    [],
+    [file],
   );
   return (
     <div className={cn("markdown", className)}>

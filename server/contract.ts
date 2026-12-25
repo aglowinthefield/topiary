@@ -257,17 +257,19 @@ export const api = {
     responses: { 200: repoBoard },
   },
   "GET /api/boards/:board/sandbox": { responses: { 200: sandboxJournal } },
-  "GET /api/boards/:board/sandbox/images/:commit": {
-    params: { commit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/) },
+  "GET /api/boards/:board/sandbox/file": {
     query: {
+      branch: z.string().describe("A lab branch the journal lists."),
       path: z
         .string()
-        .describe("The image's path in the repository, under docs/lab/."),
+        .describe(
+          "A Markdown file or image under docs/lab/, read at the branch's current commit.",
+        ),
     },
     responses: {
       200: {
-        media: [...rasterTypes],
-        description: "The image's bytes, as the type its contents show.",
+        media: ["text/plain", ...rasterTypes],
+        description: "The file's bytes: Markdown as text, or the image.",
       },
     },
   },

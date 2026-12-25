@@ -1,71 +1,112 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
-import { ExternalLink } from "lucide-react";
 import type { SandboxJournal } from "../shared/api.js";
 import { ago, api, date } from "./api.js";
-import { Button } from "./components/ui/button";
 import { ListRow } from "./components/ui/card";
 import { Markdown } from "./markdown-view.js";
 import { PageHeader } from "./page-header.js";
+import {
+  entryHref,
+  entryId,
+  sandboxFileUrl,
+  sandboxMarkdownFile,
+  withoutTitle,
+} from "./sandbox-files.js";
 import { Section } from "./today.js";
 
-type Journals = Record<
-  string,
-  { journal: SandboxJournal | null; error: string }
->;
 type Entry = SandboxJournal["entries"][number];
 
 const pollMs = 15_000;
 
-/** The journals of these boards, kept up to date. A board is absent until its first answer. */
-export function useSandboxJournals(boardIds: string[]): Journals {
-  const [journals, setJournals] = useState<Journals>({});
+/** Runs `load` now and every 15 s after it ends, until the returned function is called. */
+function poll(load: (current: () => boolean) => Promise<void>): () => void {
+  let current = true;
+  let timer: ReturnType<typeof setTimeout>;
+  const run = async () => {
+    await load(() => current);
+    if (current) timer = setTimeout(run, pollMs);
+  };
+  void run();
+  return () => {
+    current = false;
+    clearTimeout(timer);
+  };
+}
+const readJournal = async (board: string) => {
+  const journal = await api<SandboxJournal | null>(`/boards/${board}/sandbox`);
+  return journal?.entries ? journal : null;
+};
+
+/** The names of these boards' Sandbox tabs, for the sidebar. A board without a lab has none. */
+export function useSandboxNames(boardIds: string[]): Record<string, string> {
+  const [names, setNames] = useState<Record<string, string>>({});
   const key = boardIds.join(" ");
-  useEffect(() => {
-    let current = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async (id: string) => {
-      let answer: SandboxJournal | null = null;
-      let error = "";
-      try {
-        answer = await api<SandboxJournal | null>(`/boards/${id}/sandbox`);
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
-      }
-      if (!current) return;
-      setJournals((previous) => {
-        const known = previous[id];
-        const next = {
-          // An answer without entries is no journal; a failed poll keeps the last one.
-          journal: error
-            ? (known?.journal ?? null)
-            : answer?.entries
-              ? answer
-              : null,
-          error,
-        };
-        // Keeping the same object spares the open entry a new parse and render.
-        return JSON.stringify(known) === JSON.stringify(next)
-          ? previous
-          : { ...previous, [id]: next };
-      });
-    };
-    const poll = async () => {
-      await Promise.all(key.split(" ").filter(Boolean).map(load));
-      if (current) timer = setTimeout(poll, pollMs);
-    };
-    void poll();
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [key]);
-  return journals;
+  useEffect(
+    () =>
+      poll(async (current) => {
+        const read = await Promise.all(
+          key
+            .split(" ")
+            .filter(Boolean)
+            .map(async (id) => {
+              try {
+                return [id, (await readJournal(id))?.name] as const;
+              } catch {
+                return [id, null] as const;
+              }
+            }),
+        );
+        if (!current()) return;
+        // A failed read keeps the name the board had.
+        setNames((previous) =>
+          Object.fromEntries(
+            read.flatMap(([id, name]) => {
+              const shown = name === null ? previous[id] : name;
+              return shown === undefined ? [] : [[id, shown]];
+            }),
+          ),
+        );
+      }),
+    [key],
+  );
+  return names;
+}
+
+type State = { journal: SandboxJournal | null; error: string };
+function useJournal(board: string): State | undefined {
+  const [state, setState] = useState<State>();
+  useEffect(
+    () =>
+      poll(async (current) => {
+        let journal: SandboxJournal | null = null;
+        let error = "";
+        try {
+          journal = await readJournal(board);
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+        if (!current()) return;
+        setState((previous) => {
+          const next = {
+            journal: error ? (previous?.journal ?? null) : journal,
+            error,
+          };
+          // Keeping the same object spares the open entry a new parse and render.
+          return JSON.stringify(previous) === JSON.stringify(next)
+            ? previous
+            : next;
+        });
+      }),
+    [board],
+  );
+  return state;
 }
 
 const onHash = (changed: () => void) => {
@@ -83,16 +124,10 @@ const openId = () => {
     return "";
   }
 };
-const entryHref = (entry: Entry) => `#${encodeURIComponent(entry.id)}`;
 
 /** What agents wrote in a repository's lab (docs/specs/sandbox.md). The open entry is named after the # in the URL. */
-export function Sandbox({
-  repo,
-  state,
-}: {
-  repo: string;
-  state: Journals[string] | undefined;
-}) {
+export function Sandbox({ board, repo }: { board: string; repo: string }) {
+  const state = useJournal(board);
   const open = useSyncExternalStore(onHash, openId);
   // An entry opens at its top, below the sidebar on a phone, and going back finds the list where it was left.
   const top = useRef<HTMLDivElement>(null);
@@ -109,19 +144,26 @@ export function Sandbox({
     top.current?.scrollIntoView();
   }, [open]);
   return (
-    <div ref={top} className="scroll-mt-(--titlebar-h)">
-      <Page repo={repo} state={state} open={open} />
+    <div
+      ref={top}
+      // An open entry is a screen tall before its text arrives, so it can be scrolled to at once and stays put.
+      className="scroll-mt-(--titlebar-h) data-open:min-h-dvh"
+      data-open={open || undefined}
+    >
+      <Page board={board} repo={repo} state={state} open={open} />
     </div>
   );
 }
 
 function Page({
+  board,
   repo,
   state,
   open,
 }: {
+  board: string;
   repo: string;
-  state: Journals[string] | undefined;
+  state: State | undefined;
   open: string;
 }) {
   const journal = state?.journal;
@@ -139,20 +181,13 @@ function Page({
         </p>
       </>
     );
-  const talk = journal.talkUrl && (
-    <Button asChild variant="text">
-      <a href={journal.talkUrl} target="_blank" rel="noreferrer">
-        Talk to the agents <ExternalLink aria-hidden="true" />
-      </a>
-    </Button>
-  );
   const problem = state.error && (
     <p role="alert" className="px-6 pb-4 text-sm text-destructive lg:px-10">
       {state.error}
     </p>
   );
   if (open) {
-    const entry = journal.entries.find((item) => item.id === open);
+    const entry = journal.entries.find((item) => entryId(item) === open);
     return (
       <>
         <PageHeader
@@ -175,15 +210,20 @@ function Page({
               </>
             )
           }
-          actions={talk}
         />
         {problem}
         <article className="px-6 pb-20 lg:px-10">
           {entry ? (
-            <EntryBody entry={entry} />
+            <EntryBody
+              key={open}
+              board={board}
+              entry={entry}
+              entries={journal.entries}
+            />
           ) : (
             <p className="text-sm text-ink-muted">
-              It was deleted, renamed or moved to another branch.
+              It was deleted, renamed or moved to another branch, or newer
+              entries took its place in the list.
             </p>
           )}
         </article>
@@ -195,7 +235,6 @@ function Page({
       <PageHeader
         title={<span className="min-w-0">{journal.name}</span>}
         above={<Repo path={repo} />}
-        actions={talk}
       />
       {problem}
       <div className="max-w-[52rem] px-6 pb-20 lg:px-10">
@@ -241,6 +280,9 @@ function Page({
               </li>
             ))}
           </ul>
+          {journal.moreBranches && (
+            <More>Only the latest {journal.branches.length} are read.</More>
+          )}
         </Section>
         <Section title="Journal" count={journal.entries.length}>
           {!journal.entries.length && (
@@ -248,7 +290,7 @@ function Page({
           )}
           <ul aria-label="Journal entries">
             {journal.entries.map((entry) => (
-              <li key={entry.id}>
+              <li key={entryId(entry)}>
                 <ListRow
                   title={
                     <a
@@ -274,6 +316,7 @@ function Page({
               </li>
             ))}
           </ul>
+          {journal.moreEntries && <More>Older entries aren't listed.</More>}
           {journal.skipped.length > 0 && (
             <ul
               aria-label="Skipped files"
@@ -293,16 +336,65 @@ function Page({
   );
 }
 
-function EntryBody({ entry }: { entry: Entry }) {
-  if (entry.markdown === null)
-    return (
-      <img src={entry.image ?? ""} alt={entry.title} className="max-w-full" />
-    );
-  // The page's title is the entry's first heading, so the text starts after it.
-  const text = entry.markdown.replace(/^\s*#{1,6} [^\n]*(?:\n|$)/, "");
-  return <Markdown source={text} file={entry} className="markdown-page" />;
+/** Reads the entry's text, again whenever the entry changes. */
+function EntryBody({
+  board,
+  entry,
+  entries,
+}: {
+  board: string;
+  entry: Entry;
+  entries: Entry[];
+}) {
+  const { branch, path, title, changedAt } = entry;
+  const [text, setText] = useState<string>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    const stop = new AbortController();
+    fetch(sandboxFileUrl(board, branch, path), { signal: stop.signal })
+      .then(async (response) => {
+        const body = await response.text();
+        if (!response.ok) throw new Error("This entry couldn't be read.");
+        setText(body);
+        setError("");
+      })
+      .catch((err) => {
+        if (!stop.signal.aborted)
+          setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => stop.abort();
+  }, [board, branch, path, changedAt]);
+  const file = useMemo(
+    () => sandboxMarkdownFile(board, { branch, path }, entries),
+    [board, branch, path, entries],
+  );
+  return (
+    <>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+      {text === undefined ? (
+        !error && (
+          <p role="status" className="text-sm text-ink-muted">
+            Reading the entry…
+          </p>
+        )
+      ) : (
+        <Markdown
+          source={withoutTitle(text, title)}
+          file={file}
+          className="markdown-page"
+        />
+      )}
+    </>
+  );
 }
 
+const More = ({ children }: { children: ReactNode }) => (
+  <p className="mt-3 text-xs text-ink-muted">{children}</p>
+);
 const Repo = ({ path }: { path: string }) => (
   <span className="break-all normal-case">{path}</span>
 );

@@ -86,7 +86,7 @@ import { formatCost } from "./usage.js";
 import { CardDetails } from "./card-details.js";
 import { openPullRequestNote } from "./close-card.js";
 import { PullRequests, mergeMethodLabels } from "./pull-requests.js";
-import { Sandbox, useSandboxJournals } from "./sandbox.js";
+import { Sandbox, useSandboxNames } from "./sandbox.js";
 import { Visualizer } from "./visualizer/visualizer.js";
 import { ChatView } from "./chat.js";
 import { Statistics } from "./statistics.js";
@@ -1312,15 +1312,13 @@ export function App() {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     }
   };
-  // Only boards whose pages the sidebar shows, and the one on screen: the rest have nowhere to show a Sandbox link.
-  const sandboxJournals = useSandboxJournals(
-    boards
-      .filter(
-        (board) =>
-          (repoOpen[board.id] ?? board.id === boardId) ||
-          (view === "sandbox" && board.id === boardId),
-      )
-      .map((board) => board.id),
+  /** Whether the sidebar shows a repository's pages: as last toggled, else when one of them is on screen. */
+  const sidebarOpen = (id: string) =>
+    repoOpen[id] ??
+    (id === boardId &&
+      ["board", "pulls", "visualizer", "chat", "sandbox"].includes(view));
+  const sandboxNames = useSandboxNames(
+    boards.map((board) => board.id).filter(sidebarOpen),
   );
   const openPage = (page: "stats" | "logs" | "settings") => {
     setView(page);
@@ -2232,14 +2230,8 @@ export function App() {
                 view === "visualizer" && boardId === item.id;
               const chatActive = view === "chat" && boardId === item.id;
               const sandboxActive = view === "sandbox" && boardId === item.id;
-              const journal = sandboxJournals[item.id]?.journal;
-              const open =
-                repoOpen[item.id] ??
-                (active ||
-                  pullsActive ||
-                  visualizerActive ||
-                  chatActive ||
-                  sandboxActive);
+              const sandboxName = sandboxNames[item.id];
+              const open = sidebarOpen(item.id);
               return (
                 <div
                   key={item.id}
@@ -2388,7 +2380,7 @@ export function App() {
                             )}
                           </a>
                         </SidebarItem>
-                        {journal && (
+                        {sandboxName && (
                           <SidebarItem asChild active={sandboxActive}>
                             <a
                               href={formatRoute({
@@ -2396,7 +2388,7 @@ export function App() {
                                 boardId: item.id,
                                 cardId: null,
                               })}
-                              title={journal.name}
+                              title={sandboxName}
                               onClick={navClick(() => openSandbox(item.id))}
                             >
                               <span className="flex min-w-0 items-center gap-2.5">
@@ -2405,7 +2397,7 @@ export function App() {
                                   aria-hidden="true"
                                   className="shrink-0"
                                 />
-                                <span className="truncate">{journal.name}</span>
+                                <span className="truncate">{sandboxName}</span>
                               </span>
                             </a>
                           </SidebarItem>
@@ -2670,11 +2662,7 @@ export function App() {
       )}
       {view === "sandbox" && boardId && currentBoard && (
         <main className="page-fade min-w-0 flex-1">
-          <Sandbox
-            key={boardId}
-            repo={currentBoard.repo}
-            state={sandboxJournals[boardId]}
-          />
+          <Sandbox key={boardId} board={boardId} repo={currentBoard.repo} />
         </main>
       )}
       {/* Outside the board's main, which is hidden on Today and other pages, so a failed action shows on them too.

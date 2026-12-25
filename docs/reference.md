@@ -145,13 +145,12 @@ A card can depend on other cards on the same board. It doesn't start until every
 
 ## Sandbox
 
-**Sandbox** appears under a repository in the sidebar when agents keep a lab there: Markdown files and images in `docs/lab/` on a lab branch. A lab branch is a local branch named `lab` or `lab/<name>`, or any branch of a Git remote named `lab`, which Topiary fetches at most once a minute while the repository is open in the sidebar. The tab only reads.
+**Sandbox** appears under a repository in the sidebar when agents keep a lab there: Markdown files, with their images, in `docs/lab/` on a local branch named `lab` or `lab/<name>`. The tab only reads.
 
-- Each lab branch shows its latest commit message and age. The entries of every branch follow, latest change first. An entry that is the same on two branches is listed once, and an image that an entry shows or links to is part of that entry.
-- An entry links only to web and mail addresses and to other entries and images on its branch. Links to other files, such as HTML pages, are plain text, and images from anywhere else don't load.
+- Each lab branch shows its latest commit message and age. The entries of every branch follow, latest change first. An entry that is the same on two branches is listed once, unless it mentions an image. The latest 20 branches and newest 200 entries are listed.
+- An entry links only to web and mail addresses and to other listed entries and images on its branch. Links to other files, such as HTML pages, are plain text, and images from anywhere else don't load. An entry that would take too much work to parse is shown as plain text.
 - Files over 1 MB, symbolic links and files that can't be read are named under the list and skipped.
 - `docs/lab/open.txt` holds the address of a running lab on its first line. `docs/lab/name.txt` holds a name for the tab, up to 40 characters.
-- **Talk to the agents** opens the repository's newest open GitHub issue labelled `loop:log`, if it has one.
 
 ## Reviewing and merging
 

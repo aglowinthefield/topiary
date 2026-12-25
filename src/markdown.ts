@@ -27,15 +27,25 @@ export type Block =
     };
 
 /**
- * Set when the text is a file from a repository rather than something typed into Topiary: it links and shows only the
- * files these maps name, by the target the text writes, and a line break inside a paragraph is a space.
+ * Set when the text is a file from a repository rather than something typed into Topiary: it shows and links to only
+ * the files these find an address for, from the target the text writes, and a line break inside a paragraph is a space.
  */
 export type MarkdownFile = {
-  images: Record<string, string>;
-  links: Record<string, string>;
+  image: (href: string) => string | undefined;
+  link: (href: string) => string | undefined;
 };
-const fileAddress = (map: Record<string, string>, target: string) =>
-  Object.hasOwn(map, target) ? map[target] : undefined;
+
+/** A file being parsed, and how much more work it may take. */
+type Parsing = MarkdownFile & { budget: number };
+/**
+ * Nobody checked a file before it is shown, and parsing takes quadratic time on some texts. A character read costs 1 and
+ * an element made costs `elementCost`, so a file ends up as at most 20,000 elements.
+ */
+const FILE_BUDGET = 20_000_000;
+const elementCost = 1_000;
+function spend(file: Parsing | undefined, cost: number) {
+  if (file && (file.budget -= cost) < 0) throw new Error("Too much to parse");
+}
 
 const MAX_DEPTH = 8;
 
@@ -130,15 +140,20 @@ function stripIndent(line: string, width: number) {
   return line.slice(index);
 }
 
-function parseBlocks(
-  lines: string[],
-  depth: number,
-  file?: MarkdownFile,
-): Block[] {
+function parseBlocks(lines: string[], depth: number, file?: Parsing): Block[] {
   const blocks: Block[] = [];
   let index = 0;
+  // The patterns for a fence and for a heading's end take quadratic time on a long line that almost fits them.
+  if (file)
+    for (const line of lines)
+      spend(
+        file,
+        line.length +
+          (/^ *(?:```|~~~)|\S\s{99}/.test(line) ? line.length ** 2 : 0),
+      );
   while (index < lines.length) {
     const line = lines[index];
+    spend(file, elementCost);
     if (isBlank(line)) {
       index++;
       continue;
@@ -167,10 +182,14 @@ function parseBlocks(
         index++;
       }
       index++; // closing fence, or past the end of an unclosed block
+      const text = body.join("\n");
+      // Highlighting takes quadratic time on some code, so a file's long blocks go without it.
+      const highlighted = !!lang && (!file || text.length <= 10_000);
+      if (highlighted) spend(file, text.length ** 2 / 50);
       blocks.push({
         type: "code",
-        lang: lang.toLowerCase(),
-        text: body.join("\n"),
+        lang: highlighted ? lang.toLowerCase() : "",
+        text,
       });
       continue;
     }
@@ -222,8 +241,12 @@ function parseBlocks(
             ? ("right" as const)
             : null,
       );
-      const fit = (cells: string[]) =>
-        align.map((_, column) => parseInline(cells[column] ?? "", depth, file));
+      const fit = (cells: string[]) => {
+        spend(file, align.length * elementCost);
+        return align.map((_, column) =>
+          parseInline(cells[column] ?? "", depth, file),
+        );
+      };
       const header = fit(splitRow(line));
       index += 2;
       const rows: Inline[][][] = [];
@@ -254,6 +277,7 @@ function parseBlocks(
             // A blank line stays in the item only if indented content follows.
             let ahead = index + 1;
             while (ahead < lines.length && isBlank(lines[ahead])) ahead++;
+            spend(file, ahead - index);
             if (
               ahead < lines.length &&
               /^ */.exec(lines[ahead])![0].length >= item.width
@@ -401,11 +425,7 @@ function findCloser(source: string, delimiter: string, from: number) {
   return -1;
 }
 
-function parseInline(
-  source: string,
-  depth: number,
-  file?: MarkdownFile,
-): Inline[] {
+function parseInline(source: string, depth: number, file?: Parsing): Inline[] {
   const nodes: Inline[] = [];
   let text = "";
   const flush = () => {
@@ -417,6 +437,7 @@ function parseInline(
     text = "";
   };
   const push = (node: Inline) => {
+    spend(file, elementCost);
     flush();
     nodes.push(node);
   };
@@ -425,6 +446,8 @@ function parseInline(
   while (index < source.length) {
     const character = source[index];
     const rest = source.slice(index);
+    // These look ahead for what closes them, which can be the whole text again.
+    spend(file, /[`![*_~]/.test(character) ? rest.length : 1);
 
     if (character === "\\" && PUNCTUATION.test(source[index + 1] ?? "")) {
       text += source[index + 1];
@@ -437,7 +460,8 @@ function parseInline(
       const end = source.indexOf(run, index + run.length);
       if (end >= 0 && source[end + run.length] !== "`") {
         let code = source.slice(index + run.length, end).replace(/\n/g, " ");
-        if (/^ .*[^ ].* $/.test(code)) code = code.slice(1, -1);
+        if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code))
+          code = code.slice(1, -1);
         push({ type: "code", text: code });
         index = end + run.length;
         continue;
@@ -452,7 +476,7 @@ function parseInline(
       const src =
         image &&
         (file
-          ? fileAddress(file.images, image.href)
+          ? file.image(image.href)
           : IMAGE_URL.test(image.href) && image.href);
       if (src) {
         push({ type: "image", src, alt: image.label });
@@ -473,7 +497,7 @@ function parseInline(
         const href =
           SAFE_URL.test(link.href) || (!file && ATTACHMENT_URL.test(link.href))
             ? link.href
-            : file && fileAddress(file.links, link.href);
+            : file?.link(link.href);
         if (href) push({ type: "link", href, children });
         else {
           flush();
@@ -503,8 +527,10 @@ function parseInline(
         while (
           /[.,:;!?'"*_~]$/.test(url) ||
           (url.endsWith(")") && count(url, "(") < count(url, ")"))
-        )
+        ) {
+          spend(file, url.length);
           url = url.slice(0, -1);
+        }
         push({
           type: "link",
           href: url,
@@ -586,12 +612,20 @@ function parseLink(source: string, start: number) {
   return { label, href, end: index + 1 + target[0].length };
 }
 
+/** A file that would take too much to parse is one block of plain text. */
 export function parseMarkdown(source: string, file?: MarkdownFile): Block[] {
   const lines = source
     .replace(/\r\n?/g, "\n")
     .replace(/\t/g, "    ")
     .split("\n");
-  return parseBlocks(lines, 0, file);
+  if (!file) return parseBlocks(lines, 0);
+  try {
+    // A line separator is a character `.` doesn't match, which makes the heading pattern take cubic time.
+    const safe = lines.map((line) => line.replace(/[\u2028\u2029]/g, " "));
+    return parseBlocks(safe, 0, { ...file, budget: FILE_BUDGET });
+  } catch {
+    return [{ type: "code", lang: "", text: source }];
+  }
 }
 
 function inlineText(nodes: Inline[]): string {

@@ -756,15 +756,13 @@ export const draftWithHooks = pullRequestDraft.extend({
 export type DraftWithHooks = z.infer<typeof draftWithHooks>;
 
 /**
- * The Sandbox tab: what agents wrote in docs/lab/ on a repository's lab branches (server/sandbox.ts). An entry is a
- * Markdown file, or an image no Markdown entry shows. Null when no lab branch has that folder.
+ * The Sandbox tab: what agents wrote in docs/lab/ on a repository's lab branches (server/sandbox.ts), without the texts.
+ * Null when no lab branch has that folder.
  */
 export const sandboxJournal = z
   .strictObject({
     /** The tab's name: the agents' own, or Sandbox. */
     name: z.string(),
-    /** The open issue labelled loop:log. */
-    talkUrl: z.string().nullable(),
     branches: z.array(
       z.strictObject({
         name: z.string(),
@@ -776,22 +774,20 @@ export const sandboxJournal = z
           .nullable(),
       }),
     ),
+    /** Older branches exist that are not read. */
+    moreBranches: z.boolean(),
     entries: z.array(
       z.strictObject({
-        /** `<branch>:<path under docs/lab/>`, the entry's address after the # in the page's URL. */
-        id: z.string(),
         title: z.string(),
         branch: z.string(),
+        /** Other branches with the same entry. */
+        copies: z.array(z.string()),
         path: z.string(),
         changedAt: z.string(),
-        /** Null for an image, whose address is in `image`. */
-        markdown: z.string().nullable(),
-        image: z.string().nullable(),
-        /** The addresses of the files the text names, by the target it writes. Any other file has none. */
-        images: z.record(z.string(), z.string()),
-        links: z.record(z.string(), z.string()),
       }),
     ),
+    /** Older entries exist that are not listed. */
+    moreEntries: z.boolean(),
     skipped: z.array(
       z.strictObject({
         branch: z.string(),

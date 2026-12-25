@@ -3072,12 +3072,6 @@
                         "name": {
                           "type": "string"
                         },
-                        "talkUrl": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
                         "branches": {
                           "type": "array",
                           "items": {
@@ -3128,70 +3122,45 @@
                             "additionalProperties": false
                           }
                         },
+                        "moreBranches": {
+                          "type": "boolean"
+                        },
                         "entries": {
                           "type": "array",
                           "items": {
                             "type": "object",
                             "properties": {
-                              "id": {
-                                "type": "string"
-                              },
                               "title": {
                                 "type": "string"
                               },
                               "branch": {
                                 "type": "string"
                               },
+                              "copies": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
                               "path": {
                                 "type": "string"
                               },
                               "changedAt": {
                                 "type": "string"
-                              },
-                              "markdown": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "image": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "images": {
-                                "type": "object",
-                                "propertyNames": {
-                                  "type": "string"
-                                },
-                                "additionalProperties": {
-                                  "type": "string"
-                                }
-                              },
-                              "links": {
-                                "type": "object",
-                                "propertyNames": {
-                                  "type": "string"
-                                },
-                                "additionalProperties": {
-                                  "type": "string"
-                                }
                               }
                             },
                             "required": [
-                              "id",
                               "title",
                               "branch",
+                              "copies",
                               "path",
-                              "changedAt",
-                              "markdown",
-                              "image",
-                              "images",
-                              "links"
+                              "changedAt"
                             ],
                             "additionalProperties": false
                           }
+                        },
+                        "moreEntries": {
+                          "type": "boolean"
                         },
                         "skipped": {
                           "type": "array",
@@ -3219,9 +3188,10 @@
                       },
                       "required": [
                         "name",
-                        "talkUrl",
                         "branches",
+                        "moreBranches",
                         "entries",
+                        "moreEntries",
                         "skipped"
                       ],
                       "additionalProperties": false
@@ -3247,7 +3217,7 @@
         }
       }
     },
-    "/api/boards/{board}/sandbox/images/{commit}": {
+    "/api/boards/{board}/sandbox/file": {
       "get": {
         "parameters": [
           {
@@ -3260,19 +3230,19 @@
             }
           },
           {
-            "name": "commit",
-            "in": "path",
+            "name": "branch",
+            "in": "query",
             "required": true,
+            "description": "A lab branch the journal lists.",
             "schema": {
-              "type": "string",
-              "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              "type": "string"
             }
           },
           {
             "name": "path",
             "in": "query",
             "required": true,
-            "description": "The image's path in the repository, under docs/lab/.",
+            "description": "A Markdown file or image under docs/lab/, read at the branch's current commit.",
             "schema": {
               "type": "string"
             }
@@ -3280,8 +3250,13 @@
         ],
         "responses": {
           "200": {
-            "description": "The image's bytes, as the type its contents show.",
+            "description": "The file's bytes: Markdown as text, or the image.",
             "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
               "image/png": {},
               "image/jpeg": {},
               "image/gif": {},
