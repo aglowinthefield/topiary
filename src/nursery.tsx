@@ -178,18 +178,7 @@ export function Nursery() {
               <option value="all">All attempts</option>
               <option value="errors">Tool errors</option>
               <option value="again">Repeat attempts</option>
-              {repeated.length > 0 && (
-                <optgroup label="Error output mentions">
-                  {repeated.map(([text, n]) => (
-                    <option key={text} value={`text:${text}`}>
-                      {text} ({n})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {phrase && !repeated.some(([text]) => text === phrase) && (
-                <option value={filter}>{phrase}</option>
-              )}
+              {phrase && <option value={filter}>{phrase}</option>}
             </Select>
           </>
         }
@@ -289,7 +278,7 @@ export function Nursery() {
                   aria-label="Most recently finished runs, newest first"
                 >
                   {shelf.map((run, i) => {
-                    const label = `${day(run.finishedAt!)} ${clock(run.finishedAt!)} · ${run.title} · Attempt ${run.attempt} · ${run.agent || "Agent unknown"} · ${run.calls ?? "—"} calls · ${errors(run)}`;
+                    const label = `${day(run.finishedAt!)} ${clock(run.finishedAt!)} · ${run.title} · Attempt ${run.attempt} · ${run.agent || "Agent unknown"} · ${run.calls ?? "—"} calls · ${errors(run)}${run.status === "review" ? "" : ` · Run ${run.status}`}`;
                     return (
                       <button
                         type="button"
@@ -297,6 +286,7 @@ export function Nursery() {
                         title={label}
                         aria-label={label}
                         aria-pressed={selected.id === run.id}
+                        data-stopped={run.status !== "review" || undefined}
                         onClick={() => select(run.id)}
                         onKeyDown={(event) => {
                           const step =
@@ -331,6 +321,9 @@ export function Nursery() {
                   <span className="inline-flex items-center gap-1.5">
                     <Ladybird /> Tool error
                   </span>
+                  {shelf.some((run) => run.status !== "review") && (
+                    <span>Grey plants didn’t finish.</span>
+                  )}
                   <a
                     href="#agents"
                     className="inline-flex items-center gap-1 underline underline-offset-3"
@@ -359,6 +352,11 @@ export function Nursery() {
                         <time>{clock(run.finishedAt!)}</time>
                         <Flower species={agents.indexOf(run.agent)} />
                         <span className="truncate">{run.title}</span>
+                        {run.status !== "review" && (
+                          <span className="shrink-0 text-xs text-status-danger">
+                            Run {run.status}
+                          </span>
+                        )}
                         {!!run.errors && (
                           <span className="inline-flex items-center gap-1 font-mono text-xs text-status-danger">
                             <Ladybird />

@@ -83,10 +83,12 @@ test("the nursery exposes only finished visible work, without session identifier
   const insert = db.prepare("INSERT INTO runs VALUES(?,?,1,'review','seed',?,?,2,0,NULL,'outside.jsonl','secret-id')");
   for (const id of ["c","x","y"]) insert.run(id,id,start,finish);
   insert.run("active","c",start,null);
+  // The server records an interrupted run's finish with SQLite's datetime(), five minutes before the other here.
+  db.exec("INSERT INTO runs VALUES('cut','c',2,'interrupted','seed','2026-02-01T11:00:00Z','2026-02-01 11:05:00',2,0,NULL,NULL,'s')");
   const nursery = new Nursery(db);
   const [rows, duplicate] = await Promise.all([nursery.runs(), nursery.runs()]);
   assert.deepEqual(rows,duplicate);
-  assert.equal(rows.length,1);
+  assert.deepEqual(rows.map(row => [row.id,row.finishedAt]),[["c","2026-02-01T11:10:00.000Z"],["cut","2026-02-01T11:05:00.000Z"]]);
   assert.equal(nurseryRun.parse(rows[0]).calls,null);
   assert.equal(rows[0].id,"c");
   assert.equal(await nursery.trail("y"),null);

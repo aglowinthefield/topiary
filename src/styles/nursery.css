@@ -15,6 +15,7 @@
   padding: 0;
 }
 .nursery-plant { width: min(100%, 86px); }
+.nursery-sill [data-stopped] .nursery-plant { filter: grayscale(1); }
 .nursery-sill button::after {
   content: "";
   position: absolute;

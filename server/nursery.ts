@@ -13,12 +13,14 @@ export class Nursery {
   private scanning?: Promise<void>;
   constructor(private readonly db: DatabaseSync) {}
 
+  // An interrupted run's times come from SQLite, in UTC without a zone; the rest are ISO. Both leave here as ISO.
   private rows() {
-    return this.db.prepare(`SELECT r.id, r.cardId, r.attempt, r.status, r.agent, r.startedAt, r.finishedAt,
+    return this.db.prepare(`SELECT r.id, r.cardId, r.attempt, r.status, r.agent, strftime('%Y-%m-%dT%H:%M:%fZ', r.startedAt) AS startedAt,
+      strftime('%Y-%m-%dT%H:%M:%fZ', r.finishedAt) AS finishedAt,
       r.turns, r.turnsIncomplete, r.cost, r.sessionFile, r.sessionId, c.title, c.status AS cardStatus, c.repo, b.id AS boardId
       FROM runs r JOIN cards c ON c.id=r.cardId JOIN boards b ON b.repo=c.repo
       WHERE b.archived=0 AND c.status!='archived' AND r.startedAt IS NOT NULL AND r.finishedAt IS NOT NULL
-      ORDER BY r.finishedAt DESC, r.id LIMIT 200`).all() as Row[];
+      ORDER BY finishedAt DESC, r.id LIMIT 200`).all() as Row[];
   }
 
   private async load() {

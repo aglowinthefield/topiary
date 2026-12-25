@@ -8,7 +8,7 @@ const startedAt = "2026-04-15T20:12:00Z";
 const finishedAt = "2026-04-15T20:27:00Z";
 const runs: NurseryRun[] = Array.from({ length: 13 }, (_, i) => ({
   id: `run-${i}`, title: `Plant row ${i}`, boardId: "farm", cardId: `row-${i}`, repo: "/garden/farm",
-  status: "review", cardStatus: "done", startedAt, finishedAt, agent: i % 2 ? "spring" : "autumn",
+  status: i === 2 ? "failed" : "review", cardStatus: "done", startedAt, finishedAt, agent: i % 2 ? "spring" : "autumn",
   calls: 3, turns: 2, turnsIncomplete: 0, attempt: 1, cost: 1, partial: false, errors: 1, mentions: ["ENOENT"],
 }));
 const calls: NurseryTrail = ["pwd", "cat seed", "ls"].map((preview,i) => ({
@@ -39,6 +39,7 @@ test("Nursery replays a real trail shape, seeks errors, filters attempts and fit
   await slider.waitFor();
   assert.equal(await page.locator(".nursery-sill button").count(), 12);
   const pots = page.locator(".nursery-sill button");
+  assert.equal(await page.getByRole("button", { name: /Plant row 2.*Run failed/ }).count(), 2);
   await pots.first().press("ArrowRight");
   await page.getByRole("link", { name: "Plant row 1", exact: true }).waitFor();
   await slider.waitFor();
@@ -53,7 +54,7 @@ test("Nursery replays a real trail shape, seeks errors, filters attempts and fit
   await page.getByRole("button", {name: "Older"}).click();
   await page.getByRole("link", {name: "Plant row 12"}).waitFor();
   await page.getByLabel("Finished when").selectOption("night");
-  await page.getByLabel("Run filter").selectOption("text:ENOENT");
+  await page.getByRole("button", { name: /^ENOENT · / }).click();
   await page.getByText("Call 2 / 3").waitFor();
   await page.getByRole("button", { name: /spring 6 runs/ }).click();
   await page.getByRole("button", { name: "All agents" }).waitFor();
