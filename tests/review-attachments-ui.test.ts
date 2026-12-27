@@ -131,6 +131,26 @@ test("the run's own and report-linked files sit above the diff, and a thumbnail 
   } finally { await page.close(); }
 });
 
+test("Escape closes a screenshot even in the moment before Radix makes it the top layer", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await mockReviewCard(page, [attachment("dark", "dark.png", "image/png", "2026-01-02T12:30:00.000Z", "run")]);
+    // Radix moves Escape from the card to the screenshot one render after the screenshot takes focus. Press it as focus arrives.
+    await page.evaluate(() => {
+      document.addEventListener("focusin", event => {
+        const target = event.target as Element;
+        if ("escapePressed" in document.body.dataset || !target.closest('[role="dialog"]:not([data-card-details])')) return;
+        document.body.dataset.escapePressed = "";
+        target.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+    });
+    await page.getByRole("region", { name: "Run attachments" }).getByRole("img", { name: "dark.png" }).click();
+    await page.locator("body[data-escape-pressed]").waitFor();
+    await page.getByRole("dialog", { name: "dark.png" }).waitFor({ state: "detached" });
+    assert.equal(await page.locator("[data-card-details]").count(), 1, "the card should stay open");
+  } finally { await page.close(); }
+});
+
 test("a card without attachments gets no strip and no attachments request", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {

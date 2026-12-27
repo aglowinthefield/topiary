@@ -127,6 +127,10 @@ export function AttachmentLightbox({
           } else if (event.key === "ArrowRight") {
             event.preventDefault();
             step(1);
+          } else if (event.key === "Escape") {
+            // Radix sends Escape to the card below until it has rendered this dialog as the top layer.
+            event.preventDefault();
+            onClose();
           }
         }}
         className="flex h-[92vh] w-[min(96vw,1400px)] flex-col gap-3 overflow-hidden p-4"
