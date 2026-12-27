@@ -189,8 +189,11 @@ type RunSpec = {
   mailbox: string;
   graceMs: number;
 };
-/** The shim's `shim.json`: its own and Pi's pid with start times, and its cgroup (Linux only). */
-type ShimInfo = { shimPid: number; shimStart: string | null; piPid: number; piStart: string | null; cgroup: string | null };
+/**
+ * The shim's `shim.json`: its own and Pi's pid with start times, its cgroup (Linux only) and the run directory it was
+ * launched with, which shims started before `dir` was recorded lack.
+ */
+type ShimInfo = { shimPid: number; shimStart: string | null; piPid: number; piStart: string | null; cgroup: string | null; dir?: string };
 /** Pi's exit as the shim recorded it in `exit.json`, or `error` when Pi could not start. */
 type ShimExit = { code?: number | null; signal?: NodeJS.Signals | null; error?: string; exitedAt?: number; spoolError?: string };
 /** What decides a run's next transcript lines, saved with each applied offset (`runs.followState`). */
@@ -735,6 +738,8 @@ export class Worker {
    * - Its shim is still the process the run row recorded: the run is followed again, its event log replayed to the
    *   saved offset with effects off and then applied as it grows.
    * - Its shim died but some of Pi's processes are left: those are ended, then the run is marked Interrupted.
+   * - Something of it is running, but nothing proves this data folder launched it (`launchedHere`): the run is marked
+   *   Interrupted and its processes are left alone, since they may be another server's, whose data this folder copies.
    * - Anything else (nothing left running, or still in Worktrunk hooks, which a restart ends) is marked Interrupted now.
    * The sweep runs first, so a run that finishing one of these starts is never swept.
    */
@@ -744,7 +749,9 @@ export class Worker {
       const dir = this.runDir(run.id), identity = this.identity(run.id), spec = readSpec(join(dir, "run.json"), identity?.specHash);
       const remains = this.remains(run.id, spec);
       const shimDead = !sameProcess(run.pid, run.pidStart), left = !shimDead || leftovers(remains);
-      if (spec && run.worktree && existsSync(join(dir, "events.jsonl")) && (left || this.record(run.id, "exit"))) found.push({ run, spec, shimDead });
+      if (left && !this.launchedHere(spec, remains.info))
+        this.board.interruptRun(run.id, true, `Topiary left its processes running because it could not prove that data folder ${this.dataDir} started them. They may belong to another Topiary server.`);
+      else if (spec && run.worktree && existsSync(join(dir, "events.jsonl")) && (left || this.record(run.id, "exit"))) found.push({ run, spec, shimDead });
       // Something of a run whose log or run.json is gone or unreadable may still be running: it is ended before the run
       // is marked, with the worker's own kill grace when run.json can't give the run's.
       else if (left) unfollowable.push({ run, spec });
@@ -803,6 +810,15 @@ export class Worker {
     const loop = setInterval(guarded, FOLLOW_MS);
     guarded();
   }
+  /**
+   * Whether a run's launch record, `run.json` or else `shim.json`, names this data folder. A copied database or folder
+   * holds the same run ids, pids and keys as the original, so only the path tells whose the live processes are.
+   */
+  private launchedHere(spec: RunSpec | null, info: ShimInfo | null): boolean {
+    const launched = spec?.mailbox ?? info?.dir; // Both are `<data folder>/<kind>/<run id>`.
+    try { return !!launched && realpathSync.native(dirname(dirname(launched))) === realpathSync.native(this.dataDir); }
+    catch { return false; }
+  }
   private identity(id: string) {
     return this.board.sqlite.prepare("SELECT publicKey, specHash FROM run_identities WHERE runId=?").get(id) as { publicKey: string; specHash: string } | undefined;
   }
@@ -834,7 +850,7 @@ export class Worker {
     const pid = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
     return info && typeof info === "object" && pid(info.shimPid) && pid(info.piPid) &&
       [info.shimStart, info.piStart].every(value => value === null || typeof value === "string" && !!value) &&
-      (info.cgroup === null || typeof info.cgroup === "string") ? info as ShimInfo : null;
+      (info.cgroup === null || typeof info.cgroup === "string") && (info.dir === undefined || typeof info.dir === "string") ? info as ShimInfo : null;
   }
   /**
    * What a run may have left running. Its scope is the one `shim.json` names, or else the scope of that name under this

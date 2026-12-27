@@ -310,12 +310,12 @@ export class Board {
       for (const run of runs) this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: runProcessAlive(run.pid, run.worktree) });
     });
   }
-  /** Ends one run a restart cut off, scheduling a retry only if the worker confirmed its processes are gone (`uncertain` false). */
-  interruptRun(id: string, uncertain = false): void {
+  /** Ends one run a restart cut off, scheduling a retry only if the worker confirmed its processes are gone (`uncertain` false). `note` says more about why. */
+  interruptRun(id: string, uncertain = false, note?: string): void {
     const run = this.getRun(id);
     if (run?.status !== "running") return;
     this.pendingOutput.delete(id);
-    this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: uncertain });
+    this.lifecycle.apply(run.cardId, { type: "cut-off", run, alive: uncertain, note });
   }
   /** Ends every agent review a restart cut off (lifecycle rows L25 and L26). Only the server calls this, under its exclusive data-directory lock. */
   recoverAutoReviews(): void {
