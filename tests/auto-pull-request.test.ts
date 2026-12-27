@@ -62,6 +62,40 @@ test("automatic pull requests are off by default and open only runs that finish 
   } finally { item.close(); }
 });
 
+test("a run that changed no files drafts and pushes nothing unless its card's pull request is open", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
+  const item = fixture();
+  try {
+    item.board.setAutoPullRequest(item.repoBoard.id, true);
+    t.mock.timers.tick(1000);
+    const drafted: string[] = [];
+    // Pushing work without commits fails, as Integration.openPullRequest does.
+    const auto = new AutoPullRequest(item.board, () => "f".repeat(64), async card => { drafted.push(card.id); return item.draft(); }, async card => {
+      if (!card.prNumber && item.board.listRuns(card.id)[0].changedFiles === 0) { item.opened.push(card.id); throw new Error("This card has no commits that are not already on origin/main"); }
+      return item.open(card);
+    });
+    const report = item.reviewedCard(), code = item.reviewedCard();
+    item.board.recordChangedFiles(item.board.listRuns(report.id)[0].id, 0);
+    item.board.recordChangedFiles(item.board.listRuns(code.id)[0].id, 1);
+    await auto.tick();
+    assert.deepEqual({ drafted, pushed: item.opened }, { drafted: [code.id], pushed: [code.id] }, "only the run with changes opens a pull request");
+    const waiting = item.board.getCard(report.id)!;
+    assert.equal(waiting.prError, null);
+    assert.equal(waiting.reviewAction, "accept_findings");
+    assert.equal(item.board.getCard(code.id)!.prState, "OPEN");
+
+    t.mock.timers.tick(1000);
+    const rerun = item.board.claim(code.id);
+    item.board.attach(rerun.id, process.pid, "/tmp/none");
+    item.board.finish(rerun.id, "review");
+    item.board.recordChangedFiles(rerun.id, 0);
+    await auto.tick();
+    assert.deepEqual(item.opened, [code.id, code.id], "an open pull request still takes the later attempt");
+    assert.deepEqual(drafted, [code.id], "and keeps its title and body");
+    assert.equal(item.board.getCard(code.id)!.prPushedRunId, rerun.id);
+  } finally { item.close(); }
+});
+
 test("running a card again after its pull request closed waits for Approve, whoever opened the closed one", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-01-01T00:00:00Z") });
   const item = fixture();

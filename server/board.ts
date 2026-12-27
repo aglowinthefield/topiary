@@ -931,7 +931,8 @@ export class Board {
    * because it finished before auto-review was turned on) is a candidate here.
    * Every attempt Topiary has not pushed is a candidate, so a card's open pull request always holds its latest work, as
    * a draft until it is approved (see `Integration.openPullRequest`). Replacing a PR that closed unmerged still takes
-   * Approve. A CI fix or conflict repair is GitHub sync's to push, unless the reviewer handed it to a person, which
+   * Approve. A run that changed no files has nothing to open one with, so it waits for Accept report.
+   * A CI fix or conflict repair is GitHub sync's to push, unless the reviewer handed it to a person, which
    * sync refuses. Each run is tried once, and at most `loopGuards.autoPullRequestPushes` runs since the card's last push,
    * so a pre-push hook that keeps refusing the agent's fixes cannot loop forever.
    */
@@ -955,7 +956,7 @@ export class Board {
   private awaitsAutoPullRequest(repoBoard: RepoBoard, card: Pick<Card, "id" | "prOverrideUrl" | "prPushedRunId" | "prClosedNumber" | "prState">, run: Run): boolean {
     const attempts = this.db.prepare(`SELECT COUNT(*) AS n, SUM(claims.runId=?) AS tried FROM auto_pull_requests claims JOIN runs ON runs.id=claims.runId
       WHERE claims.cardId=? AND runs.attempt > COALESCE((SELECT attempt FROM runs WHERE id=?), 0)`).get(run.id, card.id, card.prPushedRunId ?? "") as { n: number; tried: number | null };
-    return run.status === "review" && !!run.finishedAt && !!repoBoard.autoPullRequestEnabledAt && run.finishedAt > repoBoard.autoPullRequestEnabledAt &&
+    return run.status === "review" && (run.changedFiles !== 0 || card.prState === "OPEN") && !!run.finishedAt && !!repoBoard.autoPullRequestEnabledAt && run.finishedAt > repoBoard.autoPullRequestEnabledAt &&
       (!run.ciFix || this.autoReviewHandoff(run.id) !== null) && !this.lifecycle.hasPushIntent(card.id) && !card.prOverrideUrl && card.prPushedRunId !== run.id && !card.prClosedNumber && card.prState !== "MERGED" && !attempts.tried && attempts.n < loopGuards.autoPullRequestPushes &&
       !this.hasRequestedChanges(card.id, run.id) && !this.hasDraftReviewComments(card.id, run.id) && !this.agentReviewPending(repoBoard, card.id, run);
   }
