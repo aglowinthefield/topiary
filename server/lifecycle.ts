@@ -381,7 +381,7 @@ type Payloads = {
    */
   finish: { run: RunRef; status: "review" | "failed"; error: string | null; failureKind: ProviderFailureKind | null; retryable: boolean; transferRepair: boolean };
   /** L15 to L17: a restart cut the run off. `alive`: its Pi process may still be running. */
-  "cut-off": { run: RunRef; alive: boolean };
+  "cut-off": { run: RunRef; alive: boolean; note?: string };
   comment: { draft: Omit<ReviewComment, "cardId" | "createdAt" | "state"> };
   "delete-comment": { id: string };
   "request-changes": { runId: string; fingerprint: string };
@@ -1204,13 +1204,13 @@ export const transitions: readonly Transition[] = [
     // Running (only a database edit does that) is closed, and its card left alone.
     id: "L15 to L17", from: stages, event: "cut-off",
     write: (db, cardId, facts, event) => {
-      db.prepare("UPDATE runs SET status='interrupted', error='Server restarted while this run was active', finishedAt=datetime('now') WHERE id=?").run(event.run.id);
+      db.prepare("UPDATE runs SET status='interrupted', error=?, finishedAt=datetime('now') WHERE id=?").run(`Server restarted while this run was active${event.note ? `. ${event.note}` : ""}`, event.run.id);
       if (facts.status !== "running") return;
       if (event.alive || facts.previousRun === "interrupted") settleRepair(db, cardId, event.run.id, true);
       db.prepare("UPDATE cards SET status=?, updatedAt=? WHERE id=?").run(event.alive ? "interrupted" : "failed", facts.now, cardId);
       if (!event.alive && facts.previousRun !== "interrupted") queueRow(db, cardId, facts, { kind: "restart-retry", why: `after a server restart cut off attempt ${event.run.attempt}`, untilSlot: true });
     },
-    reason: (facts, event) => event.alive ? "The server restarted while Pi was running"
+    reason: (facts, event) => event.alive ? `The server restarted while Pi was running${event.note ? `. ${event.note}` : ""}`
       : facts.previousRun === "interrupted" ? "The server restarted while Pi was running, for the second attempt in a row; its process is gone, so the card waits in Failed"
         : restartRetryNote,
   },

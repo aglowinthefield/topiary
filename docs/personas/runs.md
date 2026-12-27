@@ -27,6 +27,7 @@ What this domain refuses. Each id is written in full as `runs/I1` elsewhere. Ids
 - A server restart never ends a card run off Windows and never applies a run's events twice: each batch of events is applied in the same transaction that records how far into the run's event log the board got, and a reattaching server replays up to that offset with effects off. `tests/run-reattach.test.ts` enforces it with a restart mid-run and a run that finished while the server was down.
 
 - No attempt starts on a base main has moved past (origin/main fetched at start on a pull-request board, local main otherwise). `Worker.catchUp` brings the worktree up to date first, keeping uncommitted work uncommitted, or the prompt opens with `currentMainInstructions`. A conflict repair merges main as its task. `tests/fresh-base.test.ts` covers a send-back and a person starting another attempt; promote once a person confirms it.
+- After a restart, Topiary follows or signals a run's live processes only if the run's launch record names the server's own data folder. Otherwise it leaves them alone and marks the run Interrupted with the reason. `tests/copied-database.test.ts` enforces it.
 - Stop and the run timeout end the whole process tree, so no tool keeps running or spending after its run ends. Card 84da10ba is building it; promote once a test enforces it on each platform.
 
 ## Standing questions

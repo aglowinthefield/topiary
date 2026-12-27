@@ -3,7 +3,7 @@
 // command and the secrets to hide on stdin, so neither is ever written to disk. The directory holds:
 // - run.json (from the server): the run's deadline, wrap-up time and messages, cost limit and kill grace.
 // - shim.log (from the server, as this shim's stderr): the shim's own errors, redacted and capped.
-// - shim.json: signed record of this shim and Pi (pids, start times and cgroup).
+// - shim.json: signed record of this shim and Pi (pids, start times, cgroup and this directory).
 // On Unix the credential socket lives in an owner-only directory. The shim proves its launch identity before
 // receiving newly registered secrets and acknowledges them after adding them to its redactor.
 // - events.jsonl: Pi's events, cut to the fields the server's reducer reads (server/pi-spool.ts) and redacted. Text a
@@ -103,7 +103,7 @@ let cgroup = null;
 try { if (process.platform === "linux") cgroup = /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? null; } catch { /* No cgroup v2. */ }
 // Pi already runs, so a shim.json that can't be written (a full disk, say) is retried while the shim keeps supervising
 // Pi: exiting would leave Pi running with nothing to stop it.
-const shimInfo = pi.pid ? signed("identity", { shimPid: process.pid, shimStart: processStartTime(process.pid), piPid: pi.pid, piStart: processStartTime(pi.pid), cgroup }) : null;
+const shimInfo = pi.pid ? signed("identity", { shimPid: process.pid, shimStart: processStartTime(process.pid), piPid: pi.pid, piStart: processStartTime(pi.pid), cgroup, dir }) : null;
 let infoWritten = !shimInfo, infoError = false;
 const writeInfo = () => {
   if (infoWritten) return;
