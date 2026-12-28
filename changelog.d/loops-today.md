@@ -1,1 +1,0 @@
-- Today can list recurring agent loops on the server's machine: when each last finished, when it runs next, and whether it failed, missed its run or waits for you. Set `TOPIARY_LOOPS_COMMAND` to turn it on.

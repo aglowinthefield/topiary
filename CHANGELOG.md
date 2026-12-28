@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.39 - 2026-12-28
+
+- Today can list recurring agent loops on the server's machine: when each last finished, when it runs next, and whether it failed, missed its run or waits for you. Set `TOPIARY_LOOPS_COMMAND` to turn it on.
+
 ## 0.2.38 - 2026-12-28
 
 - On Windows, `--board` now accepts the repository path of a server on Linux or macOS. It used to answer "Board not found", so clicking a card in Herdr's Topiary panel didn't open it.
