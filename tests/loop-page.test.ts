@@ -22,7 +22,7 @@ test("the server passes a loop's name and action to its command, and the command
   const dir = mkdtempSync(join(tmpdir(), "topiary-loop-")), cwd = process.cwd();
   process.chdir(dir);
   try {
-    writeFileSync("detail.json", JSON.stringify(detail({ runs: [{ at: "2026-12-02T08:40:00Z", half: "", summary: "token=inventedABC1234" }], limits: { path: "gate", text: "token=inventedABC1234" } })));
+    writeFileSync("detail.json", JSON.stringify(detail({ runs: [{ at: "2026-12-02T08:40:00Z", half: "", summary: "token=inventedABC1234" }], limits: { path: "gate", text: "sorted(rows, key=lambda row: row.at)" } })));
     writeFileSync("loops.cjs", `const fs = require("node:fs"), [name, action, value] = process.argv.slice(2);
       if (!name) console.log('{"loops":[]}');
       else if (!action) console.log(fs.readFileSync("detail.json", "utf8"));
@@ -33,6 +33,7 @@ test("the server passes a loop's name and action to its command, and the command
     const shown = await loops.detail("tidy");
     assert.equal(shown.about, "Tidies the backlog");
     assert.doesNotMatch(JSON.stringify(shown), /invented/);
+    assert.equal(shown.limits.text, "sorted(rows, key=lambda row: row.at)");
     assert.deepEqual(shown.instructions, detail().instructions);
     await loops.act("tidy", { action: "pause" });
     await loops.act("tidy", { action: "schedule", schedule: "" });

@@ -30,6 +30,7 @@ async function open(first = detail()) {
       await state.hold;
       if (state.refuse) return route.fulfill({ status: 400, json: { error: state.refuse } });
       if (body.action === "pause" || body.action === "resume") state.loop = { ...state.loop, paused: body.action === "pause" };
+      if (body.action === "restart") state.loop = { ...state.loop, stopped: [] };
       if (body.action === "schedule") state.loop = { ...state.loop, schedule: body.schedule };
       if (body.action === "save") state.loop = { ...state.loop, instructions: { ...first.instructions, text: body.text, hash: "b".repeat(64) } };
     }
@@ -95,7 +96,7 @@ test("a loop its off rule stopped says so, and offers a restart only when it can
   const halves = await open(detail({ stopped: ["Sentry"] }));
   try {
     await button(halves.page, "Restart Sentry").click();
-    await button(halves.page, "Pause").waitFor();
+    await button(halves.page, "Restart Sentry").waitFor({ state: "detached" });
     assert.deepEqual(halves.state.sent, [{ action: "restart" }]);
   } finally { await halves.page.close(); }
   const { page } = await open(detail({ paused: true, stopped: ["tidy"], restarts: false }));
@@ -103,5 +104,31 @@ test("a loop its off rule stopped says so, and offers a restart only when it can
     await page.getByText("Stopped by its off rule").waitFor();
     assert.ok(await button(page, "Run now").isDisabled());
     assert.equal(await page.getByRole("button", { name: /Resume|Restart|Pause/ }).count(), 0);
+  } finally { await page.close(); }
+});
+
+test("a reading asked for during a change doesn't undo it when it lands afterwards", async () => {
+  const { page, state } = await open();
+  try {
+    let answer = () => {}, change = () => {};
+    const held = new Promise<void>(resolve => { answer = resolve; });
+    state.hold = new Promise(resolve => { change = resolve; });
+    const old = { ...state.loop, row };
+    await page.route("**/api/loops/tidy", async route => {
+      if (route.request().method() === "POST") return route.fallback();
+      await held;
+      await route.fulfill({ json: old });
+    });
+    // The page asks every 10 seconds, so this change is open when it next does.
+    const asked = page.waitForRequest(request => request.method() === "GET" && request.url().endsWith("/api/loops/tidy"));
+    await button(page, "Pause").click();
+    await asked;
+    change();
+    await button(page, "Resume").waitFor();
+    const landed = page.waitForResponse(response => response.request().method() === "GET" && response.url().endsWith("/api/loops/tidy"));
+    answer();
+    await (await landed).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await button(page, "Resume").isVisible());
   } finally { await page.close(); }
 });

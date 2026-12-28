@@ -4,7 +4,7 @@ import { loopFacts, type LoopDetail, type LoopRow, type LoopsView } from "../sha
 import { killTree, spawnTree } from "./platform.js";
 import { HttpError } from "./router.js";
 import type { LoopAction } from "./schemas.js";
-import { redactSessionText } from "./secrets.js";
+import { redactSessionText, redactValue } from "./secrets.js";
 
 // Recurring agent loops run outside Topiary, on the machine's own timers. The command in TOPIARY_LOOPS_COMMAND prints
 // facts about them, and the rules here say what the facts mean, for Today and the Herdr sidebar alike. The same command
@@ -174,13 +174,14 @@ export class Loops {
   async detail(name: string): Promise<LoopDetail> {
     const loop = loopFacts.safeParse(await this.ask(name));
     if (!loop.success) throw new HttpError(502, `${this.argv[0]} printed something other than a loop`);
-    const { runs, limits, ...rest } = loop.data;
+    const { runs, instructions, ...rest } = loop.data;
     this.view();
     if (!this.reading) await this.pending;
     return {
-      ...rest,
-      // The instructions go out as they are: a save would write the redaction into the file.
-      limits: { ...limits, text: redactSessionText(limits.text) },
+      // Known secrets only: what looks like a pasted one, `key=` say, is ordinary in a script and would hide all of it.
+      ...redactValue(rest),
+      // As they are, since a save would write the redaction into the file.
+      instructions,
       runs: runs.map(run => ({ ...run, summary: redactSessionText(run.summary) })),
       row: this.view()?.rows.find(row => row.name === name),
     };
@@ -260,7 +261,7 @@ export class Loops {
         clearTimeout(timer);
         this.children.delete(child);
         if (code === 0) resolve(stdout);
-        else reject(new CommandError(`exited ${code ?? "early"}`, stderr.length > maxSaid ? "" : stderr.trim()));
+        else reject(new CommandError(`exited ${code ?? "early"}`, stderr.length >= maxSaid ? "" : stderr.trim()));
       });
     });
   }

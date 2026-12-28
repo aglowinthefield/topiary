@@ -84,7 +84,7 @@ export function LoopPage({ name }: { name: string }) {
       setError((failure as Error).message);
       return false;
     } finally {
-      changes.current.open = false;
+      changes.current = { count: changes.current.count + 1, open: false };
       setBusy(false);
     }
   };
