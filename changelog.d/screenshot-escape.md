@@ -1,1 +1,0 @@
-- Pressing Escape immediately after opening a screenshot now closes it. The key press could be lost before.

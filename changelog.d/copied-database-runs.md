@@ -1,1 +1,0 @@
-- A second Topiary server started on a copy of your data no longer stops or takes over the runs of the first. It leaves their processes alone and marks its own copy of each run Interrupted, with the reason.

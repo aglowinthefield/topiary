@@ -1,1 +1,0 @@
-- With **Open pull requests automatically** on, a run that changed no files no longer tries to open a pull request and fail. Its card waits for **Accept report** without an error.

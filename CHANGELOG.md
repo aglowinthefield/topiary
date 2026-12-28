@@ -2,6 +2,13 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.37 - 2026-12-28
+
+- A second Topiary server started on a copy of your data no longer stops or takes over the runs of the first. It leaves their processes alone and marks its own copy of each run Interrupted, with the reason.
+- With **Open pull requests automatically** on, a run that changed no files no longer tries to open a pull request and fail. Its card waits for **Accept report** without an error.
+- Pull requests Topiary drafts no longer leave TODOs it could settle. Screenshots the agent published show as images even when its report linked only their folder, an unknown issue number leaves no line behind, and work that wasn't done is stated as a known gap. If the description needs something only you know, the card asks you before the pull request opens.
+- Pressing Escape immediately after opening a screenshot now closes it. The key press could be lost before.
+
 ## 0.2.36 - 2026-12-25
 
 - Pick a pot in Nursery and choose **Watch it in 30 seconds**. A cat walks between the files as the agent reads, edits and checks them. Open a step for details, then go back to the same pot. In a live run, scroll up to read without losing your place.
