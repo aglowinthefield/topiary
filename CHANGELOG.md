@@ -2,6 +2,11 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.38 - 2026-12-28
+
+- On Windows, `--board` now accepts the repository path of a server on Linux or macOS. It used to answer "Board not found", so clicking a card in Herdr's Topiary panel didn't open it.
+- `topiary doctor` no longer opens Windows Terminal's Help window on Windows when it looks for Worktrunk.
+
 ## 0.2.37 - 2026-12-28
 
 - A second Topiary server started on a copy of your data no longer stops or takes over the runs of the first. It leaves their processes alone and marks its own copy of each run Interrupted, with the reason.

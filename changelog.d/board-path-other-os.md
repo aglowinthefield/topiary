@@ -1,1 +1,0 @@
-- On Windows, `--board` now accepts the repository path of a server on Linux or macOS. It used to answer "Board not found", so clicking a card in Herdr's Topiary panel didn't open it.

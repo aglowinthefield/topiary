@@ -1,1 +1,0 @@
-- `topiary doctor` no longer opens Windows Terminal's Help window on Windows when it looks for Worktrunk.
