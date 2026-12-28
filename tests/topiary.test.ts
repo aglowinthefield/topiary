@@ -314,6 +314,17 @@ test("pickup enable needs consent; disable and concurrency changes use settings 
   } finally { await f.close(); }
 });
 
+test("--board finds a server's repository path written for another operating system", async () => {
+  // This machine's path rules would rewrite the path, as Windows turns /home/me/app into C:\home\me\app.
+  const repo = process.platform === "win32" ? "/home/me/app" : "C:\\code\\app";
+  const f = await fixture([{ ...board, repo }, boardTwo]);
+  try {
+    const printed = await f.run("open", "card-one", "--board", repo, "--print");
+    assert.equal(printed.code, 0, printed.stderr);
+    assert.match(printed.stdout, /\/board\/board-one\/card\/card-one\n$/);
+  } finally { await f.close(); }
+});
+
 test("open prints and opens the board or a card by its short ID, through $BROWSER", async () => {
   const f = await fixture();
   const dir = mkdtempSync(join(tmpdir(), "topiary-open-")), log = join(dir, "opened.txt"), browser = join(dir, "browser");

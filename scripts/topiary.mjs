@@ -108,7 +108,8 @@ function selectBoard(boards, selector) {
   if (!selector && boards.length === 1) return boards[0];
   if (!selector) throw new Error(boards.length ? "More than one board; choose one with --board ID|PATH" : "No boards yet. Add one with topiary board-add PATH, or in Topiary.");
   const path = /^~[\\/]/.test(selector) ? resolve(homedir(), selector.slice(2)) : resolve(selector);
-  const matches = boards.filter(item => item.id === selector || item.repo === path);
+  // The path as given matches too: a remote server may run another OS, whose paths resolve() rewrites.
+  const matches = boards.filter(item => item.id === selector || item.repo === selector || item.repo === path);
   if (matches.length !== 1) throw new Error(`Board not found: ${selector}`);
   return matches[0];
 }
