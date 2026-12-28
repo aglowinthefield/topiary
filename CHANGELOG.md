@@ -2,6 +2,10 @@
 
 Changes since the last release are in [changelog.d](changelog.d), one file per change, until `npm run release` gathers them here.
 
+## 0.2.40 - 2026-12-28
+
+- Each loop on Today opens its own page: what it does, its instructions, schedule, limits script and past runs. You can edit the instructions and schedule there, pause or resume it, and start a run.
+
 ## 0.2.39 - 2026-12-28
 
 - Today can list recurring agent loops on the server's machine: when each last finished, when it runs next, and whether it failed, missed its run or waits for you. Set `TOPIARY_LOOPS_COMMAND` to turn it on.
