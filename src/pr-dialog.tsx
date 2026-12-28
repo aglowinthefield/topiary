@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from "./dialog.js";
 import type { Card, PullRequestDraft } from "./model.js";
-import { semanticTitleProblem } from "./pr-title.js";
+import { draftBodyProblem, semanticTitleProblem } from "./pr-title.js";
 import { ErrorMessage } from "./error-message.js";
 import { PushProgressPanel, type PushProgress } from "./push-progress.js";
 
@@ -89,6 +89,7 @@ export function PullRequestDialog({
     : draft?.semantic
       ? semanticTitleProblem(title, draft.semantic)
       : "";
+  const bodyProblem = draft?.source === "agent" ? draftBodyProblem(body) : "";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[min(92vw,820px)]">
@@ -179,6 +180,11 @@ export function PullRequestDialog({
                 className={`${field} resize-y font-mono text-xs`}
               />
             </label>
+            {bodyProblem && (
+              <div role="alert" className="text-xs text-destructive">
+                {bodyProblem}
+              </div>
+            )}
             <div className="text-xs text-muted-foreground">
               Topiary appends “Opened by Topiary for card {card.id}” and the run
               summary.

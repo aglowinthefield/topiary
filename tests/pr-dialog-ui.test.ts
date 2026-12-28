@@ -48,7 +48,10 @@ test("github-pr Approve shows the drafted PR, flags a title the semantic check r
     await dialog.getByText('Unknown scope "mobile"; use one of web, api').waitFor();
     assert.equal(await dialog.getByRole("button", { name: "Open PR" }).isDisabled(), true);
     await title.fill("fix(api): add a");
+    await dialog.getByRole("textbox", { name: "Pull request body" }).fill("TODO (operator): choose the rollout date");
+    await dialog.getByText('The description needs something from you: "TODO (operator): choose the rollout date"').waitFor();
     await dialog.getByRole("textbox", { name: "Pull request body" }).fill("Edited body");
+    await dialog.getByText("The description needs something from you").waitFor({ state: "detached" });
     await dialog.getByRole("button", { name: "Open PR" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(sent.find(item => item.path.endsWith("/approve"))?.body, { fingerprint, title: "fix(api): add a", body: "Edited body" });

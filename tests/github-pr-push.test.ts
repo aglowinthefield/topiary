@@ -68,7 +68,7 @@ function fakeDrafter(f: Fixture, reply: string) {
 
 async function draftFor(f: Fixture, cardId: string, piBin: string) {
   const card = f.board.getCard(cardId)!, run = f.board.listRuns(cardId)[0];
-  return draftPullRequest({ card, run, worktree: run.worktree!, diff: chars => new Integration(f.board, f.data).draftDiff(card, chars), piBin, models: [] });
+  return draftPullRequest({ card, run, worktree: run.worktree!, diff: chars => new Integration(f.board, f.data).draftDiff(card, chars), owner: undefined, folderFiles: async () => null, piBin, models: [] });
 }
 
 test("semantic PR rules: read from the workflow step's own types and scopes, and titles are checked against them", () => {
@@ -610,7 +610,7 @@ test("github-pr: an agent-drafted pull request opened without a person carries t
     // The drafter already opened its body with the icon, and the stored draft is read again for the push.
     const drafter = fakeDrafter(f, JSON.stringify({ title: "feat(web): add feature file", body: "🛠️ Summary\n\n- Adds feature.txt." }));
     const readiness = new Readiness(f.board, integration, {
-      draft: (current, run) => draftPullRequest({ card: current, run, worktree: run.worktree!, diff: chars => integration.draftDiff(current, chars), piBin: drafter.path, models: [] }),
+      draft: (current, run) => draftPullRequest({ card: current, run, worktree: run.worktree!, diff: chars => integration.draftDiff(current, chars), owner: undefined, folderFiles: async () => null, piBin: drafter.path, models: [] }),
       sendBack: () => false,
     });
     assert.equal((await readiness.draft(card)).body, "🛠️ Summary\n\n- Adds feature.txt.");

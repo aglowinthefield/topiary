@@ -9,17 +9,23 @@ type FenceRole = "open" | "inside" | "close" | null;
  */
 export function fenceRoles(lines: string[]): FenceRole[] {
   let open: { char: string; length: number } | null = null;
-  return lines.map(line => {
+  return lines.map((line) => {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (open) {
-      if (marker && marker[1][0] === open.char && marker[1].length >= open.length && !marker[2].trim()) {
+      if (
+        marker &&
+        marker[1][0] === open.char &&
+        marker[1].length >= open.length &&
+        !marker[2].trim()
+      ) {
         open = null;
         return "close";
       }
       return "inside";
     }
     // A backtick fence's info string never holds a backtick, so "```a``` text" is inline code, not a fence.
-    if (!marker || (marker[1][0] === "`" && marker[2].includes("`"))) return null;
+    if (!marker || (marker[1][0] === "`" && marker[2].includes("`")))
+      return null;
     open = { char: marker[1][0], length: marker[1].length };
     return "open";
   });

@@ -80,7 +80,7 @@ test("a pull request draft that exceeds its output limit stops Pi and what Pi st
   mkdirSync(join(dir, ".github"), { recursive: true });
   writeFileSync(join(dir, ".github", "pull_request_template.md"), "## Summary\n");
   const pi = hangingPi(dir, 1_100_000);
-  const draft = await draftPullRequest({ card: { id: "c", title: "t", body: "" } as never, run: { output: "" } as never, worktree: dir, diff: async () => ({ files: [], patch: "", truncated: false }), piBin: pi.path, models: [] });
+  const draft = await draftPullRequest({ card: { id: "c", title: "t", body: "" } as never, run: { output: "" } as never, worktree: dir, diff: async () => ({ files: [], patch: "", truncated: false }), owner: undefined, folderFiles: async () => null, piBin: pi.path, models: [] });
   assert.match(draft.problem, /output limit/);
   await checkDescendant(pi);
 }));
@@ -254,7 +254,7 @@ setInterval(() => {}, 1000);
   mock.timers.enable({ apis: ["setTimeout"] });
   let settled = false;
   try {
-    const draft = draftPullRequest({ card: { id: "c", title: "t", body: "" } as never, run: { output: "" } as never, worktree: dir, diff: async () => ({ files: [], patch: "", truncated: false }), piBin: pi, models: [], signal: abort.signal });
+    const draft = draftPullRequest({ card: { id: "c", title: "t", body: "" } as never, run: { output: "" } as never, worktree: dir, diff: async () => ({ files: [], patch: "", truncated: false }), owner: undefined, folderFiles: async () => null, piBin: pi, models: [], signal: abort.signal });
     void draft.finally(() => { settled = true; });
     await until(() => helper() > 0);
     abort.abort();
