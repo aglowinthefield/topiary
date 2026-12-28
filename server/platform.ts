@@ -1,7 +1,7 @@
 import { ChildProcess, spawn, type SpawnOptions } from "node:child_process";
 // A .ts specifier: scripts/doctor.mjs and scripts/cli-tui.mjs load this file with Node's type stripping, which keeps specifiers as written.
 import { execFileSync } from "./blocking.ts";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, resolve, win32 } from "node:path";
 
 /**
@@ -38,7 +38,13 @@ function findOnWindows(
   for (const dir of dirs)
     for (const ext of exts) {
       const candidate = dir ? join(dir, bin + ext) : bin + ext;
-      if (existsSync(candidate)) return candidate;
+      // Not existsSync: it follows links, and Node cannot follow a Windows app alias such as Windows Terminal's wt.exe.
+      try {
+        lstatSync(candidate);
+        return candidate;
+      } catch {
+        // Not here; try the next name.
+      }
     }
   return undefined;
 }
