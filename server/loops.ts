@@ -171,22 +171,28 @@ export class Loops {
       const why = error instanceof CommandError ? error.message
         : error instanceof SyntaxError || error instanceof z.ZodError ? "printed something other than loop facts"
         : (error as NodeJS.ErrnoException).code === "ENOENT" ? "not found" : "couldn't start";
-      if (!this.stopped) console.warn(`[loops] ${bin} ${why}`);
-      return { at: Date.now(), error: `Can't check: ${bin} ${why}` };
+      // A setting written as TOKEN=... command makes the credential the command's name.
+      const said = redactSessionText(`${bin} ${why}`);
+      if (!this.stopped) console.warn(`[loops] ${said}`);
+      return { at: Date.now(), error: `Can't check: ${said}` };
     }
   }
 
-  /** The command's output. Its stderr is dropped, since it can hold credentials. Whatever it started ends with it. */
+  /**
+   * The command's output. Its stderr is dropped, since it can hold credentials, but the reading lasts while
+   * something it started holds either pipe, so the deadline can end that too.
+   */
   private run(): Promise<string> {
     return new Promise((resolve, reject) => {
       const [bin, ...args] = this.argv;
-      const child = this.child = spawnTree(bin, args, { stdio: ["ignore", "pipe", "ignore"] });
+      const child = this.child = spawnTree(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+      child.stderr?.resume();
       let stdout = "";
       const fail = (why: string) => {
         clearTimeout(timer);
         try { killTree(child, "SIGKILL"); } catch { /* Already gone. */ }
-        // A process that left the group would hold the pipe open; answer without waiting for `close`.
-        child.stdout?.destroy();
+        // A process that left the group would hold the pipes open; answer without waiting for `close`.
+        child.stdout?.destroy(); child.stderr?.destroy();
         reject(new CommandError(why));
       };
       const timer = setTimeout(() => fail(`took over ${this.timeoutMs / 1000} seconds`), this.timeoutMs);

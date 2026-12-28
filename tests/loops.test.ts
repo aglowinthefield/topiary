@@ -163,6 +163,14 @@ test("a command that hangs is ended at its deadline, and one that can't launch i
       await hung.settled();
       assert.deepEqual(hung.view(), { rows: [], note: "Can't check: node took over 0.3 seconds" });
     }
+    // It answers and exits, but what it started still holds its stderr.
+    writeFileSync("leave.cjs", `const child = require("node:child_process").spawn(process.execPath, ["hang.cjs"], { stdio: ["ignore", "ignore", "inherit"] }); require("node:fs").writeFileSync("pid", String(child.pid)); child.unref(); console.log('{"loops":[]}');`);
+    const left = new Loops("node leave.cjs", 5000);
+    left.view();
+    await left.settled();
+    const pid = Number(readFileSync("pid", "utf8"));
+    const alive = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    while (alive()) await new Promise(resolve => setTimeout(resolve, 20));
     // A NUL makes spawn throw instead of reporting an error later.
     const unlaunchable = new Loops("node a\0b");
     unlaunchable.view();
@@ -193,7 +201,7 @@ test("facts that make no sense are unreadable, and credentials in errors stay on
     writeFileSync("facts.json", JSON.stringify({ loops: [nightly({ error: "gate: token=inventedABC1234" })] }));
     writeFileSync("flood.cjs", `process.stdout.write("x".repeat(3_000_000));`);
     assert.equal((await answer("node flood.cjs")).note, "Can't check: node printed too much");
-    for (const line of ["node list.cjs", "node fail.cjs"]) assert.doesNotMatch(JSON.stringify(await answer(line)), /ghp_|invented/);
+    for (const line of ["node list.cjs", "node fail.cjs", "SCHED_TOKEN=inventedABC1234 node list.cjs"]) assert.doesNotMatch(JSON.stringify(await answer(line)), /ghp_|invented/);
   } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
 });
 
