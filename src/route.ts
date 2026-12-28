@@ -1,6 +1,7 @@
 export type RouteView =
   | "today"
   | "nursery"
+  | "loop"
   | "board"
   | "pulls"
   | "visualizer"
@@ -26,10 +27,12 @@ export interface Route {
   /** Nursery shows the selected pot or its time-lapse. */
   runId?: string;
   timeLapse?: boolean;
+  /** Only on the loop view: which one. */
+  loop?: string;
 }
 
 /**
- * The URL path for a screen: /today, /nursery, /nursery/:run, /nursery/:run/time-lapse, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
+ * The URL path for a screen: /today, /nursery, /nursery/:run, /nursery/:run/time-lapse, /loop/:name, /stats, /logs, /settings/:section, /board/:id, /board/:id/pulls, /board/:id/visualizer, /board/:id/chat, /board/:id/sandbox, /board/:id/card/:cardId.
  * `/` is not a screen: it opens whichever screen was viewed last, so a new tab picks up where you were.
  */
 export function formatRoute({
@@ -39,9 +42,12 @@ export function formatRoute({
   section,
   runId,
   timeLapse,
+  loop,
 }: Route): string {
   if (view === "nursery" && runId)
     return `/nursery/${encodeURIComponent(runId)}${timeLapse ? "/time-lapse" : ""}`;
+  if (view === "loop")
+    return loop ? `/loop/${encodeURIComponent(loop)}` : "/today";
   if (view === "settings") return `/settings/${section ?? "general"}`;
   if (
     view === "today" ||
@@ -86,6 +92,8 @@ export function parseRoute(path: string): Route | null {
       runId: parts[1],
       ...(parts.length === 3 && { timeLapse: true }),
     };
+  if (parts[0] === "loop" && parts[1] && parts.length === 2)
+    return { view: "loop", boardId: null, cardId: null, loop: parts[1] };
   if (parts[0] === "settings" && parts.length <= 2) {
     const section = settingsSections.find(
       (item) => item === (parts[1] ?? "general"),

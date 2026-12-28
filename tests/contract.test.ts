@@ -354,6 +354,21 @@ test("every route answers what the contract says", async () => {
           FAKE_GH_DIR: ghDir,
           TOPIARY_WT_BIN: "",
           TOPIARY_METRICS: "1",
+          // Prints the same for the list and for one loop, whatever arguments follow.
+          TOPIARY_LOOPS_COMMAND: "node -p process.env.LOOP_FACTS",
+          LOOP_FACTS: JSON.stringify({
+            loops: [],
+            name: "tidy",
+            about: "",
+            schedule: "daily",
+            zone: "UTC",
+            paused: false,
+            answers: "",
+            ends: "",
+            instructions: { path: "", text: "", hash: "", published: "" },
+            limits: { path: "", text: "" },
+            runs: [{ at: "2026-12-01T03:00:00Z", half: "", summary: "" }],
+          }),
         },
         stdio: ["ignore", "pipe", "pipe"],
       },
@@ -820,6 +835,12 @@ test("every route answers what the contract says", async () => {
       { ...on(L, P), json: { fingerprint: planned.fingerprint } },
       200,
     );
+
+    const loop = { params: { loop: "tidy" } };
+    await hit("GET /api/loops/:loop", loop, 200);
+    await hit("GET /api/loops/:loop", { params: { loop: "--all" } }, 404);
+    await hit("POST /api/loops/:loop", { ...loop, json: { action: "pause" } }, 200);
+    await hit("POST /api/loops/:loop", { ...loop, json: { action: "delete" } }, 400);
 
     // A run that blocks until it is stopped, seen meanwhile in the running list, the card lists and the metrics.
     const H = await create(L, "HANG-ME", { source: "contract" });

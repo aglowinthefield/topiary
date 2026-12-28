@@ -1,0 +1,1 @@
+- Each loop on Today opens its own page: what it does, its instructions, schedule, limits script and past runs. You can edit the instructions and schedule there, pause or resume it, and start a run.

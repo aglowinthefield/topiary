@@ -472,7 +472,7 @@ function ReviewFile({
   );
 }
 type Note = { kind: "comment"; comment: ReviewComment } | { kind: "form" };
-function useThemeType(): "light" | "dark" {
+export function useThemeType(): "light" | "dark" {
   const read = (): "light" | "dark" =>
     themeType(document.documentElement.dataset.theme);
   const [type, setType] = useState(read);
@@ -494,7 +494,7 @@ const diffFont = {
   "--diffs-font-size": "11.5px",
   "--diffs-line-height": "20px",
 } as CSSProperties;
-const diffSurface = {
+export const diffSurface = {
   ...diffFont,
   "--diffs-light-bg": "var(--code-background)",
   "--diffs-dark-bg": "var(--code-background)",
@@ -509,7 +509,7 @@ const diffSurface = {
   "--diffs-bg-selection-number-override":
     "color-mix(in srgb, var(--primary) 28%, var(--code-background))",
 } as CSSProperties;
-const diffCSS = `
+export const diffCSS = `
   pre, [data-diff], [data-code] { background-color: var(--code-background); }
   [data-line-type="change-addition"], [data-line-type="change-addition"] [data-column-number] { background-color: var(--diff-add); }
   [data-line-type="change-deletion"], [data-line-type="change-deletion"] [data-column-number] { background-color: var(--diff-remove); }

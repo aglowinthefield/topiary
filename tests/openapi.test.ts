@@ -376,6 +376,10 @@ const bodies: Partial<Record<Key, Examples>> = {
     valid: [{ status: "ready" }, { status: "ready", withDependencies: true }, { status: "ready", withDependencies: "yes" }, { status: "done", from: "triage" }],
     invalid: [{}, { status: "running" }, { status: "ready", from: "ready" }],
   },
+  "POST /api/loops/:loop": {
+    valid: [{ action: "pause" }, { action: "run" }, { action: "schedule", schedule: "" }, { action: "save", hash: "a".repeat(64), text: "File 5" }],
+    invalid: [{}, { action: "delete" }, { action: "schedule" }, { action: "schedule", schedule: "x".repeat(201) }, { action: "save", hash: "a", text: "" }, { action: "save", hash: "a".repeat(64), text: "x".repeat(30_001) }],
+  },
 };
 /** Routes whose body rules depend on the board, so no one example has a single verdict; their own test follows. */
 const boardDependent: Key[] = ["POST /api/boards/:board/cards/:card/approve"];
