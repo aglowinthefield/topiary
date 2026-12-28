@@ -273,6 +273,14 @@ export const discussionMessage = z.object({
   message: z.string(discussionRule).max(messageLimit, discussionRule),
 }).refine(input => input.message.trim() !== "" || input.attachmentIds.length > 0, discussionRule)
   .meta({ anyOf: [{ properties: { message: nonBlank } }, { required: ["attachmentIds"], properties: { attachmentIds: { minItems: 1 } } }] });
+const loopRule = rule("Unknown loop action");
+/** What the page of one loop can do to it. The command in TOPIARY_LOOPS_COMMAND checks the schedule and the text. */
+export const loopAction = z.discriminatedUnion("action", [
+  z.object({ action: z.enum(["pause", "resume", "restart", "run"]) }),
+  z.object({ action: z.literal("schedule"), schedule: z.string(rule("schedule must be text of at most 200 characters")).max(200, rule("schedule must be text of at most 200 characters")).describe("A systemd calendar expression, or empty for the loop's original schedule.") }),
+  z.object({ action: z.literal("save"), hash: fingerprint("hash must be the hash the instructions had"), text: z.string(rule("Instructions must be text of at most 30,000 characters")).max(30_000, rule("Instructions must be text of at most 30,000 characters")) }),
+], loopRule);
+export type LoopAction = z.infer<typeof loopAction>;
 const commentRule = rule("Invalid review comment");
 /** The lifecycle checks a draft's path length and line; the document carries both. */
 export const reviewComment = z.object({

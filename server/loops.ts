@@ -1,11 +1,14 @@
 import type { ChildProcess } from "node:child_process";
 import { z } from "zod";
-import type { LoopRow, LoopsView } from "../shared/api.js";
+import { loopFacts, type LoopDetail, type LoopRow, type LoopsView } from "../shared/api.js";
 import { killTree, spawnTree } from "./platform.js";
-import { redactSessionText } from "./secrets.js";
+import { HttpError } from "./router.js";
+import type { LoopAction } from "./schemas.js";
+import { redactSessionText, redactValue } from "./secrets.js";
 
 // Recurring agent loops run outside Topiary, on the machine's own timers. The command in TOPIARY_LOOPS_COMMAND prints
-// facts about them, and the rules here say what the facts mean, for Today and the Herdr sidebar alike.
+// facts about them, and the rules here say what the facts mean, for Today and the Herdr sidebar alike. The same command
+// shows and changes one loop when its name and an action follow, so where a loop's files live is its business.
 
 const time = z.iso.datetime({ offset: true }).nullable();
 /** What the command prints: one entry per loop, or two that share a name when a loop has two halves. */
@@ -55,8 +58,14 @@ const startGrace = minute;
 
 /** Far more than any list of loops, in characters. */
 const maxOutput = 1_000_000;
-/** The command ran and gave no usable answer; the message follows its name. */
-class CommandError extends Error {}
+/** Longer than any reason worth reading, in characters. More is dropped whole, as a cut could hide half a credential from redaction. */
+const maxSaid = 10_000;
+/** The command ran and gave no usable answer; the message follows its name. `said` is the end of its stderr. */
+class CommandError extends Error {
+  constructor(message: string, readonly said = "") { super(message); }
+}
+/** Saving instructions can push them to GitHub. */
+const actTimeout = 60_000;
 
 // A row speaks for its worst half. A half that is off or new stays behind a healthy one, in the detail.
 const worstFirst: LoopRow["kind"][] = ["unknown", "failed", "down", "missed", "running", "queued", "ok", "never", "off"];
@@ -136,7 +145,7 @@ export function loopsView(reading: LoopsReading | null, now: number): LoopsView 
 export class Loops {
   private reading: LoopsReading | null = null;
   private pending: Promise<void> | null = null;
-  private child: ChildProcess | null = null;
+  private children = new Set<ChildProcess>();
   private stopped = false;
   private argv: string[];
 
@@ -148,7 +157,7 @@ export class Loops {
   view(now = Date.now()): LoopsView | undefined {
     if (!this.argv.length) return undefined;
     if (!this.pending && !this.stopped && (!this.reading || now - this.reading.at >= readEvery))
-      this.pending = this.read().then(reading => { this.reading = reading; this.pending = null; this.child = null; });
+      this.pending = this.read().then(reading => { this.reading = reading; this.pending = null; });
     return loopsView(this.reading, now);
   }
 
@@ -158,7 +167,50 @@ export class Loops {
   /** Ends a reading in progress and starts no more. */
   shutdown(): void {
     this.stopped = true;
-    if (this.child) killTree(this.child, "SIGKILL");
+    for (const child of this.children) killTree(child, "SIGKILL");
+  }
+
+  /** One loop in full. */
+  async detail(name: string): Promise<LoopDetail> {
+    const loop = loopFacts.safeParse(await this.ask(name));
+    if (!loop.success) throw new HttpError(502, `${this.argv[0]} printed something other than a loop`);
+    const { runs, instructions, ...rest } = loop.data;
+    this.view();
+    if (!this.reading) await this.pending;
+    return {
+      // Known secrets only: what looks like a pasted one, `key=` say, is ordinary in a script and would hide all of it.
+      ...redactValue(rest),
+      // As they are, since a save would write the redaction into the file.
+      instructions,
+      runs: runs.map(run => ({ ...run, summary: redactSessionText(run.summary) })),
+      row: this.view()?.rows.find(row => row.name === name),
+    };
+  }
+
+  /** Changes one loop and answers with it as it is afterwards. */
+  async act(name: string, input: LoopAction): Promise<LoopDetail> {
+    if (input.action === "save") await this.ask(name, ["save", input.hash], input.text);
+    else await this.ask(name, input.action === "schedule" ? ["schedule", input.schedule] : [input.action]);
+    // A reading from before the change would show the old state for up to a minute.
+    await this.pending;
+    this.reading = null;
+    this.view();
+    await this.pending;
+    return this.detail(name);
+  }
+
+  /** Runs the command for one loop. Its reason for refusing is for whoever asked. */
+  private async ask(name: string, action: string[] = [], input?: string): Promise<unknown> {
+    if (!this.argv.length) throw new HttpError(404, "This server lists no loops");
+    // The name becomes an argument, so it can't be an option.
+    if (!/^[a-z0-9][a-z0-9-]*$/i.test(name)) throw new HttpError(404, "Loop not found");
+    try {
+      const out = await this.run([name, ...action], { input, timeoutMs: actTimeout });
+      return action.length ? undefined : JSON.parse(out);
+    } catch (error) {
+      const said = error instanceof CommandError ? error.said || `${this.argv[0]} ${error.message}` : `${this.argv[0]} couldn't answer`;
+      throw new HttpError(error instanceof CommandError && error.said ? 400 : 502, redactSessionText(said));
+    }
   }
 
   /** Never rejects: what goes wrong becomes the reading's error. */
@@ -179,32 +231,37 @@ export class Loops {
   }
 
   /**
-   * The command's output. Its stderr is dropped, since it can hold credentials, but the reading lasts while
-   * something it started holds either pipe, so the deadline can end that too.
+   * The command's output. Its stderr can hold credentials, so it leaves here only on the error. The run lasts
+   * while something it started holds either pipe, so the deadline can end that too.
    */
-  private run(): Promise<string> {
+  private run(more: string[] = [], { input, timeoutMs = this.timeoutMs }: { input?: string; timeoutMs?: number } = {}): Promise<string> {
     return new Promise((resolve, reject) => {
       const [bin, ...args] = this.argv;
-      const child = this.child = spawnTree(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-      child.stderr?.resume();
-      let stdout = "";
+      const child = spawnTree(bin, [...args, ...more], { stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+      this.children.add(child);
+      // A command that refuses before it has read the text closes the pipe.
+      child.stdin?.on("error", () => {}).end(input);
+      let stdout = "", stderr = "";
+      child.stderr?.setEncoding("utf8").on("data", (chunk: string) => { if (stderr.length < maxSaid) stderr += chunk; });
       const fail = (why: string) => {
         clearTimeout(timer);
+        this.children.delete(child);
         try { killTree(child, "SIGKILL"); } catch { /* Already gone. */ }
         // A process that left the group would hold the pipes open; answer without waiting for `close`.
         child.stdout?.destroy(); child.stderr?.destroy();
         reject(new CommandError(why));
       };
-      const timer = setTimeout(() => fail(`took over ${this.timeoutMs / 1000} seconds`), this.timeoutMs);
+      const timer = setTimeout(() => fail(`took over ${timeoutMs / 1000} seconds`), timeoutMs);
       child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
         if (stdout.length + chunk.length > maxOutput) fail("printed too much");
         else stdout += chunk;
       });
-      child.once("error", error => { clearTimeout(timer); reject(error); });
+      child.once("error", error => { clearTimeout(timer); this.children.delete(child); reject(error); });
       child.once("close", code => {
         clearTimeout(timer);
+        this.children.delete(child);
         if (code === 0) resolve(stdout);
-        else reject(new CommandError(`exited ${code ?? "early"}`));
+        else reject(new CommandError(`exited ${code ?? "early"}`, stderr.length >= maxSaid ? "" : stderr.trim()));
       });
     });
   }

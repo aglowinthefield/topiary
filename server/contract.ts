@@ -23,6 +23,7 @@ import {
   fingerprint,
   humanCheck,
   logsAfterPattern,
+  loopAction,
   maxSuggestedPath,
   newCard,
   newCardOnly,
@@ -72,6 +73,7 @@ import {
   mergeFailure,
   modelList,
   nurseryRun,
+  loopDetail,
   nurseryTrail,
   ok,
   pullRequestMerged,
@@ -229,6 +231,8 @@ export const api = {
   "GET /api/nursery/:run": { responses: { 200: nurseryTrail } },
   "GET /api/running": { responses: { 200: z.array(runningItem) } },
   "GET /api/running/view": { responses: { 200: runningView } },
+  "GET /api/loops/:loop": { responses: { 200: loopDetail } },
+  "POST /api/loops/:loop": { body: loopAction, responses: { 200: loopDetail } },
   "GET /api/stats": {
     query: {
       days: z

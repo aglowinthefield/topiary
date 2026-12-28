@@ -700,6 +700,42 @@ const loopsView = z.strictObject({
 });
 export type LoopsView = z.infer<typeof loopsView>;
 
+/** What one loop is and does, as `TOPIARY_LOOPS_COMMAND NAME` prints it (docs/server.md#loops). */
+export const loopFacts = z.object({
+  name: z.string(),
+  about: z.string(),
+  /** Its systemd calendar expression, in the server's time zone. */
+  schedule: z.string(),
+  zone: z.string(),
+  paused: z.boolean(),
+  /** The halves its off rule stopped, and whether they can be restarted. */
+  stopped: z.array(z.string()),
+  restarts: z.boolean(),
+  /** Where you answer it, and when it ends by itself; "" when nothing says. */
+  answers: z.string(),
+  ends: z.string(),
+  instructions: z.object({
+    path: z.string(),
+    text: z.string(),
+    /** Sent back with an edit, so it can't overwrite a newer text. */
+    hash: z.string(),
+    /** The GitHub repository a save is pushed to, or "". */
+    published: z.string(),
+  }),
+  /** The script that enforces its limits. */
+  limits: z.object({ path: z.string(), text: z.string() }),
+  /** Finished runs, newest first. */
+  runs: z.array(
+    z.object({ at: z.string(), half: z.string(), summary: z.string() }),
+  ),
+});
+export const loopDetail = z.strictObject({
+  ...loopFacts.shape,
+  /** Its row on Today, when the list could be read. */
+  row: loopRow.optional(),
+});
+export type LoopDetail = z.infer<typeof loopDetail>;
+
 /** Every board's running view (`runningView` in shared/card-state.ts), for `topiary running` and the Herdr sidebar. */
 export const runningView = z.strictObject({
   /** Only when the server has a TOPIARY_LOOPS_COMMAND. */

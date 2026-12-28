@@ -2276,6 +2276,468 @@
         }
       }
     },
+    "/api/loops/{loop}": {
+      "get": {
+        "parameters": [
+          {
+            "name": "loop",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "about": {
+                      "type": "string"
+                    },
+                    "schedule": {
+                      "type": "string"
+                    },
+                    "zone": {
+                      "type": "string"
+                    },
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "stopped": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "restarts": {
+                      "type": "boolean"
+                    },
+                    "answers": {
+                      "type": "string"
+                    },
+                    "ends": {
+                      "type": "string"
+                    },
+                    "instructions": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "hash": {
+                          "type": "string"
+                        },
+                        "published": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "text",
+                        "hash",
+                        "published"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string"
+                          },
+                          "half": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "half",
+                          "summary"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "row": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "unknown",
+                            "failed",
+                            "down",
+                            "missed",
+                            "running",
+                            "queued",
+                            "ok",
+                            "never",
+                            "off"
+                          ]
+                        },
+                        "tone": {
+                          "type": "string",
+                          "enum": [
+                            "wrong",
+                            "you",
+                            "quiet"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "also": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "kind",
+                        "tone",
+                        "state",
+                        "also",
+                        "detail"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "about",
+                    "schedule",
+                    "zone",
+                    "paused",
+                    "stopped",
+                    "restarts",
+                    "answers",
+                    "ends",
+                    "instructions",
+                    "limits",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "parameters": [
+          {
+            "name": "loop",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "pause",
+                          "resume",
+                          "restart",
+                          "run"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "schedule"
+                      },
+                      "schedule": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "A systemd calendar expression, or empty for the loop's original schedule."
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "schedule"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "save"
+                      },
+                      "hash": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "text": {
+                        "type": "string",
+                        "maxLength": 30000
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "hash",
+                      "text"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "about": {
+                      "type": "string"
+                    },
+                    "schedule": {
+                      "type": "string"
+                    },
+                    "zone": {
+                      "type": "string"
+                    },
+                    "paused": {
+                      "type": "boolean"
+                    },
+                    "stopped": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "restarts": {
+                      "type": "boolean"
+                    },
+                    "answers": {
+                      "type": "string"
+                    },
+                    "ends": {
+                      "type": "string"
+                    },
+                    "instructions": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "hash": {
+                          "type": "string"
+                        },
+                        "published": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "text",
+                        "hash",
+                        "published"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "text"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "runs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "at": {
+                            "type": "string"
+                          },
+                          "half": {
+                            "type": "string"
+                          },
+                          "summary": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "at",
+                          "half",
+                          "summary"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "row": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "unknown",
+                            "failed",
+                            "down",
+                            "missed",
+                            "running",
+                            "queued",
+                            "ok",
+                            "never",
+                            "off"
+                          ]
+                        },
+                        "tone": {
+                          "type": "string",
+                          "enum": [
+                            "wrong",
+                            "you",
+                            "quiet"
+                          ]
+                        },
+                        "state": {
+                          "type": "string"
+                        },
+                        "also": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "kind",
+                        "tone",
+                        "state",
+                        "also",
+                        "detail"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "about",
+                    "schedule",
+                    "zone",
+                    "paused",
+                    "stopped",
+                    "restarts",
+                    "answers",
+                    "ends",
+                    "instructions",
+                    "limits",
+                    "runs"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats": {
       "get": {
         "parameters": [

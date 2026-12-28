@@ -94,6 +94,7 @@ import { Statistics } from "./statistics.js";
 import { LocalMerges } from "./local-merges.js";
 import { RepoBadge } from "./repo-badge.js";
 import { Timelapse } from "./timelapse/timelapse.js";
+import { LoopPage } from "./loop-page.js";
 import { Nursery } from "./nursery.js";
 import { Today } from "./today.js";
 import { Setup } from "./setup.js";
@@ -754,6 +755,7 @@ export function App() {
     runId?: string;
     timeLapse?: boolean;
   }>({ runId: initialRoute?.runId, timeLapse: initialRoute?.timeLapse });
+  const [loopName, setLoopName] = useState(initialRoute?.loop);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(
     () => initialRoute?.section ?? "general",
   );
@@ -1227,6 +1229,7 @@ export function App() {
       cardId: selected,
       section: settingsSection,
       ...nursery,
+      loop: loopName,
     });
     if (path === location.pathname) {
       // Already canonical, so the next change is a real navigation and gets its own history entry.
@@ -1243,7 +1246,7 @@ export function App() {
       history.replaceState(null, "", path);
     else history.pushState(null, "", path);
     firstSync.current = false;
-  }, [view, boardId, selected, routeTick, settingsSection, nursery]);
+  }, [view, boardId, selected, routeTick, settingsSection, nursery, loopName]);
   useEffect(() => {
     previousView.current = view;
   }, [view]);
@@ -1253,6 +1256,7 @@ export function App() {
       if (!route) return;
       setView(route.view);
       setNursery({ runId: route.runId, timeLapse: route.timeLapse });
+      setLoopName(route.loop);
       if (route.section) setSettingsSection(route.section);
       if (route.boardId && route.boardId !== boardId) {
         if (!boards.some((item) => item.id === route.boardId)) return;
@@ -1376,7 +1380,7 @@ export function App() {
           reopenCard(next as Card[]);
           return;
         }
-        if (!boardId || view === "nursery") {
+        if (!boardId || view === "nursery" || view === "loop") {
           await listBoards();
           return;
         }
@@ -1421,7 +1425,7 @@ export function App() {
   // 12% to nothing, which looks like the page going from 88% to full opacity. Animating the page's
   // <main> gives all of it its own compositor layer, and the operator saw that fade reveal from a
   // corner (suspected tile-by-tile layer painting in the webview; not reproduced in Chromium).
-  const pageKey = `${view}:${view === "settings" || view === "today" || view === "nursery" || view === "stats" || view === "logs" ? "" : (boardId ?? "")}`;
+  const pageKey = `${view}:${view === "loop" ? loopName : view === "settings" || view === "today" || view === "nursery" || view === "stats" || view === "logs" ? "" : (boardId ?? "")}`;
   const shownPageKey = useRef<string | null>(null);
   const pageFadeVeil = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -2602,6 +2606,11 @@ export function App() {
           )}
         </main>
       )}
+      {view === "loop" && loopName && (
+        <main className="page-fade min-w-0 flex-1">
+          <LoopPage key={loopName} name={loopName} />
+        </main>
+      )}
       {view === "stats" && (
         <main className="page-fade min-w-0 flex-1">
           <Statistics boards={boards} />
@@ -2744,6 +2753,7 @@ export function App() {
           (view === "chat" && !!currentBoard) ||
           (view === "sandbox" && !!currentBoard) ||
           view === "nursery" ||
+          view === "loop" ||
           view === "stats" ||
           view === "logs" ||
           view === "settings" ||

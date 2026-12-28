@@ -397,6 +397,8 @@ const routes = routeTable([
     const boards = board.listBoards();
     send(res, 200, { ...runningView(running(), visibleCards(boards), boards), loops: loops.view() });
   }),
+  route("GET", "/api/loops/:loop", {}, async ({ res, params }) => send(res, 200, await loops.detail(params.loop))),
+  route("POST", "/api/loops/:loop", {}, async ({ res, params, body }) => send(res, 200, await loops.act(params.loop, await body()))),
   route("GET", "/api/stats", {}, ({ res, query }) => {
     const days = statsRange(query.get("days"));
     const repo = query.get("repo");

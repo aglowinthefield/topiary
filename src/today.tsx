@@ -19,6 +19,7 @@ import type { LoopsView, RunningView } from "../shared/api.js";
 import { api, CardDraft, date, type Created } from "./api.js";
 import { formatCost } from "./usage.js";
 import { repoName } from "./repo-appearance.js";
+import { formatRoute, visit } from "./route.js";
 import {
   laneName,
   needsYouLabels,
@@ -211,7 +212,7 @@ export function Today({
   );
 }
 
-/** Recurring agent loops on the server's machine, when it lists them. Read-only: their timers are outside Topiary. */
+/** Recurring agent loops on the server's machine, when it lists them. Each opens its own page. */
 function Loops() {
   const [loops, setLoops] = useState<LoopsView>();
   useEffect(() => {
@@ -252,7 +253,18 @@ function Loops() {
                   {loop.kind === "running" && (
                     <Grow offset={spread(loop.name)} />
                   )}
-                  {loop.name}
+                  <a
+                    href={formatRoute({
+                      view: "loop",
+                      boardId: null,
+                      cardId: null,
+                      loop: loop.name,
+                    })}
+                    onClick={visit}
+                    className="hover:underline"
+                  >
+                    {loop.name}
+                  </a>
                 </span>
               }
               meta={

@@ -87,9 +87,20 @@ To keep a service up to date, see [Upgrading](upgrading.md#a-service-updates-its
 
 ## Loops
 
-Today can list agent jobs that run on this machine's own timers, such as a nightly triage: when each last finished and runs next, whether it is running, failed or missed its run, and how many answers it waits for. The list is read-only.
+Today can list agent jobs that run on this machine's own timers, such as a nightly triage: when each last finished and runs next, whether it is running, failed or missed its run, and how many answers it waits for. Each opens a page with its schedule, instructions, limits script and past runs, where you can edit the instructions and schedule, pause or resume it, and start a run.
 
 Set `TOPIARY_LOOPS_COMMAND` in the server's environment. It is split on spaces and runs without a shell, as the server's user, at most once a minute, when something asks for `GET /api/running/view`: Today, Nursery, `topiary running` or the Herdr panel. Restart the server after changing it. It prints `{"loops": [...]}` within 20 seconds, with the fields listed in [`server/loops.ts`](../server/loops.ts). Without the variable, nothing runs and the section isn't there.
+
+For one loop's page, the server runs the same command with the loop's name after it, and then an action. A refusal exits with an error and says why on stderr, which the page shows. Each has 60 seconds.
+
+| Arguments after the command | Does |
+| --- | --- |
+| `NAME` | Prints one loop as JSON, with the fields of `loopFacts` in [`shared/api.ts`](../shared/api.ts) |
+| `NAME pause`, `NAME resume` | Stops or starts its timer |
+| `NAME restart` | Turns on again what its off rule stopped |
+| `NAME run` | Starts a run now and returns without waiting for it |
+| `NAME schedule WHEN` | Sets a systemd calendar expression; an empty one restores the original |
+| `NAME save HASH` | Replaces its instructions with stdin, only if they still have the hash that `NAME` printed |
 
 ## Windows
 
