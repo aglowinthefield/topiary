@@ -363,6 +363,8 @@ test("every route answers what the contract says", async () => {
             schedule: "daily",
             zone: "UTC",
             paused: false,
+            stopped: [],
+            restarts: true,
             answers: "",
             ends: "",
             instructions: { path: "", text: "", hash: "", published: "" },

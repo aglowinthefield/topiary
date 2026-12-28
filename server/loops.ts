@@ -58,7 +58,7 @@ const startGrace = minute;
 
 /** Far more than any list of loops, in characters. */
 const maxOutput = 1_000_000;
-/** Longer than any reason worth reading, in characters. */
+/** Longer than any reason worth reading, in characters. More is dropped whole, as a cut could hide half a credential from redaction. */
 const maxSaid = 10_000;
 /** The command ran and gave no usable answer; the message follows its name. `said` is the end of its stderr. */
 class CommandError extends Error {
@@ -174,9 +174,13 @@ export class Loops {
   async detail(name: string): Promise<LoopDetail> {
     const loop = loopFacts.safeParse(await this.ask(name));
     if (!loop.success) throw new HttpError(502, `${this.argv[0]} printed something other than a loop`);
-    const { runs, ...rest } = loop.data;
+    const { runs, limits, ...rest } = loop.data;
+    this.view();
+    if (!this.reading) await this.pending;
     return {
       ...rest,
+      // The instructions go out as they are: a save would write the redaction into the file.
+      limits: { ...limits, text: redactSessionText(limits.text) },
       runs: runs.map(run => ({ ...run, summary: redactSessionText(run.summary) })),
       row: this.view()?.rows.find(row => row.name === name),
     };
@@ -256,7 +260,7 @@ export class Loops {
         clearTimeout(timer);
         this.children.delete(child);
         if (code === 0) resolve(stdout);
-        else reject(new CommandError(`exited ${code ?? "early"}`, stderr.trim()));
+        else reject(new CommandError(`exited ${code ?? "early"}`, stderr.length > maxSaid ? "" : stderr.trim()));
       });
     });
   }

@@ -39,19 +39,25 @@ export function LoopPage({ name }: { name: string }) {
   const [error, setError] = useState("");
   const [stale, setStale] = useState("");
   const [busy, setBusy] = useState(false);
-  // An answer that was asked for before a change would show the page as it was.
-  const changes = useRef(0);
+  // An answer that was asked for before or during a change would show the page as it was.
+  const changes = useRef({ count: 0, open: false });
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      const asked = changes.current;
+      const asked = changes.current.count;
+      const current = () =>
+        !controller.signal.aborted &&
+        !changes.current.open &&
+        asked === changes.current.count;
       try {
         const next = await api<LoopDetail>(path, { signal: controller.signal });
-        if (asked === changes.current) setLoop(next);
-        setStale("");
+        if (current()) {
+          setLoop(next);
+          setStale("");
+        }
       } catch (failure) {
-        if (!controller.signal.aborted) setStale((failure as Error).message);
+        if (current()) setStale((failure as Error).message);
       }
       if (!controller.signal.aborted)
         timer = setTimeout(() => void poll(), 10_000);
@@ -63,7 +69,7 @@ export function LoopPage({ name }: { name: string }) {
     };
   }, [path]);
   const send: Send = async (body) => {
-    changes.current++;
+    changes.current = { count: changes.current.count + 1, open: true };
     setBusy(true);
     setError("");
     try {
@@ -72,12 +78,13 @@ export function LoopPage({ name }: { name: string }) {
         body: JSON.stringify(body),
       });
       setLoop(next);
+      setStale("");
       return true;
     } catch (failure) {
       setError((failure as Error).message);
       return false;
     } finally {
-      changes.current++;
+      changes.current.open = false;
       setBusy(false);
     }
   };
@@ -89,7 +96,8 @@ export function LoopPage({ name }: { name: string }) {
   }, []);
   const row = stale ? undefined : loop?.row;
   const running = row?.kind === "running" || row?.kind === "queued";
-  const ended = row?.kind === "off" && !loop?.paused;
+  const ended =
+    !!loop?.stopped.length && (loop.stopped.length > 1 || !loop.restarts);
   return (
     <div ref={top}>
       <PageHeader
@@ -103,7 +111,7 @@ export function LoopPage({ name }: { name: string }) {
             Today
           </a>
         }
-        below={loop && <State loop={loop} row={row} />}
+        below={loop && <State loop={loop} row={row} ended={ended} />}
         actions={
           loop && (
             <>
@@ -122,17 +130,26 @@ export function LoopPage({ name }: { name: string }) {
                 <Play />
                 {running ? "Running" : "Run now"}
               </Button>
-              <Button
-                disabled={busy}
-                onClick={() =>
-                  void send({
-                    action: loop.paused || ended ? "resume" : "pause",
-                  })
-                }
-              >
-                {loop.paused || ended ? <RotateCw /> : <Pause />}
-                {loop.paused || ended ? "Resume" : "Pause"}
-              </Button>
+              {loop.restarts && loop.stopped.length > 0 && (
+                <Button
+                  disabled={busy}
+                  onClick={() => void send({ action: "restart" })}
+                >
+                  <RotateCw />
+                  Restart {loop.stopped.join(" and ")}
+                </Button>
+              )}
+              {!ended && (
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void send({ action: loop.paused ? "resume" : "pause" })
+                  }
+                >
+                  {loop.paused ? <RotateCw /> : <Pause />}
+                  {loop.paused ? "Resume" : "Pause"}
+                </Button>
+              )}
             </>
           )
         }
@@ -209,7 +226,17 @@ export function LoopPage({ name }: { name: string }) {
   );
 }
 
-function State({ loop, row }: { loop: LoopDetail; row?: LoopRow }) {
+function State({
+  loop,
+  row,
+  ended,
+}: {
+  loop: LoopDetail;
+  row?: LoopRow;
+  ended: boolean;
+}) {
+  if (ended && row?.kind !== "running")
+    return <span>Stopped by its off rule</span>;
   if (loop.paused && row?.kind !== "running") return <span>Paused</span>;
   if (!row) return <span>{scheduleText(loop.schedule)}</span>;
   return (
@@ -242,7 +269,8 @@ function Schedule({
   send: Send;
 }) {
   const [editing, setEditing] = useState(false);
-  const simple = parseSchedule(loop.schedule);
+  // The form keeps the shape it opened with, whatever a later reading says.
+  const [simple, setSimple] = useState(() => parseSchedule(loop.schedule));
   const [day, setDay] = useState<LoopDay>("");
   const [time, setTime] = useState("");
   const [expression, setExpression] = useState("");
@@ -255,8 +283,10 @@ function Schedule({
           <Button
             size="sm"
             onClick={() => {
-              setDay(simple?.day ?? "");
-              setTime(simple?.time ?? "");
+              const now = parseSchedule(loop.schedule);
+              setSimple(now);
+              setDay(now?.day ?? "");
+              setTime(now?.time ?? "");
               setExpression(loop.schedule);
               setEditing(true);
             }}
@@ -359,6 +389,17 @@ function Instructions({
     }
   });
   const [reviewing, setReviewing] = useState(false);
+  const saved = (sent: Draft) => {
+    setDraft(null);
+    setReviewing(false);
+    try {
+      // This page may have been left and opened again, with a newer edit, while the save ran.
+      if (sessionStorage.getItem(key) === JSON.stringify(sent))
+        sessionStorage.removeItem(key);
+    } catch {
+      /* Nothing was stored. */
+    }
+  };
   const change = (next: Draft | null) => {
     setDraft(next);
     try {
@@ -446,12 +487,12 @@ function Instructions({
                         text: draft.text,
                       })
                     )
-                      change(null);
+                      saved(draft);
                   }}
                 >
                   {published ? "Save and publish" : "Save instructions"}
                 </Button>
-                <Button onClick={() => setReviewing(false)}>
+                <Button disabled={busy} onClick={() => setReviewing(false)}>
                   Keep editing
                 </Button>
               </>

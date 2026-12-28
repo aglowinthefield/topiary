@@ -708,6 +708,9 @@ export const loopFacts = z.object({
   schedule: z.string(),
   zone: z.string(),
   paused: z.boolean(),
+  /** The halves its off rule stopped, and whether they can be restarted. */
+  stopped: z.array(z.string()),
+  restarts: z.boolean(),
   /** Where you answer it, and when it ends by itself; "" when nothing says. */
   answers: z.string(),
   ends: z.string(),

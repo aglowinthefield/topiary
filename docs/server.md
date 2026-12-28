@@ -97,6 +97,7 @@ For one loop's page, the server runs the same command with the loop's name after
 | --- | --- |
 | `NAME` | Prints one loop as JSON, with the fields of `loopFacts` in [`shared/api.ts`](../shared/api.ts) |
 | `NAME pause`, `NAME resume` | Stops or starts its timer |
+| `NAME restart` | Turns on again what its off rule stopped |
 | `NAME run` | Starts a run now and returns without waiting for it |
 | `NAME schedule WHEN` | Sets a systemd calendar expression; an empty one restores the original |
 | `NAME save HASH` | Replaces its instructions with stdin, only if they still have the hash that `NAME` printed |
