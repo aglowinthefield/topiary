@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { command, killTree, posixShell, spawnTree, windowsCommandLine, worktrunkVersion } from "../server/platform.js";
+import { command, killTree, posixShell, spawnTree, windowsCommandLine, windowsTerminalAlias, worktrunkVersion } from "../server/platform.js";
 
 async function withDir(fn: (dir: string) => void | Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "topiary-platform-"));
@@ -78,6 +78,16 @@ test("on Windows an .exe on PATH is resolved and an unknown name is left alone",
       command("nope", [], "win32", { PATH: dir, PATHEXT: ".EXE" }),
       ["nope", []],
     );
+  }));
+
+// The real alias is a link Node can't follow, so existsSync says it isn't there. A link to nothing behaves the same.
+test("on Windows the Windows Terminal alias is recognised though Node cannot follow it", () =>
+  withDir((dir) => {
+    const apps = join(dir, "WindowsApps"), alias = join(apps, "wt.EXE");
+    mkdirSync(apps);
+    symlinkSync(join(dir, "missing"), alias, "junction");
+    assert.equal(existsSync(alias), false);
+    assert.equal(windowsTerminalAlias("wt", "win32", { PATH: apps, PATHEXT: ".EXE" }), true);
   }));
 
 // Windows Terminal's `wt.exe` app alias opens a dialog for `--version`, so Topiary must not run it to ask.
