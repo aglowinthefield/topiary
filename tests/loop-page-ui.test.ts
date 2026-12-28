@@ -15,8 +15,9 @@ after(async () => { await browser?.close(); await server?.close(); });
 
 const row = { name: "tidy", kind: "ok", tone: "quiet", state: "Finished 6h ago", also: "next in 16h", detail: [] };
 /** Today with one loop whose changes the fake server applies. `refuse` makes the next change fail. */
-async function open(first = detail()) {
+async function open(first = detail(), clock = false) {
   const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  if (clock) await page.clock.install();
   const state = { loop: first as Record<string, unknown>, sent: [] as Record<string, string>[], refuse: "", hold: null as Promise<void> | null };
   await page.route("**/api/**", async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
@@ -108,8 +109,9 @@ test("a loop its off rule stopped says so, and offers a restart only when it can
 });
 
 test("a reading asked for during a change doesn't undo it when it lands afterwards", async () => {
-  const { page, state } = await open();
+  const { page, state } = await open(detail(), true);
   try {
+    await button(page, "Pause").waitFor();
     let answer = () => {}, change = () => {};
     const held = new Promise<void>(resolve => { answer = resolve; });
     state.hold = new Promise(resolve => { change = resolve; });
@@ -119,16 +121,17 @@ test("a reading asked for during a change doesn't undo it when it lands afterwar
       await held;
       await route.fulfill({ json: old });
     });
-    // The page asks every 10 seconds, so this change is open when it next does.
     const asked = page.waitForRequest(request => request.method() === "GET" && request.url().endsWith("/api/loops/tidy"));
     await button(page, "Pause").click();
+    await page.locator("button:disabled", { hasText: "Pause" }).waitFor();
+    await page.clock.runFor(10_000);
     await asked;
     change();
     await button(page, "Resume").waitFor();
     const landed = page.waitForResponse(response => response.request().method() === "GET" && response.url().endsWith("/api/loops/tidy"));
     answer();
     await (await landed).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.clock.runFor(100);
     assert.ok(await button(page, "Resume").isVisible());
   } finally { await page.close(); }
 });
