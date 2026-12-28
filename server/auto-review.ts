@@ -32,7 +32,7 @@ import {
   planCatchUp,
 } from "./catch-up.js";
 import { fetchOrigin } from "./github.js";
-import { fenceRoles } from "./fences.js";
+import { fenceRoles } from "../shared/fences.js";
 import {
   bySeverity,
   findingsMarkdown,

@@ -1,3 +1,5 @@
+import { fenceRoles } from "../shared/fences.js";
+
 /**
  * Topiary's own markdown links (`![shot.png](/api/boards/…/attachments/ID)` from `topiary attach`, chat images) are
  * relative to the local Topiary server, so GitHub cannot load them: they render as broken images or dead links. Topiary
@@ -25,6 +27,57 @@ export function githubMarkdown(text: string): string {
     return image
       ? `_Screenshot ${name}: attachment kept in Topiary_`
       : `${name} (attachment kept in Topiary)`;
+  });
+}
+
+/** The files at the root of a GitHub branch or commit, with the commit it is at; null when it doesn't exist. */
+export type FolderFiles = (repo: string, ref: string) => Promise<{ commit: string; names: string[] } | null>;
+
+const maxFolders = 5;
+
+/** The GitHub branches and commits under `owner` that `report` links to outside code, or null when one can't be read whole. */
+function linkedFolders(report: string, owner: string): { repo: string; ref: string }[] | null {
+  const lines = report.split("\n"), roles = fenceRoles(lines);
+  const prose = lines.filter((_, i) => roles[i] === null).join("\n").replace(TOKEN, (match, _image, label: string | undefined) => label === undefined ? "\n" : match);
+  const folders = new Map<string, { repo: string; ref: string }>();
+  for (const [, repo, path, cut] of prose.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/([^\s<>()[\]"'\x60|]+)([(['"]?)/g)) {
+    if (repo.split("/")[0].toLowerCase() !== owner.toLowerCase()) continue;
+    // The name goes on past what Markdown lets us tell apart, as in v1(ios); reading v1 instead could be another branch.
+    if (cut) return null;
+    let ref: string;
+    try { ref = decodeURIComponent(path.replace(/[?#].*$/, "").replace(/[.,;:!*]+$/, "").replace(/\/+$/, "")); } catch { return null; }
+    // Characters Git allows in no ref, which GitHub would read as an expression such as main~1 or main:folder.
+    if (!ref || /[\s~^:?*[\\]|\.\.|@\{/.test(ref)) return null;
+    folders.set(`${repo} ${ref}`, { repo, ref });
+  }
+  return folders.size > maxFolders ? null : [...folders.values()];
+}
+
+/**
+ * `text` with the attachments the run also published given their https links. An agent can publish its screenshots and
+ * still report them as attachments beside one link to the evidence branch (card 20e1ce23), which leaves the pull request
+ * without images. Only branches its final `report` links to under the repository's own GitHub `owner` are read. An
+ * attachment is linked, pinned to the commit, when exactly one of them holds its exact file name. If any of them can't
+ * be read, none is linked, because the name might be in that one too.
+ */
+export async function linkPublishedFiles(text: string, report: string, owner: string | undefined, folderFiles: FolderFiles): Promise<string> {
+  const folders = owner && text.includes("/attachments/") ? linkedFolders(report, owner) : null;
+  if (!folders?.length) return text;
+  const links = new Map<string, string[]>();
+  try {
+    for (const { repo, ref } of folders) {
+      const found = await folderFiles(repo, ref);
+      if (!found) return text;
+      for (const name of found.names)
+        links.set(name, [...(links.get(name) ?? []), `https://github.com/${repo}/blob/${found.commit}/${encodeURIComponent(name)}?raw=true`]);
+    }
+  } catch (error) {
+    console.error(`Could not list the screenshots a run published: ${error instanceof Error ? error.message : String(error)}`);
+    return text;
+  }
+  return text.replace(TOKEN, (match, image: string | undefined, label: string | undefined) => {
+    const urls = links.get(label?.replace(/\x60/g, "").trim() ?? "");
+    return urls?.length === 1 ? `${image}[${label}](${urls[0]})` : match;
   });
 }
 

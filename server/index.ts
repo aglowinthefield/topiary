@@ -41,6 +41,7 @@ import { attachmentPath, attachmentsPrompt, removeAttachmentFiles, removeCardAtt
 import { PullRequestFeed } from "./pull-request-feed.js";
 import { cardHistory } from "./card-history.js";
 import { GitHub, GitHubSync, StaleMergeError, detectGithubIntegration, mergeMethodOf, mergePullRequest } from "./github.js";
+import { githubRepo } from "./github-url.js";
 import { acquireLock } from "./lock.js";
 import { parseDiff } from "../src/diff-lines.js";
 import { parseModelList, piModelArgs, validateAgentModels } from "../shared/agent-models.js";
@@ -113,7 +114,7 @@ integration.startHookFix = (op, hook) => worker.finishHookFailure(op, hook);
 integration.startConflictRepair = (card, why) => worker.start(card, { kind: "conflict-repair", why });
 // github-pr boards: the PR draft and the repository's hooks run when a run reaches Review, so Approve only pushes.
 const readiness = new Readiness(board, integration, {
-  draft: (card, run, onProgress, signal) => draftPullRequest({ card, run, worktree: run.worktree!, diff: chars => integration.draftDiff(card, chars), piBin,
+  draft: (card, run, onProgress, signal) => draftPullRequest({ card, run, worktree: run.worktree!, diff: chars => integration.draftDiff(card, chars), owner: githubRepo(board.boardForRepo(card.repo)?.remoteUrl)?.split("/")[0], folderFiles: (repo, ref) => github.folderFiles(repo, ref), piBin,
     models: piModelArgs(board.agentModelFor(card.repo, "draft")), onProgress, signal }),
   sendBack: (_card, error, op) => worker.finishHookFailure(op, "sha" in error
     ? { source: "push", sha: error.sha, output: error.output }

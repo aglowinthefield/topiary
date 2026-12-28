@@ -1,0 +1,1 @@
+- Pull requests Topiary drafts no longer leave TODOs it could settle. Screenshots the agent published show as images even when its report linked only their folder, an unknown issue number leaves no line behind, and work that wasn't done is stated as a known gap. If the description needs something only you know, the card asks you before the pull request opens.

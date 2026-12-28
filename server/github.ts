@@ -451,6 +451,14 @@ export class GitHub {
     if (failure) throw new Error(`gh api graphql failed: ${failure.stderr?.trim().slice(0, 1000) || failure.reason || "no reason given"}`);
     throw new Error(out ? `GitHub returned no data: ${messages(out.errors) || "it gave no errors either"}` : `GitHub's response could not be read as JSON (${stdout.length} bytes)`);
   }
+  /** The files at the root of `ref` (a branch or commit) in `repo`, with the commit it is at; null when there is no such ref. */
+  async folderFiles(repo: string, ref: string): Promise<{ commit: string; names: string[] } | null> {
+    const [owner, name] = repo.split("/");
+    const query = "query($owner: String!, $name: String!, $ref: String!) { repository(owner: $owner, name: $name) { object(expression: $ref) { ... on Commit { oid tree { entries { name type } } } } } }";
+    const { data } = await this.graphql<{ repository: { object: { oid?: string; tree?: { entries: { name: string; type: string }[] } } | null } | null }>(["-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `ref=${ref}`]);
+    const commit = data.repository?.object;
+    return commit?.oid && commit.tree ? { commit: commit.oid, names: commit.tree.entries.filter(entry => entry.type === "blob").map(entry => entry.name) } : null;
+  }
   /**
    * Several PRs in one GraphQL call, each by number or by head branch (the newest PR from it), with everything a sync
    * needs. Each result is the PR, undefined when no PR has that branch, or the error GitHub gave for that lookup alone:

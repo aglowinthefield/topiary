@@ -1,4 +1,5 @@
 import type { SemanticTitleRules } from "../shared/api.js";
+import { fenceRoles } from "../shared/fences.js";
 
 /**
  * The semantic-PR title rules a repository enforces, read from its amannn/action-semantic-pull-request workflow,
@@ -21,6 +22,28 @@ export const defaultSemanticTypes = [
   "chore",
   "revert",
 ];
+
+// A marked operator TODO anywhere, or a TODO standing where text should be: opening a line (after any heading, list,
+// checkbox or the creator icon), sentence, label or table cell. Prose that names the operator marker without code
+// formatting counts too: holding that draft costs a look, and missing a real one publishes it.
+const todo =
+  /\bTODO ?\(operator\)|(?:^|[.:|])(?:[\s>*+#-]|\[[ xX]\]|\d+[.)]|🛠️)*TODO(?=\*{0,2}\s*(?:[:(|]|$))/u;
+
+/** Says which lines of an agent's draft still wait on the operator, or "" when none do. Code is not read. */
+export function draftBodyProblem(body: string): string {
+  const lines = body.split("\n"),
+    roles = fenceRoles(lines);
+  const open = lines.filter(
+    (line, i) =>
+      roles[i] === null && todo.test(line.replace(/(`+)[^`]+\1/g, "``")),
+  );
+  return open.length
+    ? `The description needs something from you: ${open
+        .slice(0, 5)
+        .map((line) => `"${line.trim().slice(0, 200)}"`)
+        .join(", ")}`
+    : "";
+}
 
 /** Returns why `title` would fail the semantic-PR check, or "" when it passes. */
 export function semanticTitleProblem(

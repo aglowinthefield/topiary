@@ -125,7 +125,7 @@ test("github-pr: a keyed card's title is checked against origin/main's policy at
 
     // Without a drafting agent the draft falls back to the card title, which the Approve dialog flags and automatic pushes refuse.
     const run = f.board.listRuns(card.id)[0], integration = new Integration(f.board, f.data);
-    const draft = await draftPullRequest({ card, run, worktree, diff: chars => integration.draftDiff(card, chars), piBin: join(f.dir, "no-such-pi"), models: [] });
+    const draft = await draftPullRequest({ card, run, worktree, diff: chars => integration.draftDiff(card, chars), owner: undefined, folderFiles: async () => null, piBin: join(f.dir, "no-such-pi"), models: [] });
     assert.equal(draft.semantic?.source, source);
     assert.deepEqual(draft.semantic?.types, ["feat", "fix", "docs", "chore"]);
     assert.match(draft.problem, /Title must look like/);
