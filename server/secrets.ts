@@ -60,7 +60,7 @@ const credentialName = /(?:^|[_-])(?:api)?(?:key|token|secret|pass|password|pass
 export function redactSessionText(value: string, hidden = redacted): string {
   const safe = redact(value);
   if (pastedCredential.test(safe)) return hidden;
-  for (const [, name] of safe.matchAll(/(?<![\w-])([\w-]+)["']?\s*[:=]\s*["'`]?[^\s"'`]/g)) {
+  for (const [, name] of safe.matchAll(/(?<![\w-])([\w-]+)["']?\s*[:=](?=\s*["'`]?[^\s"'`])/g)) {
     if (credentialName.test(name)) return hidden;
   }
   return safe;

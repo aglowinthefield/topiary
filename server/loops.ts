@@ -1,8 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import { z } from "zod";
 import type { LoopRow, LoopsView } from "../shared/api.js";
-import { CatchUpGitError, runProcess } from "./catch-up.js";
-import { killTree } from "./platform.js";
+import { killTree, spawnTree } from "./platform.js";
 import { redactSessionText } from "./secrets.js";
 
 // Recurring agent loops run outside Topiary, on the machine's own timers. The command in TOPIARY_LOOPS_COMMAND prints
@@ -54,6 +53,11 @@ const grace = 5 * minute;
 /** Enabling a timer can stamp it as fired in the same moment, so a run due within this of its start isn't owed. */
 const startGrace = minute;
 
+/** Far more than any list of loops, in characters. */
+const maxOutput = 1_000_000;
+/** The command ran and gave no usable answer; the message follows its name. */
+class CommandError extends Error {}
+
 // A row speaks for its worst half. A half that is off or new stays behind a healthy one, in the detail.
 const worstFirst: LoopRow["kind"][] = ["unknown", "failed", "down", "missed", "running", "queued", "ok", "never", "off"];
 const wrong = new Set<LoopRow["kind"]>(["unknown", "failed", "down", "missed"]);
@@ -98,10 +102,10 @@ function row(name: string, loops: Loop[], now: number): LoopRow {
   });
   // Between equals, the later half speaks: the last to finish, or the one that just took over the run.
   const worst = halves.reduce((a, b) => (worstFirst.indexOf(b.kind) - worstFirst.indexOf(a.kind) || a.since - b.since) < 0 ? b : a);
-  // The half is named when it is running, or when the other one is in a different state.
-  const named = worst.half && (worst.kind === "running" || halves.some(half => half.kind !== worst.kind));
   // A broken half keeps the row; the other one comes second when it is broken too or running.
   const others = halves.filter(half => half !== worst && (wrong.has(half.kind) || (half.kind === "running" && worst.kind !== "running")));
+  // The half is named when it is running, when the other one is in a different state, or when both are named.
+  const named = worst.half && (worst.kind === "running" || others.length > 0 || halves.some(half => half.kind !== worst.kind));
   const open = loops.reduce((sum, loop) => sum + loop.open, 0);
   const waiting = open ? `${open} waiting for you` : "";
   return {
@@ -157,24 +161,45 @@ export class Loops {
     if (this.child) killTree(this.child, "SIGKILL");
   }
 
-  /** Never rejects: what goes wrong becomes the reading's error, with any credential in it hidden. */
+  /** Never rejects: what goes wrong becomes the reading's error. */
   private async read(): Promise<LoopsReading> {
-    const [bin, ...args] = this.argv;
-    const failed = (why: string): LoopsReading => {
-      const error = `Can't check: ${redactSessionText(why)}`;
-      if (!this.stopped) console.warn(`[loops] ${error}`);
-      return { at: Date.now(), error };
-    };
+    const bin = this.argv[0];
     try {
-      const { code, stdout, stderr } = await runProcess(bin, args, { cwd: process.cwd(), timeoutMs: this.timeoutMs, onSpawn: child => { this.child = child; } });
-      if (code !== 0) return failed(stderr.trim().split("\n").at(-1) || `${bin} exited ${code}`);
-      try {
-        const { loops } = facts.parse(JSON.parse(stdout));
-        return { at: Date.now(), loops: loops.map(loop => ({ ...loop, error: loop.error && redactSessionText(loop.error) })) };
-      } catch { return failed(`${bin} printed something other than loop facts`); }
+      const { loops } = facts.parse(JSON.parse(await this.run()));
+      return { at: Date.now(), loops: loops.map(loop => ({ ...loop, error: loop.error && redactSessionText(loop.error) })) };
     } catch (error) {
-      if (error instanceof CatchUpGitError) return failed(`${bin} took over ${this.timeoutMs / 1000} seconds`);
-      return failed((error as NodeJS.ErrnoException).code === "ENOENT" ? `${bin} not found` : `${bin} couldn't start`);
+      const why = error instanceof CommandError ? error.message
+        : error instanceof SyntaxError || error instanceof z.ZodError ? "printed something other than loop facts"
+        : (error as NodeJS.ErrnoException).code === "ENOENT" ? "not found" : "couldn't start";
+      if (!this.stopped) console.warn(`[loops] ${bin} ${why}`);
+      return { at: Date.now(), error: `Can't check: ${bin} ${why}` };
     }
+  }
+
+  /** The command's output. Its stderr is dropped, since it can hold credentials. Whatever it started ends with it. */
+  private run(): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const [bin, ...args] = this.argv;
+      const child = this.child = spawnTree(bin, args, { stdio: ["ignore", "pipe", "ignore"] });
+      let stdout = "";
+      const fail = (why: string) => {
+        clearTimeout(timer);
+        try { killTree(child, "SIGKILL"); } catch { /* Already gone. */ }
+        // A process that left the group would hold the pipe open; answer without waiting for `close`.
+        child.stdout?.destroy();
+        reject(new CommandError(why));
+      };
+      const timer = setTimeout(() => fail(`took over ${this.timeoutMs / 1000} seconds`), this.timeoutMs);
+      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+        if (stdout.length + chunk.length > maxOutput) fail("printed too much");
+        else stdout += chunk;
+      });
+      child.once("error", error => { clearTimeout(timer); reject(error); });
+      child.once("close", code => {
+        clearTimeout(timer);
+        if (code === 0) resolve(stdout);
+        else reject(new CommandError(`exited ${code ?? "early"}`));
+      });
+    });
   }
 }

@@ -67,7 +67,7 @@ test("a stalled request drops the rows and polling goes on", async () => {
   const page = await open({ note: "", rows: [loop("triage")] });
   try {
     // The page's clock doesn't drive AbortSignal.timeout, so its limit is shortened instead.
-    await page.addInitScript(() => { const limit = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = () => limit(1000); });
+    await page.addInitScript(() => { const limit = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = () => limit(300); });
     await page.clock.install();
     await page.reload();
     const row = page.getByRole("region", { name: "Loops" }).getByText("triage");

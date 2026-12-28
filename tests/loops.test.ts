@@ -157,11 +157,11 @@ test("a command that hangs is ended at its deadline, and one that can't launch i
   process.chdir(dir);
   try {
     writeFileSync("hang.cjs", `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`);
-    const hung = new Loops("node hang.cjs", 1000);
+    const hung = new Loops("node hang.cjs", 300);
     for (const start of [Date.now(), Date.now() + 120_000]) {
       hung.view(start);
       await hung.settled();
-      assert.deepEqual(hung.view(), { rows: [], note: "Can't check: node took over 1 seconds" });
+      assert.deepEqual(hung.view(), { rows: [], note: "Can't check: node took over 0.3 seconds" });
     }
     // A NUL makes spawn throw instead of reporting an error later.
     const unlaunchable = new Loops("node a\0b");
@@ -170,8 +170,10 @@ test("a command that hangs is ended at its deadline, and one that can't launch i
     assert.deepEqual(unlaunchable.view(), { rows: [], note: "Can't check: node couldn't start" });
     const stopping = new Loops("node hang.cjs", 60_000);
     stopping.view();
+    const asked = Date.now();
     stopping.shutdown();
     await stopping.settled();
+    assert.ok(Date.now() - asked < 30_000, "it ended well before its deadline");
   } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -179,15 +181,19 @@ test("facts that make no sense are unreadable, and credentials in errors stay on
   const dir = mkdtempSync(join(tmpdir(), "topiary-loops-")), cwd = process.cwd();
   process.chdir(dir);
   try {
-    writeFileSync("list.cjs", `console.log(require("node:fs").readFileSync("facts.json", "utf8"));`);
-    writeFileSync("fail.cjs", `console.error("denied for ghp_abcdefghijklmnop"); process.exit(1);`);
     const answer = async (line: string) => { const loops = new Loops(line); loops.view(); await loops.settled(); return loops.view()!; };
+    writeFileSync("list.cjs", `console.log(require("node:fs").readFileSync("facts.json", "utf8"));`);
+    writeFileSync("facts.json", JSON.stringify({ loops: [nightly({ name: "café" })] }));
+    assert.equal((await answer("node list.cjs")).rows[0]?.name, "café");
+    writeFileSync("fail.cjs", `console.error("denied for ghp_abcdefghijklmnop"); process.exit(1);`);
     for (const fields of [{ finished: "not-a-date" }, { open: -1 }]) {
       writeFileSync("facts.json", JSON.stringify({ loops: [nightly(fields)] }));
       assert.match((await answer("node list.cjs")).note, /something other than loop facts/);
     }
-    writeFileSync("facts.json", JSON.stringify({ loops: [nightly({ error: "gate: ghp_abcdefghijklmnop" })] }));
-    for (const line of ["node list.cjs", "node fail.cjs"]) assert.doesNotMatch(JSON.stringify(await answer(line)), /ghp_/);
+    writeFileSync("facts.json", JSON.stringify({ loops: [nightly({ error: "gate: token=inventedABC1234" })] }));
+    writeFileSync("flood.cjs", `process.stdout.write("x".repeat(3_000_000));`);
+    assert.equal((await answer("node flood.cjs")).note, "Can't check: node printed too much");
+    for (const line of ["node list.cjs", "node fail.cjs"]) assert.doesNotMatch(JSON.stringify(await answer(line)), /ghp_|invented/);
   } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -195,16 +201,16 @@ test("the second fact names every other thing that is wrong or waits for you", (
   const mail = nightly({ half: "mail", failed: "2026-12-02T03:20:00Z" });
   assert.equal(row(nightly({ half: "web", running: "2026-12-02T11:20:00Z", open: 2 }), mail).said, "Mail: failed 8h ago · web running for 40m · 2 waiting for you");
   assert.equal(row(nightly({ half: "web", down: "2026-12-02T03:05:00Z" }), mail).also, "web can't run, down for 8h");
+  assert.equal(row(nightly({ half: "web", error: "gate: down" }), nightly({ half: "mail", error: "gate: denied" })).said, "Web: can't check, gate: down · mail can't check, gate: denied");
   assert.deepEqual(row(mail).detail, ["Mail: failed 8h ago · last finished 8h ago · next in 15h"]);
 });
 
 test("the server lists loops in its running view only when it has a command", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "topiary-loops-")), script = join(dir, "list.cjs");
-  writeFileSync(script, `console.log(${JSON.stringify(JSON.stringify({ loops: [nightly()] }))})`);
+  const dir = mkdtempSync(join(tmpdir(), "topiary-loops-"));
   try {
-    for (const command of [`node ${script}`, ""]) {
+    for (const command of ["node -p process.env.FACTS", ""]) {
       const data = mkdtempSync(join(dir, "data-"));
-      const server = await startServer({ TOPIARY_DATA_DIR: data, TOPIARY_LOOPS_COMMAND: command });
+      const server = await startServer({ TOPIARY_DATA_DIR: data, TOPIARY_LOOPS_COMMAND: command, FACTS: JSON.stringify({ loops: [nightly()] }) });
       try {
         const get = async () => (await (await fetch(`${server.url}/api/running/view`)).json()).loops;
         if (!command) { assert.equal(await get(), undefined); continue; }
