@@ -29,6 +29,7 @@ import { AutoPullRequest } from "./auto-pull-request.js";
 import { discuss, discussionPrompt } from "./discuss.js";
 import { Chats, writeTopic } from "./chat.js";
 import { Sandbox } from "./sandbox.js";
+import { Loops } from "./loops.js";
 import { chatImagePath, publishChatImages, rasterType, rasterTypes } from "./chat-images.js";
 import { draftPullRequest } from "./pr-draft.js";
 import { Nursery } from "./nursery.js";
@@ -203,6 +204,7 @@ const push = new PushNotifications(board, board.sqlite, dataDir);
 const github = new GitHub(binSetting(process.env.TOPIARY_GH_BIN || "gh"));
 const pullFeed = new PullRequestFeed(board, github);
 const sandbox = new Sandbox();
+const loops = new Loops(process.env.TOPIARY_LOOPS_COMMAND);
 const githubSync = new GitHubSync(board, dataDir, github, wtBin, Number(process.env.TOPIARY_GITHUB_SYNC_MS) || 60_000,
   (card, feedback) => worker.start(card, { kind: "rework", why: feedback?.source === "comment" ? "to make the changes requested on the pull request" : "to fix failing CI on the pull request", feedback }),
   // A CI fix's push counts toward a restart drain. Once one has begun no push starts, and the sync leaves the card for
@@ -393,7 +395,7 @@ const routes = routeTable([
   route("GET", "/api/running", {}, ({ res }) => { send(res, 200, running()); }),
   route("GET", "/api/running/view", {}, ({ res }) => {
     const boards = board.listBoards();
-    send(res, 200, runningView(running(), visibleCards(boards), boards));
+    send(res, 200, { ...runningView(running(), visibleCards(boards), boards), loops: loops.view() });
   }),
   route("GET", "/api/stats", {}, ({ res, query }) => {
     const days = statsRange(query.get("days"));
@@ -932,7 +934,7 @@ const shutdown = (signal: "SIGINT" | "SIGTERM" | "SIGBREAK" | "SIGHUP") => {
   if (shuttingDown) return;
   shuttingDown = true;
   // Open keep-alive and event-stream connections would keep the process alive, and their requests would hit a closed database.
-  server.close(); server.closeAllConnections(); clearInterval(updateTimer); push.stop(); autoPickup.shutdown(); pullFeed.shutdown(); chats.shutdown();
+  server.close(); server.closeAllConnections(); clearInterval(updateTimer); push.stop(); autoPickup.shutdown(); pullFeed.shutdown(); chats.shutdown(); loops.shutdown();
   // No new runs from here on: a push refused by a hook would otherwise start a fix run after the workers were stopped. The refusal stays recorded for the next start.
   worker.stopStarts(); void Promise.all([githubSync.shutdown(), autoReview.shutdown(), autoPullRequest.drain(), integration.drain(), finishedWorktrees.drain()]).then(() => worker.shutdown(`server received ${signal}`, true)).then(finishTreeKills).then(() => telemetry.shutdown()).then(() => { board.close(); closeSync(lock); unlinkSync(lockPath); if (process.connected) process.disconnect(); process.exit(); }); };
 // The dev supervisor (scripts/dev-server.mjs) asks for a drain before reloading code, so integrating one card into

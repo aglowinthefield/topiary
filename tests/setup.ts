@@ -10,6 +10,8 @@ delete process.env.TOPIARY_ALLOWED_HOSTS;
 // A test server that inherited a legacy Discord webhook would post its test runs there. Fallback tests pass their own values.
 delete process.env.TOPIARY_DISCORD_WEBHOOK_URL;
 delete process.env.ALICE_DISCORD_WEBHOOK_URL;
+// Test servers would run the operator's own loops command. Loop tests pass their own.
+delete process.env.TOPIARY_LOOPS_COMMAND;
 // A Topiary agent on a board with shared caches inherits them too; the worker tests check that only an enabled board sets them.
 delete process.env.TURBO_CACHE_DIR;
 delete process.env.TURBO_RUN_SUMMARY;

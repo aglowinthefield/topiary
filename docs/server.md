@@ -75,6 +75,7 @@ Then open `https://<machine>.<tailnet>.ts.net`. Add that name to `TOPIARY_ALLOWE
 
 - Settings go in `~/.config/topiary/topiary.env`. Install creates the file once with `TOPIARY_SERVE_UI=1` and `TOPIARY_HOST` (`--host`, default `127.0.0.1`) and never overwrites.
 - The service installs new releases. To follow every commit on `main` instead, set `TOPIARY_UPDATE_CHANNEL=main`. See [update channels](upgrading.md#a-service-updates-itself).
+- To list recurring agent loops on Today, set `TOPIARY_LOOPS_COMMAND` to a command that prints their state, such as `sched --loops`. See [Loops](#loops).
 - `topiary service restart` applies a changed env file. Like an update, it waits for agent reviews, chats and pull request work in progress; card runs keep going through it. It sends SIGUSR2 to the server process alone, found through the lock in its data directory.
 - `status` and `logs` show the server's state and its last 200 log lines. `stop` and `uninstall` end every active run at once, card runs included, so they need `--yes`. They stop the server first, so no run can start meanwhile, then stop each card run's Pi and wait up to 30 seconds for it to exit; the next server to start records those runs as stopped. They use the data directory the running service was started with, which on macOS the server agent writes to `~/Library/Application Support/Topiary/service-data-dir` (in your account's home, whatever `HOME` the command runs with) each time it starts. Uninstall keeps the env file and the data directory.
 - On Linux the service starts at login. To start it at boot and keep it running after logout, run `loginctl enable-linger`; install says so when it is off.
@@ -83,6 +84,12 @@ Then open `https://<machine>.<tailnet>.ts.net`. Add that name to `TOPIARY_ALLOWE
 - Windows has no `service` command yet. See [Windows](#windows) for running it there.
 
 To keep a service up to date, see [Upgrading](upgrading.md#a-service-updates-itself).
+
+## Loops
+
+Today can list agent jobs that run on this machine's own timers, such as a nightly triage: when each last finished and runs next, whether it is running, failed or missed its run, and how many answers it waits for. The list is read-only.
+
+Set `TOPIARY_LOOPS_COMMAND` in the server's environment. It is split on spaces and runs without a shell, as the server's user, at most once a minute, when something asks for `GET /api/running/view`: Today, Nursery, `topiary running` or the Herdr panel. Restart the server after changing it. It prints `{"loops": [...]}` within 20 seconds, with the fields listed in [`server/loops.ts`](../server/loops.ts). Without the variable, nothing runs and the section isn't there.
 
 ## Windows
 
