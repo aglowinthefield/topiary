@@ -1930,6 +1930,73 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "loops": {
+                      "type": "object",
+                      "properties": {
+                        "rows": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "unknown",
+                                  "failed",
+                                  "down",
+                                  "missed",
+                                  "running",
+                                  "queued",
+                                  "ok",
+                                  "never",
+                                  "off"
+                                ]
+                              },
+                              "tone": {
+                                "type": "string",
+                                "enum": [
+                                  "wrong",
+                                  "you",
+                                  "quiet"
+                                ]
+                              },
+                              "state": {
+                                "type": "string"
+                              },
+                              "also": {
+                                "type": "string"
+                              },
+                              "detail": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "kind",
+                              "tone",
+                              "state",
+                              "also",
+                              "detail"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "note": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "rows",
+                        "note"
+                      ],
+                      "additionalProperties": false
+                    },
                     "active": {
                       "type": "array",
                       "items": {

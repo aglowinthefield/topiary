@@ -1,4 +1,10 @@
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { Eye } from "lucide-react";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
@@ -9,7 +15,8 @@ import { Input, Select } from "./components/ui/input";
 import { Circled, PenMark } from "./components/ui/pen-mark";
 import { cn } from "./lib/utils";
 import { Grow, spread } from "./grow.js";
-import { CardDraft, date, type Created } from "./api.js";
+import type { LoopsView, RunningView } from "../shared/api.js";
+import { api, CardDraft, date, type Created } from "./api.js";
 import { formatCost } from "./usage.js";
 import { repoName } from "./repo-appearance.js";
 import {
@@ -189,6 +196,7 @@ export function Today({
               }
             />
           </Section>
+          <Loops />
           {finished.length > 0 && (
             <Section
               title="Finished since your last visit"
@@ -200,6 +208,68 @@ export function Today({
         </div>
       </div>
     </div>
+  );
+}
+
+/** Recurring agent loops on the server's machine, when it lists them. Read-only: their timers are outside Topiary. */
+function Loops() {
+  const [loops, setLoops] = useState<LoopsView>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      // A failed request drops the rows: an old "finished" would pass for a healthy loop.
+      const view = await api<RunningView>("/running/view", {
+        signal: controller.signal,
+      }).catch(() => undefined);
+      if (controller.signal.aborted) return;
+      setLoops(view?.loops);
+      timer = setTimeout(() => void poll(), 10_000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+  if (!loops) return null;
+  return (
+    <Section title="Loops" count={loops.rows.length}>
+      {loops.note && (
+        <p className="py-2.5 text-sm text-ink-muted">{loops.note}</p>
+      )}
+      <ul className="bg-paper">
+        {loops.rows.map((loop) => (
+          <li key={loop.name} title={loop.detail.join("\n")}>
+            <ListRow
+              title={
+                <span className="flex items-start gap-2">
+                  {loop.kind === "running" && (
+                    <Grow offset={spread(loop.name)} />
+                  )}
+                  {loop.name}
+                </span>
+              }
+              meta={
+                <span className="flex flex-wrap items-center gap-x-1.5">
+                  {loop.tone === "wrong" ? (
+                    <Badge tone="danger">{loop.state}</Badge>
+                  ) : (
+                    loop.state
+                  )}
+                  {loop.also && " · "}
+                  {loop.tone === "you" ? (
+                    <Badge tone="warning">{loop.also}</Badge>
+                  ) : (
+                    loop.also
+                  )}
+                </span>
+              }
+            />
+          </li>
+        ))}
+      </ul>
+    </Section>
   );
 }
 

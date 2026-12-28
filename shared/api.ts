@@ -670,8 +670,40 @@ const laneCard = card.pick({
   blocked: true,
 });
 
+/** A recurring agent loop on the server's machine, as `server/loops.ts` judges it. */
+const loopRow = z.strictObject({
+  name: z.string(),
+  kind: z.enum([
+    "unknown",
+    "failed",
+    "down",
+    "missed",
+    "running",
+    "queued",
+    "ok",
+    "never",
+    "off",
+  ]),
+  /** `wrong` when it needs fixing, `you` when `also` counts answers it waits for. */
+  tone: z.enum(["wrong", "you", "quiet"]),
+  state: z.string(),
+  /** The second fact: another half's run, what waits for you, or when it runs next. */
+  also: z.string(),
+  /** Every half in full. */
+  detail: z.array(z.string()),
+});
+export type LoopRow = z.infer<typeof loopRow>;
+const loopsView = z.strictObject({
+  rows: z.array(loopRow),
+  /** Why there are no rows, or "". */
+  note: z.string(),
+});
+export type LoopsView = z.infer<typeof loopsView>;
+
 /** Every board's running view (`runningView` in shared/card-state.ts), for `topiary running` and the Herdr sidebar. */
 export const runningView = z.strictObject({
+  /** Only when the server has a TOPIARY_LOOPS_COMMAND. */
+  loops: loopsView.optional(),
   active: z.array(runningItem),
   /** The cards waiting for you, trimmed to what a pane shows. */
   waiting: z.array(
