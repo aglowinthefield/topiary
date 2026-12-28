@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Loops, loopsView, type LoopsReading } from "../server/loops.js";
 import { runningView } from "../shared/api.js";
+import { startServer } from "./server.js";
 
 type Loop = Extract<LoopsReading, { loops: unknown }>["loops"][number];
 const now = Date.parse("2026-12-02T12:00:00Z");
@@ -149,4 +150,67 @@ test("the command runs when someone looks, at most once a minute, and what it ca
     await missing.settled();
     assert.deepEqual(missing.view(), { rows: [], note: "Can't check: no-such-loops-command not found" });
   } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a command that hangs is ended at its deadline, and one that can't launch is a note, each tried again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-loops-")), cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    writeFileSync("hang.cjs", `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`);
+    const hung = new Loops("node hang.cjs", 1000);
+    for (const start of [Date.now(), Date.now() + 120_000]) {
+      hung.view(start);
+      await hung.settled();
+      assert.deepEqual(hung.view(), { rows: [], note: "Can't check: node took over 1 seconds" });
+    }
+    // A NUL makes spawn throw instead of reporting an error later.
+    const unlaunchable = new Loops("node a\0b");
+    unlaunchable.view();
+    await unlaunchable.settled();
+    assert.deepEqual(unlaunchable.view(), { rows: [], note: "Can't check: node couldn't start" });
+    const stopping = new Loops("node hang.cjs", 60_000);
+    stopping.view();
+    stopping.shutdown();
+    await stopping.settled();
+  } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("facts that make no sense are unreadable, and credentials in errors stay on the server", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-loops-")), cwd = process.cwd();
+  process.chdir(dir);
+  try {
+    writeFileSync("list.cjs", `console.log(require("node:fs").readFileSync("facts.json", "utf8"));`);
+    writeFileSync("fail.cjs", `console.error("denied for ghp_abcdefghijklmnop"); process.exit(1);`);
+    const answer = async (line: string) => { const loops = new Loops(line); loops.view(); await loops.settled(); return loops.view()!; };
+    for (const fields of [{ finished: "not-a-date" }, { open: -1 }]) {
+      writeFileSync("facts.json", JSON.stringify({ loops: [nightly(fields)] }));
+      assert.match((await answer("node list.cjs")).note, /something other than loop facts/);
+    }
+    writeFileSync("facts.json", JSON.stringify({ loops: [nightly({ error: "gate: ghp_abcdefghijklmnop" })] }));
+    for (const line of ["node list.cjs", "node fail.cjs"]) assert.doesNotMatch(JSON.stringify(await answer(line)), /ghp_/);
+  } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the second fact names every other thing that is wrong or waits for you", () => {
+  const mail = nightly({ half: "mail", failed: "2026-12-02T03:20:00Z" });
+  assert.equal(row(nightly({ half: "web", running: "2026-12-02T11:20:00Z", open: 2 }), mail).said, "Mail: failed 8h ago · web running for 40m · 2 waiting for you");
+  assert.equal(row(nightly({ half: "web", down: "2026-12-02T03:05:00Z" }), mail).also, "web can't run, down for 8h");
+  assert.deepEqual(row(mail).detail, ["Mail: failed 8h ago · last finished 8h ago · next in 15h"]);
+});
+
+test("the server lists loops in its running view only when it has a command", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "topiary-loops-")), script = join(dir, "list.cjs");
+  writeFileSync(script, `console.log(${JSON.stringify(JSON.stringify({ loops: [nightly()] }))})`);
+  try {
+    for (const command of [`node ${script}`, ""]) {
+      const data = mkdtempSync(join(dir, "data-"));
+      const server = await startServer({ TOPIARY_DATA_DIR: data, TOPIARY_LOOPS_COMMAND: command });
+      try {
+        const get = async () => (await (await fetch(`${server.url}/api/running/view`)).json()).loops;
+        if (!command) { assert.equal(await get(), undefined); continue; }
+        while ((await get()).note === "Checking…") await new Promise(resolve => setTimeout(resolve, 50));
+        assert.deepEqual((await get()).rows.map((item: { name: string }) => item.name), ["tidy"]);
+      } finally { const closed = new Promise(resolve => server.child.once("close", resolve)); server.child.kill("SIGTERM"); await closed; }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 });

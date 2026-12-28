@@ -55,7 +55,28 @@ test("Today says why it can't list loops, and has no section on a server without
   finally { await broken.close(); }
   const without = await open(undefined);
   try {
+    const answered = without.waitForResponse("**/api/running/view");
+    await without.reload();
+    await (await answered).finished();
     await without.getByText("Nothing running.").waitFor();
     assert.equal(await without.getByRole("region", { name: "Loops" }).count(), 0);
   } finally { await without.close(); }
+});
+
+test("a stalled request drops the rows and polling goes on", async () => {
+  const page = await open({ note: "", rows: [loop("triage")] });
+  try {
+    // The page's clock doesn't drive AbortSignal.timeout, so its limit is shortened instead.
+    await page.addInitScript(() => { const limit = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = () => limit(1000); });
+    await page.clock.install();
+    await page.reload();
+    const row = page.getByRole("region", { name: "Loops" }).getByText("triage");
+    await row.waitFor();
+    let stalled = false;
+    await page.route("**/api/running/view", route => { if (stalled) return route.fallback(); stalled = true; });
+    await page.clock.fastForward(10_000);
+    await row.waitFor({ state: "detached" });
+    await page.clock.fastForward(10_000);
+    await row.waitFor();
+  } finally { await page.close(); }
 });

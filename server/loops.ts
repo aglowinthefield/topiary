@@ -1,12 +1,14 @@
-import { execFile } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { z } from "zod";
 import type { LoopRow, LoopsView } from "../shared/api.js";
-import { command } from "./platform.js";
+import { CatchUpGitError, runProcess } from "./catch-up.js";
+import { killTree } from "./platform.js";
+import { redactSessionText } from "./secrets.js";
 
 // Recurring agent loops run outside Topiary, on the machine's own timers. The command in TOPIARY_LOOPS_COMMAND prints
 // facts about them, and the rules here say what the facts mean, for Today and the Herdr sidebar alike.
 
-const time = z.string().nullable();
+const time = z.iso.datetime({ offset: true }).nullable();
 /** What the command prints: one entry per loop, or two that share a name when a loop has two halves. */
 const facts = z.object({
   loops: z.array(
@@ -32,9 +34,9 @@ const facts = z.object({
       written: time,
       started: time,
       /** Answers it waits for from you. */
-      open: z.number(),
+      open: z.number().int().nonnegative(),
       /** Why its state can't be read. */
-      error: time,
+      error: z.string().nullable(),
     }),
   ),
 });
@@ -89,6 +91,7 @@ function row(name: string, loops: Loop[], now: number): LoopRow {
     const [kind, text] = state(loop, now);
     return {
       kind, text, half: loop.half,
+      finished: loop.finished && kind !== "ok" ? `last finished ${span(now - at(loop.finished))} ago` : "",
       since: at(loop.running ?? loop.finished) || 0,
       next: kind !== "off" && at(loop.next) > now ? `next in ${span(at(loop.next) - now)}` : "",
     };
@@ -97,8 +100,8 @@ function row(name: string, loops: Loop[], now: number): LoopRow {
   const worst = halves.reduce((a, b) => (worstFirst.indexOf(b.kind) - worstFirst.indexOf(a.kind) || a.since - b.since) < 0 ? b : a);
   // The half is named when it is running, or when the other one is in a different state.
   const named = worst.half && (worst.kind === "running" || halves.some(half => half.kind !== worst.kind));
-  // A broken half keeps the row, and a run of the other half comes second.
-  const active = worst.kind === "running" ? undefined : halves.find(half => half.kind === "running");
+  // A broken half keeps the row; the other one comes second when it is broken too or running.
+  const others = halves.filter(half => half !== worst && (wrong.has(half.kind) || (half.kind === "running" && worst.kind !== "running")));
   const open = loops.reduce((sum, loop) => sum + loop.open, 0);
   const waiting = open ? `${open} waiting for you` : "";
   return {
@@ -106,9 +109,9 @@ function row(name: string, loops: Loop[], now: number): LoopRow {
     kind: worst.kind,
     tone: wrong.has(worst.kind) ? "wrong" : open ? "you" : "quiet",
     state: capital(named ? `${worst.half}: ${worst.text}` : worst.text),
-    also: active ? `${active.half} ${active.text}` : waiting || worst.next,
+    also: [...others.map(half => `${half.half} ${half.text}`.trim()), waiting].filter(Boolean).join(" · ") || worst.next,
     detail: [
-      ...halves.map(half => [capital(half.half ? `${half.half}: ${half.text}` : half.text), half.next].filter(Boolean).join(" · ")),
+      ...halves.map(half => [capital(half.half ? `${half.half}: ${half.text}` : half.text), half.finished, half.next].filter(Boolean).join(" · ")),
       ...(waiting ? [waiting] : []),
     ],
   };
@@ -129,38 +132,49 @@ export function loopsView(reading: LoopsReading | null, now: number): LoopsView 
 export class Loops {
   private reading: LoopsReading | null = null;
   private pending: Promise<void> | null = null;
+  private child: ChildProcess | null = null;
+  private stopped = false;
   private argv: string[];
 
   /** `line` is a command and its arguments, split on spaces and run without a shell. Empty turns loops off. */
-  constructor(line = "") {
+  constructor(line = "", private timeoutMs = 20_000) {
     this.argv = line.split(/\s+/).filter(Boolean);
   }
 
   view(now = Date.now()): LoopsView | undefined {
     if (!this.argv.length) return undefined;
-    if (!this.pending && (!this.reading || now - this.reading.at >= readEvery))
-      this.pending = this.read().then(reading => { this.reading = reading; this.pending = null; });
+    if (!this.pending && !this.stopped && (!this.reading || now - this.reading.at >= readEvery))
+      this.pending = this.read().then(reading => { this.reading = reading; this.pending = null; this.child = null; });
     return loopsView(this.reading, now);
   }
 
   /** Resolves once a reading in progress has ended. */
   async settled(): Promise<void> { await this.pending; }
 
-  private read(): Promise<LoopsReading> {
+  /** Ends a reading in progress and starts no more. */
+  shutdown(): void {
+    this.stopped = true;
+    if (this.child) killTree(this.child, "SIGKILL");
+  }
+
+  /** Never rejects: what goes wrong becomes the reading's error, with any credential in it hidden. */
+  private async read(): Promise<LoopsReading> {
     const [bin, ...args] = this.argv;
-    return new Promise(resolve => {
-      const failed = (why: string) => {
-        console.warn(`[loops] ${bin}: ${why}`);
-        resolve({ at: Date.now(), error: `Can't check: ${why}` });
-      };
-      execFile(...command(bin, args), { encoding: "utf8", timeout: 20_000 }, (error, stdout, stderr) => {
-        if (error) {
-          failed(stderr.trim().split("\n").at(-1) || (error.killed ? "the command took over 20 seconds" : (error.code === "ENOENT" ? `${bin} not found` : `${bin} exited ${error.code}`)));
-          return;
-        }
-        try { resolve({ at: Date.now(), loops: facts.parse(JSON.parse(stdout)).loops }); }
-        catch { failed(`${bin} printed something other than loop facts`); }
-      });
-    });
+    const failed = (why: string): LoopsReading => {
+      const error = `Can't check: ${redactSessionText(why)}`;
+      if (!this.stopped) console.warn(`[loops] ${error}`);
+      return { at: Date.now(), error };
+    };
+    try {
+      const { code, stdout, stderr } = await runProcess(bin, args, { cwd: process.cwd(), timeoutMs: this.timeoutMs, onSpawn: child => { this.child = child; } });
+      if (code !== 0) return failed(stderr.trim().split("\n").at(-1) || `${bin} exited ${code}`);
+      try {
+        const { loops } = facts.parse(JSON.parse(stdout));
+        return { at: Date.now(), loops: loops.map(loop => ({ ...loop, error: loop.error && redactSessionText(loop.error) })) };
+      } catch { return failed(`${bin} printed something other than loop facts`); }
+    } catch (error) {
+      if (error instanceof CatchUpGitError) return failed(`${bin} took over ${this.timeoutMs / 1000} seconds`);
+      return failed((error as NodeJS.ErrnoException).code === "ENOENT" ? `${bin} not found` : `${bin} couldn't start`);
+    }
   }
 }

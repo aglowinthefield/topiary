@@ -220,10 +220,15 @@ function Loops() {
     const poll = async () => {
       // A failed request drops the rows: an old "finished" would pass for a healthy loop.
       const view = await api<RunningView>("/running/view", {
-        signal: controller.signal,
+        // A stalled request fails too, before the next one is due.
+        signal: AbortSignal.any([
+          controller.signal,
+          AbortSignal.timeout(9_000),
+        ]),
       }).catch(() => undefined);
       if (controller.signal.aborted) return;
       setLoops(view?.loops);
+      if (view && !view.loops) return; // This server lists none.
       timer = setTimeout(() => void poll(), 10_000);
     };
     void poll();

@@ -89,7 +89,7 @@ To keep a service up to date, see [Upgrading](upgrading.md#a-service-updates-its
 
 Today can list agent jobs that run on this machine's own timers, such as a nightly triage: when each last finished and runs next, whether it is running, failed or missed its run, and how many answers it waits for. The list is read-only.
 
-Set `TOPIARY_LOOPS_COMMAND` in the server's environment. It is split on spaces and runs without a shell, as the server's user, at most once a minute while Today or `topiary running --json` is asking. It prints `{"loops": [...]}` within 20 seconds, with the fields listed in [`server/loops.ts`](../server/loops.ts). Without the variable, nothing runs and the section isn't there.
+Set `TOPIARY_LOOPS_COMMAND` in the server's environment. It is split on spaces and runs without a shell, as the server's user, at most once a minute, when something asks for `GET /api/running/view`: Today, Nursery, `topiary running` or the Herdr panel. Restart the server after changing it. It prints `{"loops": [...]}` within 20 seconds, with the fields listed in [`server/loops.ts`](../server/loops.ts). Without the variable, nothing runs and the section isn't there.
 
 ## Windows
 

@@ -30,7 +30,7 @@ const stepTimeoutMs = 10 * 60_000;
  * that exits before reading all of `input` closes the pipe under the write; its exit code and stderr then say why. A
  * timeout or any other input error ends what it started too.
  */
-export function runProcess(bin: string, args: string[], { cwd, env, onSpawn, input }: { cwd: string; env?: NodeJS.ProcessEnv; onSpawn?: OnSpawn; input?: string }): Promise<Result> {
+export function runProcess(bin: string, args: string[], { cwd, env, onSpawn, input, timeoutMs = stepTimeoutMs }: { cwd: string; env?: NodeJS.ProcessEnv; onSpawn?: OnSpawn; input?: string; timeoutMs?: number }): Promise<Result> {
   return new Promise((resolve, reject) => {
     const child = spawnHelper(bin, args, { cwd, env: env ?? process.env, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
     onSpawn?.(child);
@@ -44,7 +44,7 @@ export function runProcess(bin: string, args: string[], { cwd, env, onSpawn, inp
       child.stdin?.destroy(); child.stdout?.destroy(); child.stderr?.destroy();
       reject(error);
     };
-    const timer = setTimeout(() => fail(new CatchUpGitError(args.find(arg => !arg.startsWith("-") && arg !== cwd) ?? bin, `timed out after ${stepTimeoutMs / 60_000} minutes`)), stepTimeoutMs);
+    const timer = setTimeout(() => fail(new CatchUpGitError(args.find(arg => !arg.startsWith("-") && arg !== cwd) ?? bin, `timed out after ${timeoutMs / 60_000} minutes`)), timeoutMs);
     // EPIPE (EOF on Windows) is the child closing its stdin, usually by exiting early; `close` reports how it ended.
     child.stdin?.on("error", (error: NodeJS.ErrnoException) => { if (error.code !== "EPIPE" && error.code !== "EOF") fail(error); });
     child.stdin?.end(input);

@@ -687,7 +687,7 @@ const loopRow = z.strictObject({
   /** `wrong` when it needs fixing, `you` when `also` counts answers it waits for. */
   tone: z.enum(["wrong", "you", "quiet"]),
   state: z.string(),
-  /** The second fact: another half's run, what waits for you, or when it runs next. */
+  /** What else to know: the other half's run or failure and what waits for you, or else when it runs next. */
   also: z.string(),
   /** Every half in full. */
   detail: z.array(z.string()),
