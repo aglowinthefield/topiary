@@ -32,7 +32,7 @@ test("a repo's later hotspots join its one hotspot card in Triage", () => withBo
   assert.equal(card.status, "triage", "Topiary's own question waits for a person");
   assert.deepEqual(block(card.body, 0), [{ file: "allowlist.txt", cardCount: 3, cards: ids }]);
   assert.match(card.body, /`conflict_events`/);
-  assert.match(card.body, /`AGENTS\.md`, `PHILOSOPHY\.md`.*`docs\/personas\/`/);
+  assert.match(card.body, /`AGENTS\.md` and `docs\/personas\/`/);
   assert.match(card.body, /ordinary churn, no fix/);
   assert.match(card.body, /`topiary-plan` block/);
 
