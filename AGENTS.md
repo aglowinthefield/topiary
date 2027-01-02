@@ -37,7 +37,3 @@ Only Tom can lift the freeze, and only after 50 work issues have merged through 
 ## Invariants
 
 - `docs/personas/` holds one persona per domain (runs, delivery, server): its scope and the rules it refuses to break, with sources. Cite them by id (`runs/I1`). A change that relies on a new rule proposes it under Proposed invariants in its domain's persona.
-
-## Philosophy
-
-Design decisions here follow [Tom's philosophy](https://github.com/aglowinthefield/skills/blob/main/philosophy/PHILOSOPHY.md), also at `~/code/PHILOSOPHY.md` where that checkout exists. Read it before adding a module, a seam with another project, a loop, a schema change or a test strategy. A `## Departures` section in this file lists where this repo breaks it on purpose.
